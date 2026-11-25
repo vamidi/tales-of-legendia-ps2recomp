@@ -5704,6 +5704,31 @@ namespace
         }
     }
 
+    // Every FUN_0015231C yield whose running TCB is the fade/app-job thread 0x4079A0: the caller's $ra (which
+    // the yield stores into TCB+0x1B4) and the +0x1B4 value that is still there, so the exact moment the resume
+    // point leaves the fade loop is visible. The running TCB is what the dispatcher stored in its slot.
+    void fadeYieldSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
+    {
+        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        if (!sEnv)
+            return;
+        const uint32_t idx = runtime->Load32(rdram, ctx, 0x003DB1A0u);
+        const uint32_t stride = runtime->Load32(rdram, ctx, 0x003DB1B0u);
+        const uint32_t slot = 0x0048F750u + idx * stride;
+        const uint32_t run = (slot + 4u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, slot) : 0u;
+        if (run != 0x004079A0u)
+            return;
+        static uint64_t sN = 0u;
+        ++sN;
+        if (sN <= 400u)
+        {
+            std::fprintf(stderr,
+                         "[fadeyield] #%llu ra=0x%08X b4_old=0x%08X s0=%u status=%u sp=0x%08X\n",
+                         static_cast<unsigned long long>(sN), GPR_U32(ctx, 31),
+                         runtime->Load32(rdram, ctx, 0x004079A0u + 0x1B4u), GPR_U32(ctx, 16),
+                         runtime->Load8(rdram, ctx, 0x00407B92u), GPR_U32(ctx, 29));
+        }
+    }
     void modeChangeSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx);
 
     void yieldTraceProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -5713,6 +5738,7 @@ namespace
         ++sCalls;
         // Every switch, not just the sampled ones: the collapse we are chasing happens at a specific yield.
         ctxMapSample(runtime, rdram, ctx);
+        fadeYieldSample(runtime, rdram, ctx);
         modeChangeSample(runtime, rdram, ctx);
         if (sEnv && (sCalls <= 60u || (sCalls % 200u) == 0u))
         {
@@ -5739,6 +5765,7 @@ namespace
             // resolve to the same block resume each other's $ra forever, which is exactly the observed
             // signature (a live, ready thread that is never dispatched again).
             ctxMapSample(runtime, rdram, ctx);
+        fadeYieldSample(runtime, rdram, ctx);
             const uint32_t tcb = 0x004079A0u;
             std::fprintf(stderr,
                          "[gtcb] 0x4079A0 +1AC=%u +1F0=%u +1F1=%u +1F2=%u +1F3=%u links=%08X/%08X self=%08X "

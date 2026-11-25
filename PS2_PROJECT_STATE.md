@@ -13538,3 +13538,50 @@ Next probe (single): hook the teardown callee `0x164B90` **and** the scene-start
 `$s1` (GPR17) plus `*(s1+0x14)` at both; also print `$s1` whenever the fade TCB (`0x4079A0`) is restored by
 `svcA` (`0x152200`). Compare `$s1` with the reference's `0x0063D890`. If `$s1` is wrong, the fix belongs in
 the green context restore (the TCB register save/restore path), not in the scheduler.
+### 203.6 INSTRUMENTED: TCB 0x4079A0's resume point is CORRECT at the last yield (ra = +0x1B4 = 0x2043F0, s0 = 64, status 0). The failure is that the dispatcher never resumes the thread from it - and later resumes the same TCB from 0x3661DC, a continuation that only a yield can write.
+
+New probe `[fadeyield]` (in the yield wrapper, when the running TCB slot `*(0x48F750+level*0x1D0)` is
+`0x4079A0`): logs the caller's `$ra` (the value the yield is about to store into `TCB+0x1B4`) and the
+`+0x1B4` still there. 240 s run, `TOL_TRACE_YIELD=1`:
+
+```
+[fadeyield] #1   ra=0x003661DC b4_old=0x00165220 s0=6543568 status=0 sp=0x00423500
+[fadeyield] #2   ra=0x003661DC b4_old=0x00165220 ...
+[fadeyield] #3   ra=0x003661DC b4_old=0x003661DC ...
+...
+[fadeyield] #109 ra=0x002043F0 b4_old=0x002043F0 s0=60 status=0
+[fadeyield] #110 ra=0x002043F0 b4_old=0x002043F0 s0=61
+[fadeyield] #111 ra=0x002043F0 b4_old=0x002043F0 s0=62
+[fadeyield] #112 ra=0x002043F0 b4_old=0x002043F0 s0=63
+[fadeyield] #113 ra=0x002043F0 b4_old=0x002043F0 s0=64   <-- last one, ever
+```
+
+113 yields total for that TCB: the early ones from the app-job wait (`0x3661DC`), then the fade loop's from
+`0x2043F0`. In every fade-loop yield `ra == +0x1B4 == 0x2043F0`, `status` stays 0, `$s0` climbs 0..64.
+
+**So the coroutine's saved resume point is not the problem.** At the last yield the TCB says "continue at
+`0x2043F0`", which is exactly what the reference does 90 times. Yet `[unitwait] resume` stays at 64 (no
+dispatch at `0x2043F0`) while the *same* TCB is later selected 286 times with `+0x1B4 = 0x3661DC`.
+
+That combination is only possible if the dispatcher resumed this TCB at a **stale continuation**: `+0x1B4`
+was overwritten by a yield from `0x3661DC` without the fade loop ever running. Since `+0x1B4` is written
+only by `FUN_0015231C`, the thread must have been resumed at `0x3661DC` *before* it was resumed at
+`0x2043F0` - i.e. the dispatcher walked with a stale node/slot and handed the CPU to the app-job
+continuation instead of the one the TCB holds.
+
+New leading suspect: the dispatcher's own save/restore pair, `FUN_0015243c` (save to
+`0x48F590 + level*0x1D0`) / `FUN_0015253c` (restore from it) combined with `FUN_00152200`'s
+`TCB+0x1A8 = its $ra`. If a restore happens from a context saved at a different walk position (a runtime
+preemption between save and restore, or two threads at the same level), the dispatcher continues from the
+wrong node and the pending `0x2043F0` continuation is skipped for good.
+
+Reference (PCSX2, `tools/ref_tail.py`, same code path): the loop runs 90 times with `s1 = 0x0063D890`,
+`f20 ~ 0` at the tail, `mode = 1`, and takes the scene-start arm at `0x204444`. There is no dispatcher
+context save/restore failure because there is no runtime preemption inside the loop at all.
+
+### 203.7 Next probe (single)
+
+Log the *actual jump target* of `FUN_00152200` (read `TCB+0x1B4` immediately before its final `jr`) for
+TCB `0x4079A0`, together with `(level, saved-ctx pc)` written by `FUN_0015243c` and read by
+`FUN_0015253c`. A restore whose saved pc does not match the save that produced it names the pair to fix -
+that is the one remaining place where the 0x2043F0 continuation can be skipped while the TCB is correct.
