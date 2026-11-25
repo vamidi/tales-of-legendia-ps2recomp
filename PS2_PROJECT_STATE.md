@@ -13585,3 +13585,47 @@ Log the *actual jump target* of `FUN_00152200` (read `TCB+0x1B4` immediately bef
 TCB `0x4079A0`, together with `(level, saved-ctx pc)` written by `FUN_0015243c` and read by
 `FUN_0015253c`. A restore whose saved pc does not match the save that produced it names the pair to fix -
 that is the one remaining place where the 0x2043F0 continuation can be skipped while the TCB is correct.
+### 203.8 REQUESTED INSTRUMENTATION DONE: level, node and resume pc all correct - `FUN_00152200` jumps to `TCB+0x1B4 = 0x2043F0` **100 times after the loop dies**, and `0x2043F0` is still never entered.
+
+`[fadesw]` logs `save` / `svcA` / `svcB` for every dispatch whose running TCB is `0x4079A0`, with the level
+`*(0x3DB1A0)`, the TCB's `+0x1B4` (the value `FUN_00152200` will jump to - its tail is
+`lw t1,0x1B4(t0); jr t1` at `0x152310`), the TCB's `+0x1A8`, `+0x1AC` and the dispatcher's saved node
+(`s0` at `0x48F590+level*stride+0x60`). 240 s run:
+
+```
+[fadesw] save #289 lvl=1 run=0x4079A0 b4=0x002043F0 resume18=0x00151F88 alive=1 savedNode=0x00407580
+[fadesw] svcA #290 lvl=1 run=0x4079A0 b4=0x002043F0 resume18=0x00151F88 alive=1 savedNode=0x004079A0
+[fadesw] svcB #291 lvl=1 run=0x4079A0 b4=0x002043F0 resume18=0x00151F88 alive=1 savedNode=0x004079A0
+... (same triple repeated to the 300-entry cap)
+```
+
+and in the same run:
+
+```
+[unitwait] resume = 64          (no new entry at 0x2043F0)
+[faderesume] (0x20439C) = 0     (no entry there either)
+[fadeyield] body calls frozen at 64
+```
+
+So, for TCB `0x4079A0`:
+
+| datum | value | verdict |
+|---|---|---|
+| dispatch level | 1 (constant) | correct |
+| dispatcher node (`savedNode`) | `0x004079A0` | correct (it is walking our TCB) |
+| `TCB+0x1B4` (svcA's `jr` target) | `0x002043F0` | **correct** |
+| `TCB+0x1A8` (svcA's return) | `0x00151F88` | correct |
+| `TCB+0x1AC` (alive) | 1 | correct |
+| entries at `0x2043F0` after iteration 64 | **0** | **broken** |
+
+`0x4079A0` keeps being selected, and svcA keeps `jr`-ing to `0x2043F0` - **100+ times after the loop
+stopped** - yet the guest never executes `0x2043F0` again. The loss is therefore not in the scheduler's
+bookkeeping, not in the level, not in the saved context, and not in the resume pc: it is **between
+`FUN_00152200`'s `jr t1` (`0x152314`) and the re-entry at that pc** - the `jr` sets `ctx->pc` and returns,
+and the enclosing activation is never re-dispatched at it.
+
+That is the session-154 defect class with the exact instruction and the exact pc. Next probe (single):
+after `FUN_00152200` returns to the runtime, log the dispatch decision for `ctx->pc == 0x2043F0` (the
+thread's `context.pc` vs the `jr` pc) in the run loop. If the run loop dispatches `thread->context.pc`
+instead of the `jr`'s pc, the fix is to carry the `jr` target through the return instead of reloading it
+from the thread context - which is exactly the "lose the pending return point" failure documented there.

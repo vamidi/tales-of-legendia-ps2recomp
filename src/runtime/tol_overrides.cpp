@@ -970,8 +970,8 @@ namespace
         ps2_syscalls::SifCallRpc(rdram, ctx, runtime);
     }
 
-    // The PS2 ABI passes the eighth argument of sceSifCallRpc ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the SIF RPC end
-    // function ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â in $t3, with the end parameter as the first stack word. This
+    // The PS2 ABI passes the eighth argument of sceSifCallRpc ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the SIF RPC end
+    // function ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â in $t3, with the end parameter as the first stack word. This
     // replacement answers the RPC inline (gameFileRead, loadfile, IxAudio, ...),
     // so the normal libsif reply path never runs and that end function would be
     // dropped. Completion-driven callers depend on it: libcdvd's async read
@@ -1852,7 +1852,7 @@ namespace
     // ---------------------------------------------------------------------------------------------------------
     // CRI I/O LATENCY (TOL_CRI_IO_LATENCY=1) - diagnostic.
     //
-    // FUN_00197940 pumps as `FUN_0019f468(); ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ FUN_0019f468(); FUN_001973a8();` and the tick FUN_001973a8 (which
+    // FUN_00197940 pumps as `FUN_0019f468(); ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ FUN_0019f468(); FUN_001973a8();` and the tick FUN_001973a8 (which
     // credits the DVCI handle) therefore samples the ADXF stream AFTER two stream pumps. Our file RPCs complete
     // synchronously, so a read goes 2 (reading) -> 3 (done) -> 2 (next read armed) inside one cycle and the tick
     // almost never observes 3: measured 1 observation in 148k polls, which is why the 430-entry AFS table freezes at
@@ -2221,7 +2221,7 @@ namespace
     // This wrapper reports the REAL status and, while the descriptor is still pending, runs the guest
     // scheduler (FUN_00151FF0) so worker 2 and the transfer handler make progress. Guest code stays in charge;
     // if the scheduler is preempted we keep its resume PC and return without fabricating a status.
-    constexpr uint32_t kStatusThunkPc = 0x001F7310u; // thunk_FUN_001f8480 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â what FUN_001660A0 calls
+    constexpr uint32_t kStatusThunkPc = 0x001F7310u; // thunk_FUN_001f8480 ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â what FUN_001660A0 calls
     constexpr uint32_t kStatusRealPc = 0x001F8480u;  // the status function itself
     constexpr uint32_t kSchedEntryPc = 0x00151FF0u;  // guest scheduler entry
     PS2Runtime::RecompiledFunction gStatusThunkPrev = nullptr;
@@ -6129,6 +6129,21 @@ namespace
                 ++sNotable;
                 std::fprintf(stderr, "[switch] %s NOTABLE %s run=0x%08X alive=%u resume=0x%08X saved=0x%08X\n", tag,
                              isFade ? "fade-selected" : "alive=0", run, alive, resume, savedRa);
+            }
+        }
+        // For TCB 0x4079A0 only: the three services in order, with the value FUN_00152200 will jump to
+        // (TCB+0x1B4) and the dispatcher saved node (s0 at 0x48F590+level*stride+0x60), so a restore from a
+        // context saved at a different walk position shows up as a changed node/target.
+        if (sEnv && run == 0x004079A0u)
+        {
+            static uint64_t sFadeN = 0u;
+            if (++sFadeN <= 300u)
+            {
+                const uint32_t base = 0x0048F590u + idx * stride;
+                const uint32_t savedS0 = (base + 0x64u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, base + 0x60u) : 0u;
+                std::fprintf(stderr,
+                             "[fadesw] %s #%llu lvl=%u run=0x4079A0 b4=0x%08X resume18=0x%08X alive=%u savedNode=0x%08X\n",
+                             tag, static_cast<unsigned long long>(sFadeN), idx, savedRa, resume, alive, savedS0);
             }
         }
         if (prev != nullptr)
@@ -10728,7 +10743,7 @@ namespace tol
         installChildStepEntryFix(runtime);
         installXferProbes(runtime);
         // installXferStartFix is deliberately NOT called: wrapping 0x00196DB0 perturbs the submit path
-        // (41 submits -> 2) even when the wrapper only observes. See HANDOFF Ãƒâ€šÃ‚Â§0o.
+        // (41 submits -> 2) even when the wrapper only observes. See HANDOFF ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§0o.
         installDrainProbe(runtime);
         installFrameStartFix(runtime);
         installSpinRelease(runtime);
