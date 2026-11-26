@@ -13676,3 +13676,28 @@ Corpus integrity (asked this session, verified): `TOL_GENERATED_DIR = data/outpu
 fixed-only member, and the disabled data-region TU `entry_003a3198` absent (its stub in `tol_overrides.cpp`
 is the corpus-specific counterpart; switching corpora without revisiting it is a link-time duplicate, not a
 silent mix).
+### 203.10 [pendcall]: the runtime DOES dispatch 0x2043F0 every iteration; it stops right after iteration 64 returns to 0x151F88. Retraction of "svcA jumps there 100+ times after the loop died" (the 300-line [fadesw] cap was reached *during* the loop).
+
+Instrumented `EeScheduler::runPendingGuestCall` (entry pc + a scope guard printing the pc/$ra the call leaves behind,
+`TOL_TRACE_PENDCALL=1`, filtered to 0x2043F0 / 0x20439C). Per iteration the trace is:
+
+```
+[pendcall] ret   pc=0x00151F88 ra=0x002043F0 s0=N     <- body done, yield returns to the green scheduler continuation
+[pendcall] ret   pc=0x002043F0 ra=0x00151F88 s0=N     <- dispatcher svcA diverts into the fade loop
+[pendcall] enter pc=0x002043F0 ra=0x00151F88 s0=N     <- runtime dispatches it
+```
+
+with s0 climbing 1..63 and 193 lines total ending at:
+
+```
+[pendcall] enter pc=0x002043F0 ... s0=63
+[pendcall] ret   pc=0x00151F88 ra=0x002043F0 s0=64     <-- last event, ever
+```
+
+So the dispatch mechanism works for every iteration; it stops after the 64th body returns to `0x151F88`
+(the green dispatcher continuation). Nothing re-enters `svcA` for this TCB afterwards, i.e. the dispatcher's
+walk ends there instead of continuing to the next node / wrapping.
+
+Next: log the dispatcher's walk exit (0x151EE8 / function return) and the ready-list state right after that
+last `0x151F88` return - is the TCB still linked (it is, per [gchain]) and does `FUN_00151e90` return rather
+than loop? That distinguishes "walk exhausted at this level" from "walk skipped the node".
