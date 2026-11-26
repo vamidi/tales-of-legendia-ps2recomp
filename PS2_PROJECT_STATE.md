@@ -13701,3 +13701,35 @@ walk ends there instead of continuing to the next node / wrapping.
 Next: log the dispatcher's walk exit (0x151EE8 / function return) and the ready-list state right after that
 last `0x151F88` return - is the TCB still linked (it is, per [gchain]) and does `FUN_00151e90` return rather
 than loop? That distinguishes "walk exhausted at this level" from "walk skipped the node".
+### 203.11 Walk and dispatcher-entry instrumentation: the walk is intact and level 4 is requested - the skip is not in either
+
+New probes (`TOL_TRACE_YIELD=1`): `[walk]` on `FUN_001517c0` (the `next()` iterator) filtered to the fade TCB,
+and `[dispe]` on the dispatcher entry `FUN_00151e90` with its priority argument and the ready head.
+
+```
+[walk] REACH #1 .. #120   from=0x00407580 -> 0x4079A0     (every pass, from the previous node)
+[walk] LEAVE #1 .. #120   from=0x4079A0 -> next=0x00000000
+[dispe] #35 arg(prio)=4 head=0x00407160
+[dispe] #36 arg(prio)=0 head=0x00407160
+[dispe] #37 arg(prio)=4 head=0x00407160   (12 of 40 samples are arg=4)
+unitwait = 64
+```
+
+So: the ready chain still contains `0x407580 -> 0x4079A0` and the walk keeps handing `0x4079A0` to the run
+branch; the dispatcher is still entered with `arg = 4` (the level the TCB's `+0x1F1` matches) and the head is
+correct. The run-branch conditions (`state==1`, `prio==arg`) are therefore satisfied - the skip is neither in
+the walk nor in the priority filter.
+
+One more fact from the same run: `[dispe]` printed only its first 40 samples and never reached the `%400`
+sample, i.e. **the dispatcher entry is called fewer than 400 times in the whole 240 s run**, while the walk
+iterates inside each call. After the last entry there is no further walk at all.
+
+That points at the dispatcher's *caller*, `FUN_00151ff0` (`0x151FF0`): `lVar1 = FUN_001520a0(); if (lVar1 != 0) FUN_00151e90(arg);`
+- i.e. the gate `FUN_001520a0` (`0x1520A0`) must return non-zero for the level-4 call to happen. If it goes
+to 0 after the 64th iteration, every level-4 thread starves with a perfectly intact ready list, which is
+exactly what is measured.
+
+Next probe (single): log `FUN_001520a0`'s return per `FUN_00151ff0` call with the requested priority (there is
+already a `channel-enable probe` on `0x1520a0` in `tol_overrides.cpp` from an earlier session - reuse it),
+and compare its inputs (`+0x38 522C`-style flags on the object it inspects) with the same moment in PCSX2,
+where the loop runs 90 iterations.

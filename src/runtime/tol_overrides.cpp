@@ -970,8 +970,8 @@ namespace
         ps2_syscalls::SifCallRpc(rdram, ctx, runtime);
     }
 
-    // The PS2 ABI passes the eighth argument of sceSifCallRpc ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â the SIF RPC end
-    // function ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â in $t3, with the end parameter as the first stack word. This
+    // The PS2 ABI passes the eighth argument of sceSifCallRpc ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â the SIF RPC end
+    // function ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â in $t3, with the end parameter as the first stack word. This
     // replacement answers the RPC inline (gameFileRead, loadfile, IxAudio, ...),
     // so the normal libsif reply path never runs and that end function would be
     // dropped. Completion-driven callers depend on it: libcdvd's async read
@@ -1852,7 +1852,7 @@ namespace
     // ---------------------------------------------------------------------------------------------------------
     // CRI I/O LATENCY (TOL_CRI_IO_LATENCY=1) - diagnostic.
     //
-    // FUN_00197940 pumps as `FUN_0019f468(); ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ FUN_0019f468(); FUN_001973a8();` and the tick FUN_001973a8 (which
+    // FUN_00197940 pumps as `FUN_0019f468(); ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ FUN_0019f468(); FUN_001973a8();` and the tick FUN_001973a8 (which
     // credits the DVCI handle) therefore samples the ADXF stream AFTER two stream pumps. Our file RPCs complete
     // synchronously, so a read goes 2 (reading) -> 3 (done) -> 2 (next read armed) inside one cycle and the tick
     // almost never observes 3: measured 1 observation in 148k polls, which is why the 430-entry AFS table freezes at
@@ -2221,7 +2221,7 @@ namespace
     // This wrapper reports the REAL status and, while the descriptor is still pending, runs the guest
     // scheduler (FUN_00151FF0) so worker 2 and the transfer handler make progress. Guest code stays in charge;
     // if the scheduler is preempted we keep its resume PC and return without fabricating a status.
-    constexpr uint32_t kStatusThunkPc = 0x001F7310u; // thunk_FUN_001f8480 ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â what FUN_001660A0 calls
+    constexpr uint32_t kStatusThunkPc = 0x001F7310u; // thunk_FUN_001f8480 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â what FUN_001660A0 calls
     constexpr uint32_t kStatusRealPc = 0x001F8480u;  // the status function itself
     constexpr uint32_t kSchedEntryPc = 0x00151FF0u;  // guest scheduler entry
     PS2Runtime::RecompiledFunction gStatusThunkPrev = nullptr;
@@ -6254,6 +6254,56 @@ namespace
             gFadeResumePrev(rdram, ctx, runtime);
         }
     }
+    // The green dispatcher walks the ready list through FUN_001517c0: `next(tcb) = *(tcb+0x1FC)`, or the head at
+    // gp-0x5C when the argument is 0. Logging only the steps that touch the fade TCB (0x4079A0) says whether the
+    // walk still hands it to the run branch after its 64th return, and what the walk does when it leaves it.
+    PS2Runtime::RecompiledFunction gWalkPrev = nullptr;
+
+    void walkProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        const uint32_t from = GPR_U32(ctx, 4);
+        if (gWalkPrev != nullptr)
+        {
+            gWalkPrev(rdram, ctx, runtime);
+        }
+        const uint32_t next = GPR_U32(ctx, 2);
+        if (sEnv && (next == 0x004079A0u || from == 0x004079A0u))
+        {
+            static uint64_t sReach = 0u, sLeave = 0u;
+            if (next == 0x004079A0u)
+            {
+                if (++sReach <= 120u)
+                    std::fprintf(stderr, "[walk] REACH #%llu from=0x%08X -> 0x4079A0\n",
+                                 static_cast<unsigned long long>(sReach), from);
+            }
+            else
+            {
+                if (++sLeave <= 120u)
+                    std::fprintf(stderr, "[walk] LEAVE #%llu from=0x4079A0 -> next=0x%08X\n",
+                                 static_cast<unsigned long long>(sLeave), next);
+            }
+        }
+    }
+
+    // The run branch runs a TCB only when its priority (+0x1F1) equals the dispatcher argument, so a level that
+    // stops being requested starves every thread at it even though the walk keeps reaching them. Log the
+    // argument and the head per dispatcher entry, samples only.
+    PS2Runtime::RecompiledFunction gDispEntryPrev = nullptr;
+
+    void dispEntryProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static uint64_t sN = 0u;
+        ++sN;
+        if (sEnv && (sN <= 40u || (sN % 400u) == 0u))
+            std::fprintf(stderr, "[dispe] #%llu arg(prio)=%u head=0x%08X\n",
+                         static_cast<unsigned long long>(sN), GPR_U32(ctx, 4),
+                         runtime->Load32(rdram, ctx, 0x003DB194u));
+        if (gDispEntryPrev != nullptr)
+            gDispEntryPrev(rdram, ctx, runtime);
+    }
+
     void installYieldProbes(PS2Runtime &runtime)
     {
         // TOL_TRACE_ORDER's orderYieldProbe owns 0x15231C when it is on; do not steal the slot from it.
@@ -6327,6 +6377,16 @@ namespace
             }
         }
         {
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151E90u))
+            {
+                gDispEntryPrev = f;
+                runtime.replaceFunction(0x00151E90u, &dispEntryProbe);
+            }
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x001517C0u))
+            {
+                gWalkPrev = f;
+                runtime.replaceFunction(0x001517C0u, &walkProbe);
+            }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x0020439Cu))
             {
                 gFadeResumePrev = f;
@@ -10743,7 +10803,7 @@ namespace tol
         installChildStepEntryFix(runtime);
         installXferProbes(runtime);
         // installXferStartFix is deliberately NOT called: wrapping 0x00196DB0 perturbs the submit path
-        // (41 submits -> 2) even when the wrapper only observes. See HANDOFF ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§0o.
+        // (41 submits -> 2) even when the wrapper only observes. See HANDOFF ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§0o.
         installDrainProbe(runtime);
         installFrameStartFix(runtime);
         installSpinRelease(runtime);
