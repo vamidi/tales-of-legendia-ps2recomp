@@ -13629,3 +13629,50 @@ after `FUN_00152200` returns to the runtime, log the dispatch decision for `ctx-
 thread's `context.pc` vs the `jr` pc) in the run loop. If the run loop dispatches `thread->context.pc`
 instead of the `jr`'s pc, the fix is to carry the `jr` target through the return instead of reloading it
 from the thread context - which is exactly the "lose the pending return point" failure documented there.
+### 203.9 DIVERTED-PC CONTEXT SYNC IMPLEMENTED AND TESTED: it builds, it is inert by default, and with it ON nothing changes. The context copies already agree, so that was not the loss.
+
+`PS2Runtime::dispatchGuestBranch` now carries, behind `TOL_RESUME_SYNC=1`, a sync of the diverted pc into the
+scheduler's copies:
+
+```cpp
+if (std::getenv("TOL_RESUME_SYNC") && m_eeScheduler && ctx->pc != 0u && ctx->pc != fallthroughPc)
+{
+    if (GuestThread *t = m_eeScheduler->currentThread())
+    {
+        R5900Context &active = t->activeContext();
+        if (&active != ctx) active.pc = ctx->pc;   // nested invocation: hand the diversion over
+        t->context.pc = ctx->pc;                   // parked copy
+    }
+}
+```
+
+Placement: right after the existing `if (ctx->pc == entryPc) ctx->pc = fallthroughPc;` guard, so the normal
+return path is untouched and the change is inert unless the env var is set.
+
+Acceptance run (240 s, `TOL_RESUME_SYNC=1 TOL_TRACE_YIELD=1 TOL_TRACE_ORDER=1 TOL_TRACE_IPU=1 TOL_TRACE_IPU_DMA=1`):
+
+```
+unitwait  = 64        (unchanged)
+faderesume (0x20439C) = 0
+[scene] 285e80        = 0
+[fade] #1 ENTER/EXIT only  (no #2)
+IPU register writes = 0, IPU DMA starts = 0
+```
+
+**Result: falsified.** The diverted pc is already present in `thread->activeContext`/`thread->context` when the
+dispatch unwinds (otherwise copying it would have changed the count), so the missing re-entry is not a stale
+context copy. Combined with 203.8 (level, node, `+0x1B4`, `+0x1A8`, `+0x1AC` all correct at every svcA), the
+loss is now localised to the run loop's decision after the fibre's guest call returns: the fibre is finished
+(C++ chain unwound), yet the thread is not re-dispatched at the pc it holds.
+
+Next measurement (single): in `EeScheduler::runPendingGuestCall`, log the return of the pending guest call
+(`context->pc`, `context->ra`, `thread.inGuestCall`) for `pc == 0x2043F0`-carrying threads, and the next
+dispatch decision for that thread - i.e. whether the run loop re-arms `m_pendingFunction`/`m_pendingContext`
+from `context->pc` or parks the thread. That is the one place left where a correct pc is dropped.
+
+Corpus integrity (asked this session, verified): `TOL_GENERATED_DIR = data/output_dense`; `build.ninja` has
+81,119 references to `output_dense` and **0** to `output_fixed` / `data/output`; `tol_generated.lib` (272 MB,
+11/23 21:37) contains exactly the 13,519 dense TUs plus `cmake_pch.cxx` - all dense sources present, no
+fixed-only member, and the disabled data-region TU `entry_003a3198` absent (its stub in `tol_overrides.cpp`
+is the corpus-specific counterpart; switching corpora without revisiting it is a link-time duplicate, not a
+silent mix).
