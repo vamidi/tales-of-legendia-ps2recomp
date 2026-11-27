@@ -13802,3 +13802,25 @@ counter bumped by both), with no caps for the node of interest. Then the last 20
 
 Everything else is now measured and healthy: `ready[4]=3`, dispatcher `arg=4`, head/chain intact, `state=1`,
 `prio=4`, `svcA` target/alive/`+0x1A8`/`+0x1B4` correct, re-arm 1:1.
+### 203.16 Shared sequence marker: half-wired (pendcall side in, walk side needs a clean insert)
+
+Added `std::atomic<uint64_t> g_tolTraceSeq{0}` (defined in `ps2_runtime.cpp`) and wired it into the
+`[pendcall] enter` line, so each pending-call entry prints a monotonic `seq=` that can be ordered against any
+other probe sharing the counter. The matching `[walk] REACH seq=` edit is **not** in the tree: two line-based
+inserts nested a function definition inside `walkProbe` (`function definition is not allowed here`), and the
+file was restored from HEAD to keep the build green (`[2/3] Linking CXX executable`).
+
+Next session, the exact edit (three lines, no line-based splicing - use the edit tool on this exact text):
+
+```cpp
+                if (++sReach <= 400u)
+                    std::fprintf(stderr, "[walk] REACH seq=%llu #%llu from=0x%08X -> 0x4079A0\n",
+                                 static_cast<unsigned long long>(++g_tolTraceSeq),
+                                 static_cast<unsigned long long>(sReach), from);
+```
+
+plus `extern std::atomic<uint64_t> g_tolTraceSeq;` at the top of `walkProbe` (there is already one in
+`runPendingGuestCall`'s scope, which is the accepted pattern here).
+
+Then one 240 s run with `TOL_TRACE_YIELD=1 TOL_TRACE_PENDCALL=1` answers 203.15 directly from the last ~20
+interleaved lines: REACH-with-no-enter = run branch skipping; REACH-stops = walk no longer passing the node.
