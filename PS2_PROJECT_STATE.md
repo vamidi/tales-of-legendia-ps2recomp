@@ -13733,3 +13733,40 @@ Next probe (single): log `FUN_001520a0`'s return per `FUN_00151ff0` call with th
 already a `channel-enable probe` on `0x1520a0` in `tol_overrides.cpp` from an earlier session - reuse it),
 and compare its inputs (`+0x38 522C`-style flags on the object it inspects) with the same moment in PCSX2,
 where the loop runs 90 iterations.
+### 203.12 GATE CLEARED TOO: `ready[4]` never reaches 0, so `FUN_00151ff0` keeps calling the dispatcher at level 4
+
+`FUN_001520a0(prio)` is a two-instruction function: `return (int16_t)*(0x48F570 + prio*2)` - the per-priority
+ready COUNT - and `FUN_00151ff0` calls `FUN_00151e90(prio)` only when it is non-zero. New `[gate]` probe
+(prio, returned count, all eight counters, on every prio-4 change):
+
+```
+[gate] prio=4 -> 1  ready[0..7]=2,0,0,0,1,0,0,0
+[gate] prio=4 -> 3  ready[0..7]=2,1,0,0,3,0,0,0
+[gate] prio=4 -> 2  ready[0..7]=2,0,0,0,2,0,0,0
+[gate] prio=4 -> 3  ready[0..7]=2,0,0,0,3,0,0,0     (call #130, then no further change)
+unitwait = 64
+```
+
+`ready[4]` sits at **3** from call #130 on - matching the three queued prio-4 TCBs - so the gate is non-zero
+and the dispatcher IS still invoked at level 4. The gate hypothesis is falsified.
+
+### 203.13 Where that leaves it (all upstream links now measured and healthy)
+
+| link | measured |
+|---|---|
+| ready counter `ready[4]` | 3 (non-zero) |
+| dispatcher entry `FUN_00151e90` | called with `arg=4`, head `0x407160` |
+| walk `FUN_001517c0` | reaches `0x4079A0` from `0x407580`, leaves with `next=0` |
+| run-branch conditions | `state=1`, `prio=4` |
+| services | `save`/`svcA`/`svcB` run; `TCB+0x1B4 = 0x2043F0`, `+0x1A8 = 0x151F88`, `+0x1AC = 1` |
+| `runPendingGuestCall` | dispatches `0x2043F0` every iteration up to s0=63, then the last event is `ret pc=0x151F88 ra=0x2043F0 s0=64` |
+
+Everything up to and including `svcA` is correct, yet `0x2043F0` is never entered again. The only step not yet
+measured is `svcA`'s diversion itself: its `jr t1` (`0x152314`) makes `dispatchGuestBranch` return **false**
+(diverted pc != fallthrough `0x151F88`), the dispatcher row `return`s, and the runtime must re-arm the pending
+call from `ctx->pc`. Next probe: log in `dispatchGuestBranch`, for `targetPc == 0x152200` and a diverted
+return, the pc it carries out, and then log the very next `runPendingGuestCall` entry - if the entry pc is not
+`0x2043F0`, the re-arm is dropping it; if there is no entry at all, the thread is being parked with the pc
+still set.
+
+Note: the `[gate]` line has a literal `\n` in its buffer (the here-string doubled the escape), cosmetic only.
