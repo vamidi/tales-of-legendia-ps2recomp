@@ -13770,3 +13770,35 @@ return, the pc it carries out, and then log the very next `runPendingGuestCall` 
 still set.
 
 Note: the `[gate]` line has a literal `\n` in its buffer (the here-string doubled the escape), cosmetic only.
+### 203.14 RE-ARM PROVEN CORRECT 1:1: 64 svcA diversions, 64 `runPendingGuestCall` entries at 0x2043F0. Nothing is dropped.
+
+New `[divert]` probe in `dispatchGuestBranch` (TOL_TRACE_DIVERT=1): logs any dispatch that carries out the fade
+continuation `0x2043F0` (i.e. the callee diverted). 240 s run with TOL_TRACE_PENDCALL=1:
+
+```
+[divert] from=0x00151F80 target=0x00152200 kind=1 caller=svcA pc_out=0x002043F0 ra=0x00151F88   (x64)
+[pendcall] enter pc=0x002043F0 ... (x64)
+divert(all)=64  divert(svcA)=64  pendcall-enter=64  unitwait=64
+```
+
+**1:1.** Every svcA diversion is re-armed and dispatched at `0x2043F0`; the runtime's re-arm path and the
+diverted pc are both correct. This closes the last link *after* the diversion - the defect is **upstream of
+svcA**: after the 64th pass the walk/run branch simply stops running that TCB, so no further diversion is even
+produced (the three counters are equal because the chain terminates together).
+
+### 203.15 The single remaining question and the exact probe
+
+`[walk]` reached the node 120 times but that counter capped during the run, so it cannot be ordered against the
+64 entries. The discriminator is chronological, not structural:
+
+> After the last `[pendcall] enter` (which carries `s0=63`), does the walk still *reach* `0x4079A0` and still
+> take the run branch (state==1, prio==arg), or does it stop reaching it / skip it?
+
+Probe: print a shared monotonic sequence number in `[walk] REACH` and in `[pendcall] enter` (a single global
+counter bumped by both), with no caps for the node of interest. Then the last 20 lines answer it directly:
+- REACH keeps appearing, no enter → the run branch is skipping it (state/prio read differently at that instant);
+- REACH stops → the walk no longer passes it (list mutation during the pass, e.g. the node being re-linked or
+  `next` of `0x407580` changing mid-pass).
+
+Everything else is now measured and healthy: `ready[4]=3`, dispatcher `arg=4`, head/chain intact, `state=1`,
+`prio=4`, `svcA` target/alive/`+0x1A8`/`+0x1B4` correct, re-arm 1:1.
