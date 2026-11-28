@@ -13849,3 +13849,35 @@ interleaved lines: REACH-with-no-enter = run branch skipping; REACH-stops = walk
 
 Cost so far: four build/run cycles spent on the probe plumbing rather than the defect - the next attempt should
 land the counter through option 2 (a function), which cannot hit namespace or ordering issues.
+### 203.18 TIMESTAMP CORRELATION LANDED (no shared symbol) - the walk stops passing 0x4079A0 at the same millisecond as the 64th dispatch
+
+Both probes now print `t=<steady_clock ms>` instead of a shared counter, so there is no cross-TU symbol at
+all (`[pendcall] enter t=...`, `[walk] REACH t=...`); build links clean. 240 s run,
+`TOL_TRACE_YIELD=1 TOL_TRACE_PENDCALL=1`:
+
+```
+walk REACH = 216      pendcall enter = 64      unitwait = 64
+[walk] REACH t=1679384 #216 from=0x00407580 -> 0x4079A0
+[walk] REACH t=1679407 #217 from=0x00407580 -> 0x4079A0
+[pendcall] enter t=1679407 pc=0x002043F0 ra=0x00151F88 ...     <-- last of both, same ms
+```
+
+Reading:
+
+1. 216 reaches vs 64 dispatches is **expected**, not a skip: the walk runs at every priority level, and the
+   node is only run when `arg == 4`; the other passes walk past it. So "run branch skipping" is not the story.
+2. The decisive datum is ordering: the **last** `REACH` (#217) and the **last** `enter` carry the same
+   timestamp (`t=1679407`), and **no `REACH` appears after it**, while the port keeps running (turncost lines
+   continue). So after the 64th dispatch the walk no longer passes the node at all - the node leaves the walked
+   path.
+
+That is the "REACH stops" branch: the ready-list link to the fade TCB is cut at the moment of the 64th return,
+rather than the run branch declining to run it.
+
+### 203.19 Next probe (single, small)
+
+Log, at each `[walk] REACH` and immediately after each `[pendcall] enter`: `0x407580.next` (`+0x1FC`), the
+node's own `prev/next`, its `state(+0x1F0)`, its `alive(+0x1AC)` and the ready head `0x3DB194`. The last
+triple before the stop then says exactly which field changed first (link cut vs state vs head), and the guest
+queue helpers to inspect are the ones Ghidra already names for this: `FUN_00151c80`, `FUN_00151db0`,
+`FUN_00151cf0` (enqueue / requeue / delete) plus the run loop's `0x151EE8` walk step.

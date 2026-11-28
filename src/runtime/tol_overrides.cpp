@@ -6273,9 +6273,14 @@ namespace
             static uint64_t sReach = 0u, sLeave = 0u;
             if (next == 0x004079A0u)
             {
-                if (++sReach <= 120u)
-                    std::fprintf(stderr, "[walk] REACH #%llu from=0x%08X -> 0x4079A0\n",
+                if (++sReach <= 400u)
+                {
+                    const uint64_t tolT = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                    std::fprintf(stderr, "[walk] REACH t=%llu #%llu from=0x%08X -> 0x4079A0\n",
+                                 static_cast<unsigned long long>(tolT),
                                  static_cast<unsigned long long>(sReach), from);
+                }
             }
             else
             {
