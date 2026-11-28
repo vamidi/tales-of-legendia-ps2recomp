@@ -5995,8 +5995,40 @@ namespace
         }
     }
 
+    // Session 204: the unit tail (FUN_00204240) has TWO waits and only one of them can be observed through a
+    // dispatch hook. The 90-iteration wait loop calls 0x1520C0 from ra=0x2043A4; the fade-out loop that follows
+    // (`f20 > 0` arm at 0x204524) calls the SAME function from ra=0x20452C. Splitting the count by caller and
+    // printing f20/mode makes it visible which of the two the thread is in, and whether f20 ever reaches <= 0
+    // (the condition that lets the mode==1 scene-start arm at 0x204444 run). Env: TOL_TRACE_YIELD.
     void tailGetProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        if (sEnv)
+        {
+            static uint64_t sIter = 0u, sWait = 0u, sFade = 0u;
+            static uint32_t sPrevRa = 0xFFFFFFFFu;
+            ++sIter;
+            const uint32_t ra = GPR_U32(ctx, 31);
+            const uint32_t loader = GPR_U32(ctx, 17);
+            const bool inWait = (ra == 0x002043A4u);
+            const bool inFade = (ra == 0x0020452Cu);
+            if (inWait)
+                ++sWait;
+            if (inFade)
+                ++sFade;
+            const uint32_t mode = (loader + 0x20u <= PS2_RAM_SIZE && (loader & 3u) == 0u)
+                                      ? runtime->Load32(rdram, ctx, loader + 0x14u)
+                                      : 0xDEADBEEFu;
+            if (sIter <= 6u || inFade || ra != sPrevRa || (sIter % 32u) == 0u)
+            {
+                std::fprintf(stderr,
+                             "[wloop] #%llu ra=0x%08X wait=%llu fade=%llu s1=0x%08X mode=%u s0=%u f20=%.7f\n",
+                             static_cast<unsigned long long>(sIter), ra,
+                             static_cast<unsigned long long>(sWait), static_cast<unsigned long long>(sFade),
+                             loader, mode, GPR_U32(ctx, 16), static_cast<double>(ctx->f[20]));
+            }
+            sPrevRa = ra;
+        }
         tailCallProbe(&gTailGet, rdram, ctx, runtime);
     }
     void tailStatusCallProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -6899,9 +6931,25 @@ namespace
 
     PS2Runtime::RecompiledFunction gRetChainThunkPrev = nullptr;
 
+    // FIX (per-address, session 204): 0x19A9C0 is the tail-call thunk
+    //   addiu sp,-0x10 ; sd ra,0(sp) ; ld ra,0(sp) ; j 0x1B43E0 ; addiu sp,+0x10 (delay)
+    // entered from FUN_001A1498 at 0x1A1540 / 0x1A155C with $ra = 0x1A1548 / 0x1A1564.
+    // FUN_001B43E0's tail-jump epilogue (0x1B4458) restores $ra from the 8-byte slot at 0x01FFFF38, which
+    // every 0x20/0x40-byte frame built at that depth also writes, so on the normal (non-resume) path it can
+    // hold a small integer instead of a return address. Measured: $pc and $ra leave the chain as 0x35 (0x38
+    // in an earlier run). dispatchGuestBranch returns `ctx->pc == fallthroughPc`, which is then false, so
+    // the generated caller executes `if (!dispatchGuestBranch(...)) return;` and unwinds with $pc = 0x35;
+    // the EE scheduler dispatches that pc, reports [guest-branch:missing-target] and parks the thread
+    // dormant. In the port this killed main thread tid=1 immediately after the unit-1 fade loop's 64th
+    // yield - which is why the unit tail never ran (no scene start, no second fade, no movie, no IPU).
+    // The thunk is a pure tail call (`j 0x1B43E0`), so its caller's continuation is exactly the $ra it was
+    // entered with: restoring that value is exact, not a guess. A legitimate diversion (tail jump /
+    // coroutine yield) always leaves a dispatchable guest pc, so it is never touched.
     void retChainThunkProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         static const bool env = std::getenv("TOL_RETCHAIN") != nullptr;
+        const uint32_t savedRa = GPR_U32(ctx, 31);
+        const uint32_t savedPc = ctx->pc;
         if (env)
         {
             const uint32_t ra = GPR_U32(ctx, 31);
@@ -6934,6 +6982,23 @@ namespace
         if (gRetChainThunkPrev != nullptr)
         {
             gRetChainThunkPrev(rdram, ctx, runtime);
+        }
+        // Repair the clobbered continuation (see the comment above the function).
+        if (ctx->pc != savedRa && !runtime->hasFunction(ctx->pc))
+        {
+            if (env)
+            {
+                static uint32_t sFixed = 0u;
+                if (++sFixed <= 16u)
+                {
+                    std::fprintf(stderr,
+                                 "[retchain] CONTINUATION-FIX #%u pc=0x%08X ra=0x%08X -> pc=ra=0x%08X "
+                                 "(entry pc=0x%08X)\n",
+                                 sFixed, ctx->pc, GPR_U32(ctx, 31), savedRa, savedPc);
+                }
+            }
+            ctx->pc = savedRa;
+            SET_GPR_U32(ctx, 31, savedRa);
         }
     }
 
