@@ -13976,3 +13976,33 @@ to `replaceFunction`. Then the ~5 s cadence comparison from 203.22 is valid.
 
 Retained from 203.22 (these stand): the reference writes state 3 into TCB+0x1F0 from `0x00151D64`, the
 `+0x1F0` word carries more than the state byte, and the enqueue burst on this TCB repeats every ~5 s.
+### 203.25 CADENCE MEASURED ON THE REAL ENTRY: the port calls FUN_00151cf0 3 times, the reference calls it every ~5 s
+
+`0x151D24` / `0x151D64` are interior stores inside **`FUN_00151cf0`** (corpus lookup: both appear in
+`data/output_dense/FUN_00151cf0_0x151cf0.cpp`), so the hook was moved to the function entry `0x00151CF0`.
+240 s, `TOL_TRACE_YIELD=1`:
+
+```
+[requeue] D24 t=3703442 #1 s0=0x00407580 a0=0x00407580
+[requeue] D24 t=3759681 #2 s0=0x00407BB0 a0=0x00407BB0
+[requeue] D24 t=3761014 #3 s0=0x004079A0 a0=0x004079A0     <-- our TCB, once, near the end
+FUN_00151cf0 calls = 3        unitwait = 64
+```
+
+Compare with the reference (203.22, PCSX2 write watchpoint on `TCB+0x1F0`): the same code writes that field from
+`0x151D24` / `0x151D64` in a burst **every ~5 s** through the unit (t=2.67, 8.34, 13.33, ...). So over a
+comparable window the reference enters this queue-removal path dozens of times, the port **three**.
+
+That is the first *quantified* difference on the exact code that owns the fade TCB's state field, and it is
+consistent with everything measured earlier: the port's ready list, ready counts, priorities, walk and re-arm
+are all correct, but the periodic queue maintenance that the reference performs on this TCB every ~5 s is
+missing, so after the 64th pass the node stops being re-linked and the walk stops reaching it.
+
+### 203.26 Next probe (port, one run)
+
+Log the *callers* of `FUN_00151cf0` in the port (`TOL_TRACE_SOURCE=0x...` is not applicable; instead print
+GPR31/$ra in the existing `[requeue]` line) and compare with the reference's writer burst: the reference's
+`a0` for those writes alternates between the TCB and `0x0048F578` (the prio-4 ready counter slot), which says
+the periodic maintenance is a *level-4 queue* operation, not a per-thread one. If the port never runs it, the
+producer is whatever timer/thread drives it - and `ready[4]` staying at 3 while the node is not re-linked is
+exactly that signature.

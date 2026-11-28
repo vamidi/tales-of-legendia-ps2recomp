@@ -6475,6 +6475,11 @@ namespace
             }
         }
         {
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151CF0u))
+            {
+                gReq24Prev = f;
+                runtime.replaceFunction(0x00151CF0u, &requeue24Probe);
+            }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151D24u))
             {
                 gReq24Prev = f;
