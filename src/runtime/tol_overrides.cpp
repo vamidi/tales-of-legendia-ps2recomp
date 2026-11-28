@@ -7002,6 +7002,187 @@ namespace
         }
     }
 
+    // ---------------------------------------------------------------------------------------------------------
+    // MOVIE-PHASE probe (TOL_TRACE_MOVIE=1). FUN_002055B0 is the loop the port sits in after the three logo
+    // cards: each pass calls vtable[+8] and vtable[+0xC] on the object held in *(gp-0x78D4), renders, yields,
+    // then polls its own TCB status byte (+0x1F2) and FUN_00153010(0) bit 3, for at most 0x385 iterations.
+    // Nothing in the 0x12xxxx MPEG cluster runs there, so the object and its vtable name what the loop is
+    // actually driving (and what it is NOT driving).
+    PS2Runtime::RecompiledFunction gMovieLoopPrev = nullptr;
+
+    void movieLoopProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool env = std::getenv("TOL_TRACE_MOVIE") != nullptr;
+        static uint32_t sN = 0u;
+        ++sN;
+        if (env)
+        {
+            const uint32_t gp = GPR_U32(ctx, 28);
+            const uint32_t objAddr = gp + static_cast<uint32_t>(static_cast<int32_t>(-0x78D4));
+            const uint32_t obj = runtime->Load32(rdram, ctx, objAddr);
+            const uint32_t vt = (obj != 0u && obj + 0x40u <= PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, obj) : 0u;
+            if (sN <= 2u)
+            {
+                std::fprintf(stderr, "[movie] ENTER #%u a0=0x%08X gp=0x%08X objAddr=0x%08X obj=0x%08X vtable=0x%08X\n",
+                             sN, GPR_U32(ctx, 4), gp, objAddr, obj, vt);
+                if (vt != 0u && vt + 0x40u <= PS2_RAM_SIZE)
+                {
+                    std::fprintf(stderr, "[movie] vtable 0x%08X:", vt);
+                    for (uint32_t i = 0u; i < 12u; ++i)
+                    {
+                        std::fprintf(stderr, " %u:0x%08X", i * 4u, runtime->Load32(rdram, ctx, vt + i * 4u));
+                    }
+                    std::fprintf(stderr, "\n");
+                }
+                // The movie object handed in by the caller (a0) and its fields that look like a stream handle.
+                if (GPR_U32(ctx, 4) != 0u && GPR_U32(ctx, 4) + 0x40u <= PS2_RAM_SIZE)
+                {
+                    const uint32_t a0 = GPR_U32(ctx, 4);
+                    std::fprintf(stderr, "[movie] a0[0..0x20]: 0x%08X 0x%08X 0x%08X 0x%08X 0x%08X 0x%08X 0x%08X 0x%08X\n",
+                                 runtime->Load32(rdram, ctx, a0 + 0x00u), runtime->Load32(rdram, ctx, a0 + 0x04u),
+                                 runtime->Load32(rdram, ctx, a0 + 0x08u), runtime->Load32(rdram, ctx, a0 + 0x0Cu),
+                                 runtime->Load32(rdram, ctx, a0 + 0x10u), runtime->Load32(rdram, ctx, a0 + 0x14u),
+                                 runtime->Load32(rdram, ctx, a0 + 0x18u), runtime->Load32(rdram, ctx, a0 + 0x1Cu));
+                }
+            }
+        }
+        if (gMovieLoopPrev != nullptr)
+        {
+            gMovieLoopPrev(rdram, ctx, runtime);
+        }
+        static uint32_t sExits = 0u;
+        ++sExits;
+        std::fprintf(stderr, "[movie] EXIT #%u pc=0x%08X ra=0x%08X\n", sExits, ctx->pc, GPR_U32(ctx, 31));
+    }
+
+    // Per-iteration sampler: FUN_00204ED0 is `jal 0x204ED0` at 0x20579C, once per loop pass, so it sees the
+    // object AFTER FUN_002055B0 has initialised it (at ENTER the global still holds the previous value - the
+    // first call measured null, which is why the entry-only dump is not enough).
+    PS2Runtime::RecompiledFunction gMovieFramePrev = nullptr;
+
+    void movieFrameProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t sN = 0u;
+        ++sN;
+        if (sN <= 3u || (sN % 100u) == 0u)
+        {
+            const uint32_t gp = GPR_U32(ctx, 28);
+            const uint32_t objAddr = gp + static_cast<uint32_t>(static_cast<int32_t>(-0x78D4));
+            const uint32_t obj = runtime->Load32(rdram, ctx, objAddr);
+            const uint32_t vt = (obj != 0u && obj + 0x40u <= PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, obj) : 0u;
+            std::fprintf(stderr,
+                         "[movie] FRAME #%u objAddr=0x%08X obj=0x%08X vtable=0x%08X status1F2=%u\n", sN, objAddr,
+                         obj, vt,
+                         runtime->Load8(rdram, ctx, 0x00407B92u)); // 0x4079A0 + 0x1F2 (this thread's status byte)
+            if (vt != 0u && vt + 0x40u <= PS2_RAM_SIZE)
+            {
+                std::fprintf(stderr, "[movie] vtable 0x%08X:", vt);
+                for (uint32_t i = 0u; i < 10u; ++i)
+                {
+                    std::fprintf(stderr, " +%X:0x%08X", i * 4u, runtime->Load32(rdram, ctx, vt + i * 4u));
+                }
+                std::fprintf(stderr, "\n");
+            }
+        }
+        if (gMovieFramePrev != nullptr)
+        {
+            gMovieFramePrev(rdram, ctx, runtime);
+        }
+    }
+
+    // The decode call at 0x267680 (`jal 0x12BED8`) is guarded by `if (*(0x3BB284) == 1) goto 0x2676F0` at
+    // 0x267674, and 0x3BB284 is written only through FUN_00269BB0 (`sw a0,-0x4D7C(0x3C0000)`) and read through
+    // FUN_00269BC0. Hooking the getter/setter pair names the value and the writer at the exact moment the movie
+    // update decides whether to decode a frame.
+    PS2Runtime::RecompiledFunction gFlagGetPrev = nullptr;
+    PS2Runtime::RecompiledFunction gFlagSetPrev = nullptr;
+    PS2Runtime::RecompiledFunction gDecodePrev = nullptr;
+
+    void flagGetProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (gFlagGetPrev != nullptr)
+        {
+            gFlagGetPrev(rdram, ctx, runtime);
+        }
+        static uint32_t sN = 0u;
+        ++sN;
+        if (sN <= 8u || (sN % 500u) == 0u)
+        {
+            std::fprintf(stderr, "[flag] GET #%u value=%u ra=0x%08X\n", sN, GPR_U32(ctx, 2), GPR_U32(ctx, 31));
+        }
+    }
+
+    void flagSetProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t sN = 0u;
+        ++sN;
+        if (sN <= 12u || (sN % 200u) == 0u)
+        {
+            std::fprintf(stderr, "[flag] SET #%u value=0x%08X ra=0x%08X a0=0x%08X\n", sN, GPR_U32(ctx, 4),
+                         GPR_U32(ctx, 31), GPR_U32(ctx, 4));
+        }
+        if (gFlagSetPrev != nullptr)
+        {
+            gFlagSetPrev(rdram, ctx, runtime);
+        }
+    }
+
+    void decodeProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t sN = 0u;
+        ++sN;
+        if (sN <= 10u || (sN % 200u) == 0u)
+        {
+            std::fprintf(stderr, "[flag] DECODE 0x12BED8 #%u a0=0x%08X a1=0x%08X a2=0x%08X ra=0x%08X\n", sN,
+                         GPR_U32(ctx, 4), GPR_U32(ctx, 5), GPR_U32(ctx, 6), GPR_U32(ctx, 31));
+        }
+        if (gDecodePrev != nullptr)
+        {
+            gDecodePrev(rdram, ctx, runtime);
+        }
+    }
+
+    void installMovieProbe(PS2Runtime &runtime)
+    {
+        PS2Runtime::RecompiledFunction fn = runtime.lookupFunction(0x002055B0u);
+        if (fn != nullptr && std::getenv("TOL_TRACE_MOVIE") != nullptr)
+        {
+            gMovieLoopPrev = fn;
+            runtime.replaceFunction(0x002055B0u, &movieLoopProbe);
+            std::fprintf(stderr, "[movie] probe installed on 0x002055B0\n");
+        }
+        // FUN_00204ED0 is called once per loop iteration (`jal 0x204ED0` at 0x20579C), so it is the sampler
+        // that can see the object AFTER the function has initialised it - at ENTER it is still the previous
+        // frame's value (measured null on the first call).
+        PS2Runtime::RecompiledFunction frame = runtime.lookupFunction(0x00204ED0u);
+        if (frame != nullptr && std::getenv("TOL_TRACE_MOVIE") != nullptr)
+        {
+            gMovieFramePrev = frame;
+            runtime.replaceFunction(0x00204ED0u, &movieFrameProbe);
+        }
+        if (std::getenv("TOL_TRACE_MOVIE") != nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction g = runtime.lookupFunction(0x00269BC0u))
+            {
+                gFlagGetPrev = g;
+                runtime.replaceFunction(0x00269BC0u, &flagGetProbe);
+            }
+            if (PS2Runtime::RecompiledFunction s = runtime.lookupFunction(0x00269BB0u))
+            {
+                gFlagSetPrev = s;
+                runtime.replaceFunction(0x00269BB0u, &flagSetProbe);
+            }
+            if (PS2Runtime::RecompiledFunction d = runtime.lookupFunction(0x0012BED8u))
+            {
+                gDecodePrev = d;
+                runtime.replaceFunction(0x0012BED8u, &decodeProbe);
+            }
+            std::fprintf(stderr, "[flag] probes installed (get=%s set=%s decode=%s)\n",
+                         gFlagGetPrev != nullptr ? "ok" : "NULL", gFlagSetPrev != nullptr ? "ok" : "NULL",
+                         gDecodePrev != nullptr ? "ok" : "NULL");
+        }
+    }
+
     void installRetChainProbes(PS2Runtime &runtime)
     {        PS2Runtime::RecompiledFunction entry = runtime.lookupFunction(0x001B43E0u);
         if (entry != nullptr)
@@ -11291,6 +11472,8 @@ namespace tol
         installState4Probe(runtime);
         // The main thread's fatal tail-jump epilogue (see retChainEntryProbe).
         installRetChainProbes(runtime);
+        // The movie-phase loop object/vtable (see movieLoopProbe). Env: TOL_TRACE_MOVIE.
+        installMovieProbe(runtime);
         // The loader thread's per-unit step (see loaderStepProbe) - the real invoker of the app job.
         installLoaderStepProbe(runtime);
         // Who sets the app object's busy byte (see busyWriterProbeImpl).
