@@ -6367,6 +6367,41 @@ namespace
             std::fprintf(stderr, "[gate] #%llu prio=%u ret=%d\\n", static_cast<unsigned long long>(sN), prio, ret);
     }
 
+    // Queue helpers the PCSX2 write watchpoint named for TCB 0x4079A0 (0x151D64 writes state 3, 0x151D24 the
+    // requeue); the reference re-runs that burst every ~5 s. A cadence difference here is the starvation cause.
+    PS2Runtime::RecompiledFunction gReq24Prev = nullptr;
+    PS2Runtime::RecompiledFunction gReq64Prev = nullptr;
+
+    void requeueProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, PS2Runtime::RecompiledFunction prev,
+                      const char *tag)
+    {
+        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        if (sEnv)
+        {
+            static uint64_t sN[2] = {0u, 0u};
+            const int which = (tag[3] == '6') ? 1 : 0;
+            if (++sN[which] <= 120u)
+            {
+                const uint64_t t = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+                std::fprintf(stderr, "[requeue] %s t=%llu #%llu s0=0x%08X a0=0x%08X\n", tag,
+                             static_cast<unsigned long long>(t), static_cast<unsigned long long>(sN[which]),
+                             GPR_U32(ctx, 16), GPR_U32(ctx, 4));
+            }
+        }
+        if (prev != nullptr) prev(rdram, ctx, runtime);
+    }
+
+    void requeue24Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        requeueProbe(rdram, ctx, runtime, gReq24Prev, "D24");
+    }
+
+    void requeue64Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        requeueProbe(rdram, ctx, runtime, gReq64Prev, "D64");
+    }
+
     void installYieldProbes(PS2Runtime &runtime)
     {
         // TOL_TRACE_ORDER's orderYieldProbe owns 0x15231C when it is on; do not steal the slot from it.
@@ -6440,6 +6475,16 @@ namespace
             }
         }
         {
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151D24u))
+            {
+                gReq24Prev = f;
+                runtime.replaceFunction(0x00151D24u, &requeue24Probe);
+            }
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151D64u))
+            {
+                gReq64Prev = f;
+                runtime.replaceFunction(0x00151D64u, &requeue64Probe);
+            }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x001520A0u))
             {
                 gGatePrev = f;

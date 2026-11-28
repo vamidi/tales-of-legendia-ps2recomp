@@ -13955,3 +13955,24 @@ and log a timestamp per call with `s0`/`a0`. Compare the cadence with the refere
 them once instead of every 5 s, the missing periodic re-enqueue of the loader TCB is the defect that starves
 the fade loop - which fits every earlier measurement (ready count non-zero, walk intact until it stops being
 re-linked).
+### 203.24 CADENCE PROBE: INVALID AS RUN - the two addresses are interior stores, so dispatch-based hooks cannot fire
+
+Hooked `0x00151D24` and `0x00151D64` (the PCs the PCSX2 watchpoint named for TCB 0x4079A0) in the port and ran
+240 s (`TOL_TRACE_YIELD=1`):
+
+```
+[requeue] D24 = 0    [requeue] D64 = 0    unitwait = 64
+```
+
+**This is not evidence that the code does not run.** Those two addresses are the *store instructions* the
+watchpoint reported inside the queue helper, i.e. interior addresses of a generated row; `replaceFunction`
+hooks only fire on dispatches to function entries (the lesson of session 203: `0x204400`, `0x2044A0`,
+`0x151F90` all behave this way). The corpus rows confirmed it: neither `FUN_00151c80` nor `FUN_00151db0`
+contains those instruction addresses.
+
+Next attempt must hook the containing function **entry** - the corpus lookup for `0x151d24` / `0x151d64`
+(one `Select-String -List` over `data/output_dense/*.cpp`) gives the exact file, and its entry is the address
+to `replaceFunction`. Then the ~5 s cadence comparison from 203.22 is valid.
+
+Retained from 203.22 (these stand): the reference writes state 3 into TCB+0x1F0 from `0x00151D64`, the
+`+0x1F0` word carries more than the state byte, and the enqueue burst on this TCB repeats every ~5 s.
