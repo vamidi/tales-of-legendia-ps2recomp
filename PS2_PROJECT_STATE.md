@@ -14074,3 +14074,36 @@ Hook the two entries that bracket the burst - `0x00151C80` (its stores appear wi
 every ~5 s; counting the port's calls of those two entries tells whether the port runs the establish sequence
 once or never. Then the missing call site can be named from the reference's `0x151Axx` caller by reading `$ra`
 at `0x00151AC4`'s enclosing entry (i.e. break at `0x00151C80` and read its `$ra`).
+### 203.31 OUTER CALLER FOUND - and it is the SAME in both: `0x001652E8`. The difference is its CADENCE (every ~5 s vs twice in 240 s), so the establish sequence is skipped by the loader task step, not by a missing call path.
+
+Port (`[estab] C80`, 240 s): called 4 times -
+`ra=0x00164F1C`, `ra=0x001653BC`, `ra=0x001652E8` x2 (s0=0x0063D890, a0=0x00165210). `EF0` = 0 (interior,
+as expected - dispatch-only hooks cannot see it).
+
+Reference (`tools/ref_caller.py`, breakpoint `0x00151C80`, 50 s):
+
+```
+t= 2.43 ra=0x001653BC s0=0x0063D850 a0=0x00165210   <- boot call (same as port)
+t= 2.44 ra=0x001652E8 s0=0x0063D890 a0=0x00165210
+t= 2.44 ra=0x002E1FC4 s0=0x0063E3D0 a0=0xA0000000200000000000000   <- app job
+t= 3.03 ra=0x001652E8 ...  t= 8.08 ...  t=13.02 ...  t=18.07 ...   <- every ~5 s
+```
+
+Same caller identity, different rate:
+
+| caller | reference | port (240 s) |
+|---|---|---|
+| `0x001653BC` (boot, s0=0x63D850) | 1 | 1 |
+| `0x002E1FC4` (app job) | 1 | - |
+| **`0x001652E8`** (s0=0x63D890, a0=0x165210) | **every ~5 s** | **2** |
+
+So nothing is missing structurally: the loader task path that re-establishes the level-4 thread is present and
+reachable in the port; it simply runs twice instead of every 5 s. That is the same "loader unit cadence"
+defect named in the state file since session 189, now pinned to a measurable call rate on a specific caller.
+
+### 203.32 Next (port, one run, no emulator)
+
+Hook `0x001652E8` (and its step entry `0x00165210`) with timestamps for 240 s and compare the interval with the
+reference's ~5 s. Then instrument what schedules it - the loader job's own tick (0x165400 dispatcher / the
+job-table poll `FUN_002E0820`) - to see whether the port's tick is (a) not firing, or (b) firing but not
+reaching this call. That is the last hop between "caller present" and "loop starves at 64".
