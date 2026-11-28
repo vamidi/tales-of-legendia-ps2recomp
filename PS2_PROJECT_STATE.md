@@ -14107,3 +14107,37 @@ Hook `0x001652E8` (and its step entry `0x00165210`) with timestamps for 240 s an
 reference's ~5 s. Then instrument what schedules it - the loader job's own tick (0x165400 dispatcher / the
 job-table poll `FUN_002E0820`) - to see whether the port's tick is (a) not firing, or (b) firing but not
 reaching this call. That is the last hop between "caller present" and "loop starves at 64".
+### 203.33 LOADER STEP CADENCE MEASURED: the port drives the loader task step 3 times in 240 s, then never again
+
+Hooked `0x001652E8` (the caller that re-establishes the level-4 thread) and `0x00165210` (the loader task step
+that is TCB 0x407580/0x4079A0's `+0x1B0` callback), 240 s:
+
+```
+[estab] C80 t=7447648 #1 ra=0x00164F1C s0=0x003DB704 ...
+[estab] C80 t=7451822 #2 ra=0x001653BC s0=0x0063D850 a0=0x00165210
+[estab] EF0 t=7451823 #3 ra=0x00151FC8 s0=0x00407580 a0=0x00407740
+[estab] C80 t=7451824 #4 ra=0x001652E8 s0=0x0063D890 a0=0x00165210
+[estab] EF0 t=7451826 #5 ra=0x00151FC8 s0=0x004079A0 a0=0x00407B60
+[estab] C80 t=7453467 #6 ra=0x001652E8 s0=0x0063D890 a0=0x00165210
+[estab] EF0 t=7453468 #7 ra=0x00151FC8 s0=0x004079A0 a0=0x00407B60
+(no further line for the remaining ~236 s)
+step(0x165210)=3   unitwait=64
+```
+
+Two facts:
+
+1. The step entry `0x165210` is the TCBs' `+0x1B0` callback and is invoked from the dispatcher's first-entry path
+   (`ra=0x00151FC8` = `0x151FC0 jalr v0`), so the green-thread plumbing is right - it simply stops being called.
+2. `0x001652E8` runs **twice, 1.6 s apart, then never again in 236 s**, against the reference's steady ~5 s
+   (203.31: t=2.44, 3.03, 8.08, 13.02, 18.07 ...).
+
+So the "periodic re-establishment" is skipped because the **loader task step stops being driven** after the
+first couple of invocations - the same defect the state file has tracked as "loader units take far longer than
+the reference", now with a measurable call rate at the step itself.
+
+### 203.34 Next (emulator, one run)
+
+Break at `0x001652E8` in the reference and read `$ra` + `sp`: that names the tick/VBlank path that calls the
+loader step every ~5 s. (The port's caller is `0x001652E8`'s own parent, so the missing cadence is one level
+above.) With that address, the port probe is a single hook and a count; the difference then lies either in the
+tick not firing or in the job chain the tick walks.

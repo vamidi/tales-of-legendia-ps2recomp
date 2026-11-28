@@ -6511,6 +6511,16 @@ namespace
             }
         }
         {
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x001652E8u))
+            {
+                gEstC80Prev = f;
+                runtime.replaceFunction(0x001652E8u, &estabC80Probe);
+            }
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00165210u))
+            {
+                gEstEF0Prev = f;
+                runtime.replaceFunction(0x00165210u, &estabEF0Probe);
+            }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151C80u))
             {
                 gEstC80Prev = f;
