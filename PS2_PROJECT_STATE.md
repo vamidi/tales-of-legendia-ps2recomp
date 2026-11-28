@@ -13917,3 +13917,41 @@ path", which is what the timestamp correlation measured (last REACH == last disp
    The reference runs the loop 90 times; if it never writes 3 there, the port's delete request is spurious and
    the writer's PC is the function to fix. This is the right use of the emulator now: it names the producer
    instead of inferring it from state changes.
+### 203.22 REFERENCE WRITE WATCHPOINT ON TCB+0x1F0: the reference writes state 3 too, and it re-enqueues this TCB every ~5 s from the 0x151Dxx helpers
+
+New `tools/ref_state_writer.py`: EE write memcheck on `0x407B90..0x407B94` (TCB `0x4079A0 + 0x1F0`), fresh
+`-fastboot` boot, 45 s. Every hit prints the writing PC and the fields. Samples (one burst per ~5 s):
+
+```
+t= 2.67 pc=0x00151AC4 state=0         +1B4=0x00000000 s0=0x00000840 a0=0x00000009
+t= 2.67 pc=0x00151AD8 state=1         ...
+t= 2.68 pc=0x00151AEC state=1025 (0x401)
+t= 2.69 pc=0x00151AF8 state=1025
+t= 2.69 pc=0x00151FB0 state=1025      s0=0x004079A0 a0=0x1        <- +0x1F3 started latch (sb)
+t= 3.26 pc=0x00151D24 state=0x01000001
+t= 3.26 pc=0x00151D64 state=0x01000003  <-- low byte 3: state 3 IS normal in the reference
+t= 3.30 pc=0x00151F18 state=0x01000013
+t= 3.31..3.33 0x151AC4/AD8/AEC/AF8/1FB0 again   -> 0x01000001 -> 0x401
+t= 8.34 same burst; t=13.33 same burst           -> period ~5 s
+```
+
+Conclusions, measured:
+
+1. **State 3 is not the defect.** The reference writes low-byte 3 into this field too (`pc=0x00151D64`,
+   `state=0x01000003`), so 203.20's "state 3 = the port's spurious removal" is **withdrawn**. State 3 is a
+   routine queue operation on this TCB.
+2. The word at `+0x1F0` carries more than the state byte (observed `0x00000401`, `0x01000001`, `0x01000003`,
+   `0x01000013`), so comparisons must mask the low byte.
+3. The writers are the queue helpers `0x151AC4/AD8/AEC/AF8` (enqueue), `0x151D24` / `0x151D64` (requeue, the
+   one that sets 3) and `0x151F18`, plus `0x151FB0` writing the `+0x1F3` latch - the same function family Ghidra
+   named (`FUN_00151c80` / `FUN_00151db0` / `FUN_00151cf0`).
+4. **The cadence is the interesting number:** the reference re-runs this enqueue burst on TCB `0x4079A0` every
+   ~5 s throughout the unit, while the port's state churn happened once, at the very end.
+
+### 203.23 Next probe (port side, no emulator)
+
+Hook `0x00151D24` and `0x00151D64` (requeue; the latter writes state 3) in the port behind `TOL_TRACE_YIELD`
+and log a timestamp per call with `s0`/`a0`. Compare the cadence with the reference's ~5 s: if the port calls
+them once instead of every 5 s, the missing periodic re-enqueue of the loader TCB is the defect that starves
+the fade loop - which fits every earlier measurement (ready count non-zero, walk intact until it stops being
+re-linked).
