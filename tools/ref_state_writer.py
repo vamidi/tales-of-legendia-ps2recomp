@@ -81,7 +81,7 @@ def main():
             n += 1
             print(f"t={time.time()-t0:6.2f} pc=0x{pc:08X} state={u32(b)} mode={u32(mode)} "
                   f"+1A8=0x{u32(tcb):08X} +1AC={u32(tcb,4)} +1B4=0x{u32(tcb,8):08X} "
-                  f"s0=0x{g.get('s0',0):08X} a0=0x{g.get('a0',0):08X}", flush=True)
+                  f"ra=0x{g.get('ra',0):08X} s0=0x{g.get('s0',0):08X} a0=0x{g.get('a0',0):08X} sp=0x{g.get('sp',0):08X}", flush=True)
             d.ok({"cmd": "resume", "cpu": "ee"})
             time.sleep(0.005)
     finally:

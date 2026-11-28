@@ -14035,3 +14035,42 @@ The reference watchpoint printed the store PC but not `$ra`. Extend `tools/ref_s
 
 Expected shape of the answer: the reference's `ra` will be a function outside `0x151Exx` (the per-frame or
 per-unit update), i.e. the queue maintenance runs from game code that the port parks before reaching.
+### 203.29 REFERENCE `$ra` DATA: the ~5 s burst comes from *inside* the 0x151AC0-0x151FB0 helper cluster, not from an outside per-frame caller
+
+`tools/ref_state_writer.py` now prints `ra` (and `sp`). Same watchpoint on `TCB+0x1F0`, 40 s, one burst per ~5 s:
+
+```
+t= 3.09 pc=0x00151D24 state=0x01000001 ra=0x00151D20 s0=0x004079A0 a0=0x00EE5740
+t= 3.10 pc=0x00151D64 state=0x01000003 ra=0x00151D20 s0=0x004079A0 a0=0x0048F578
+t= 3.14 pc=0x00151F18 state=0x01000013 ra=0x00151F18 s0=0x004079A0 a0=0x004079A0
+t= 3.15 pc=0x00151AC4 state=0x01000000 ra=0x00151CAC s0=0x00000840 a0=0x00000009
+t= 3.15 pc=0x00151AD8 state=0x01000001 ra=0x00151CAC ...
+t= 3.16 pc=0x00151AEC state=0x01000001 ra=0x00151CAC ...
+t= 3.16 pc=0x00151AF8 state=0x01000001 ra=0x00151CAC ...
+t= 3.17 pc=0x00151FB0 state=0x00000401 ra=0x00151EF0 s0=0x004079A0 a0=0x1
+(identical burst at t=8.19..8.27 and t=13.18..13.23)
+```
+
+Reading:
+
+1. The stores at `0x151D24` / `0x151D64` carry `ra=0x00151D20` - a return address *inside the same helper
+   cluster* (`0x151CD0..0x151D2F`), so the caller is not an outside per-frame function; the burst is a
+   self-contained sequence inside `0x151AC0`-`0x151FB0`.
+2. `a0` alternates between the fade TCB and **`0x0048F578`** - the **prio-4 ready counter slot**
+   (`0x48F570 + 4*2`), so the burst is a *level-4 queue* operation that also touches the ready count.
+3. `0x151FB0` (the `+0x1F3` started latch) is reached with `ra=0x00151EF0`, i.e. from the dispatcher's own
+   first-entry path, which is why the last field in the burst becomes `0x401` (= started).
+4. The whole sequence - init fields (`0x151AC4/AD8/AEC/AF8`, `ra=0x151CAC`), state (`0x151D24`), ready
+   counter (`0x151D64`), link (`0x151F18`), started latch (`0x151FB0`) - is what a **thread (re)establish**
+   looks like, and it repeats every ~5 s for TCB `0x4079A0`.
+
+Port comparison (203.27): the port enters `FUN_00151cf0` three times, all from the dispatcher's delete
+branch (`ra=0x00151FA4`), and never runs this establish sequence again.
+
+### 203.30 Next (port, one run)
+
+Hook the two entries that bracket the burst - `0x00151C80` (its stores appear with `ra=0x151CAC`) and
+`0x00151EF0` (the dispatcher first-entry path) - and log timestamps for 240 s. The reference shows a burst
+every ~5 s; counting the port's calls of those two entries tells whether the port runs the establish sequence
+once or never. Then the missing call site can be named from the reference's `0x151Axx` caller by reading `$ra`
+at `0x00151AC4`'s enclosing entry (i.e. break at `0x00151C80` and read its `$ra`).
