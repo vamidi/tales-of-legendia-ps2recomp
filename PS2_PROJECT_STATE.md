@@ -14006,3 +14006,32 @@ GPR31/$ra in the existing `[requeue]` line) and compare with the reference's wri
 the periodic maintenance is a *level-4 queue* operation, not a per-thread one. If the port never runs it, the
 producer is whatever timer/thread drives it - and `ready[4]` staying at 3 while the node is not re-linked is
 exactly that signature.
+### 203.27 CALLER IDENTIFIED ON THE PORT SIDE: `FUN_00151cf0` is entered only from the dispatcher's delete branch (`ra=0x00151FA4`) - the periodic ~5 s caller seen in the reference never runs
+
+`$ra` added to the `[requeue]` trace, 240 s:
+
+```
+[requeue] D24 t=5237676 #1 ra=0x00151FA4 s0=0x00407580 a0=0x00407580 a1=0x1
+[requeue] D24 t=5300313 #2 ra=0x00151FA4 s0=0x00407BB0 a0=0x00407BB0 a1=0x1
+[requeue] D24 t=5301647 #3 ra=0x00151FA4 s0=0x004079A0 a0=0x004079A0 a1=0x1
+requeue = 3        unitwait = 64
+```
+
+`0x00151FA4` is the instruction after `jal 0x151cf0` in `FUN_00151e90` - the dispatcher's
+`if (TCB+0x1AC == 0) delete` branch. So in the port this function is reached **only** as "this thread finished,
+remove it" (once each for TCB 0x407580, 0x407BB0, 0x4079A0, all with `a1 = 1`).
+
+In the reference (203.22) the same code writes `TCB+0x1F0` in a burst every ~5 s throughout the unit. Three
+deletions in 240 s cannot produce that cadence, so the reference has **another caller** - a periodic queue
+maintenance path - that the port never executes at all. That caller, not the dispatcher, is the missing piece.
+
+### 203.28 Next probe (emulator, no build)
+
+The reference watchpoint printed the store PC but not `$ra`. Extend `tools/ref_state_writer.py` to print
+`ra` (GPR31) on each hit: the return address names the function that calls into `0x151D24`/`0x151D64` every
+~5 s. Then hook that entry in the port (`replaceFunction`) and compare. That closes the loop:
+- port: only caller = `0x00151FA4` (delete),
+- reference: caller = `ra` from the watchpoint (the periodic maintenance).
+
+Expected shape of the answer: the reference's `ra` will be a function outside `0x151Exx` (the per-frame or
+per-unit update), i.e. the queue maintenance runs from game code that the port parks before reaching.

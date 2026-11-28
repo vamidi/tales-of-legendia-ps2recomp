@@ -6384,9 +6384,9 @@ namespace
             {
                 const uint64_t t = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
-                std::fprintf(stderr, "[requeue] %s t=%llu #%llu s0=0x%08X a0=0x%08X\n", tag,
+                std::fprintf(stderr, "[requeue] %s t=%llu #%llu ra=0x%08X s0=0x%08X a0=0x%08X a1=0x%08X\n", tag,
                              static_cast<unsigned long long>(t), static_cast<unsigned long long>(sN[which]),
-                             GPR_U32(ctx, 16), GPR_U32(ctx, 4));
+                             GPR_U32(ctx, 31), GPR_U32(ctx, 16), GPR_U32(ctx, 4), GPR_U32(ctx, 5));
             }
         }
         if (prev != nullptr) prev(rdram, ctx, runtime);
