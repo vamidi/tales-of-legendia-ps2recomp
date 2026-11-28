@@ -1117,6 +1117,23 @@ namespace
                                  "+12e8=0x%08X\n",
                                  gPcProbeAddr[idx], call, prim, (prim >> 4) & 1u, (prim >> 6) & 1u, prim & 7u,
                                  texPtr, tex);
+                    // The sentinel branch of FUN_001593A0 reads three TEX0 words from *(texPtr+0/+4/+8) and emits
+                    // all three; printing them names the descriptor the sprite actually carries.
+                    if ((tex & 0xFFFFu) == 0xFFFFu && texPtr != 0u && texPtr + 16u <= PS2_RAM_SIZE)
+                    {
+                        std::fprintf(stderr,
+                                     "[texdesc] texPtr=0x%08X +0=%08X +4=%08X +8=%08X | "
+                                     "+4 -> tbp0=%u tbw=%u psm=%u tw=%u th=%u cbp=%u\n",
+                                     texPtr, runtime->Load32(rdram, ctx, texPtr + 0u),
+                                     runtime->Load32(rdram, ctx, texPtr + 4u),
+                                     runtime->Load32(rdram, ctx, texPtr + 8u),
+                                     runtime->Load32(rdram, ctx, texPtr + 4u) & 0x3FFFu,
+                                     (runtime->Load32(rdram, ctx, texPtr + 4u) >> 14) & 0x3Fu,
+                                     (runtime->Load32(rdram, ctx, texPtr + 4u) >> 20) & 0x3Fu,
+                                     (runtime->Load32(rdram, ctx, texPtr + 4u) >> 26) & 0xFu,
+                                     (runtime->Load32(rdram, ctx, texPtr + 4u) >> 30) & 0xFu,
+                                     (runtime->Load32(rdram, ctx, texPtr + 4u) >> 5) & 0x3FFFu);
+                    }
                 }
             }
         }
