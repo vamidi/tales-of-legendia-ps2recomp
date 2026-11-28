@@ -13824,3 +13824,28 @@ plus `extern std::atomic<uint64_t> g_tolTraceSeq;` at the top of `walkProbe` (th
 
 Then one 240 s run with `TOL_TRACE_YIELD=1 TOL_TRACE_PENDCALL=1` answers 203.15 directly from the last ~20
 interleaved lines: REACH-with-no-enter = run branch skipping; REACH-stops = walk no longer passing the node.
+### 203.17 Sequence correlation: blocked by a symbol-scope collision, tree restored green
+
+Attempt to add `seq=` to `[walk] REACH` (matching the `[pendcall] enter seq=`). The local-extern form used in
+`runPendingGuestCall` does not work for the parent TU: link fails with
+
+```
+lld-link: error: undefined symbol: struct std::atomic<unsigned __int64> `anonymous namespace'::g_tolTraceSeq
+```
+
+i.e. the definition landed in an anonymous namespace (both in `ps2_runtime.cpp` before `SignalException` and in
+`EeScheduler.cpp` after the dispatch counter), while the declaration resolves to a global. `TOL_TRACE_DIVERT`
+remains in place, the `[pendcall] seq=` remains in the committed submodule, and all three edited files were
+restored from HEAD so `ninja -C build/tol2 -j 12 tol` is green again (`[5/6] Linking CXX executable`).
+
+Exact fix for the next session (one of):
+1. define it at true global scope in a parent TU - `src/runtime/tol_overrides.cpp`, **outside** its
+   `namespace { ... }` block - and keep the `extern` in `EeScheduler.cpp`;
+2. or avoid the cross-TU symbol entirely: expose `uint64_t tolTraceSeqBump();` from the submodule
+   (`ps2_runtime.cpp`, global) and call it from `tol_overrides.cpp`.
+
+Then the correlation run (`TOL_TRACE_YIELD=1 TOL_TRACE_PENDCALL=1`, 240 s) answers 203.15 from the last ~20
+interleaved lines: REACH-with-no-enter = run branch skipping; REACH-stops = walk no longer passing the node.
+
+Cost so far: four build/run cycles spent on the probe plumbing rather than the defect - the next attempt should
+land the counter through option 2 (a function), which cannot hit namespace or ordering issues.
