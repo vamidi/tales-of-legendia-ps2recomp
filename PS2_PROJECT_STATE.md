@@ -13881,3 +13881,39 @@ node's own `prev/next`, its `state(+0x1F0)`, its `alive(+0x1AC)` and the ready h
 triple before the stop then says exactly which field changed first (link cut vs state vs head), and the guest
 queue helpers to inspect are the ones Ghidra already names for this: `FUN_00151c80`, `FUN_00151db0`,
 `FUN_00151cf0` (enqueue / requeue / delete) plus the run loop's `0x151EE8` walk step.
+### 203.20 FIELD WATCH: the fade TCB reaches **state 3** (the dispatcher's remove branch) right at the end of the run - and one address in my probe was wrong
+
+New `[link]` watch (every walk step, prints only CHANGES; `TOL_TRACE_YIELD=1`), 240 s:
+
+```
+[link] t=2542313 407580.next 0x00000000->0x00000000 state 0->1   alive 0->0  head 0x00407160->0x00407160
+[link] t=2542349 407580.next 0x00000000->0x00000000 state 1->1   alive 0->1  head 0x00407160
+[link] t=2543892 407580.next 0x00000000->0x00000000 state 1->3   alive 1->0  head 0x00407160   <-- STATE 3
+[link] t=2543938 407580.next 0x00000000->0x00000000 state 0->1   alive 0->0  head 0x00407160
+[link] t=2543939 407580.next 0x00000000->0x00000000 state 1->1   alive 0->1  head 0x00407160
+walk=216  pendcall-enter=64
+```
+
+**Correction first:** the `0x407580.next` column is garbage in this run - I addressed it as `0x40767C`, but
+`0x407580 + 0x1FC = 0x40777C`. The other three columns (`state` at `0x407B90`, `alive` at `0x407B4C`, head at
+`0x3DB194`) are correct.
+
+What the valid columns show: **`state` goes to 3** at `t=2543892` (the last change window), with `alive 1->0`,
+then is re-initialised (`0->1`, `alive 0->1`, twice). In `FUN_00151e90` the `state == 3` case is the removal
+branch:
+
+```c
+if (*(char *)(tcb + 0x1F0) == 3) { next = *(tcb + 0x1FC); *(tcb + 0x1F0) = 0; FUN_00151710(tcb); }
+```
+
+i.e. the node is taken out of the queue and its state cleared. That is exactly "the node leaves the walked
+path", which is what the timestamp correlation measured (last REACH == last dispatch, nothing after).
+
+### 203.21 Next step (emulator, no build)
+
+1. Fix the address (`0x40777C`) in `[link]` and log `prev` (`0x407778`) too, so the link state at the moment of
+   the `state->3` is unambiguous.
+2. In PCSX2, set a **write watchpoint on `0x4079A0 + 0x1F0`** during the unit-1 fade and log the writing PC.
+   The reference runs the loop 90 times; if it never writes 3 there, the port's delete request is spurious and
+   the writer's PC is the function to fix. This is the right use of the emulator now: it names the producer
+   instead of inferring it from state changes.

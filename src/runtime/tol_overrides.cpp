@@ -6268,6 +6268,31 @@ namespace
             gWalkPrev(rdram, ctx, runtime);
         }
         const uint32_t next = GPR_U32(ctx, 2);
+        // Field-level watch: the walk stopped reaching 0x4079A0 right at the 64th dispatch (session 203.18), so
+        // track the link into it (0x407580.next), the node's state/alive and the ready head, and print every
+        // CHANGE with a timestamp. Whichever changes first at the stop names the guest helper that did it.
+        if (sEnv)
+        {
+            static uint32_t sLink = 0xFFFFFFFFu, sState = 0xFFFFFFFFu, sAlive = 0xFFFFFFFFu, sHead = 0xFFFFFFFFu;
+            static bool sInit = false;
+            const uint32_t link = runtime->Load32(rdram, ctx, 0x0040767Cu); // 0x407580 + 0x1FC
+            const uint32_t st = runtime->Load8(rdram, ctx, 0x00407B90u);    // 0x4079A0 + 0x1F0
+            const uint32_t al = runtime->Load32(rdram, ctx, 0x00407B4Cu);   // 0x4079A0 + 0x1AC
+            const uint32_t hd = runtime->Load32(rdram, ctx, 0x003DB194u);
+            if (!sInit || link != sLink || st != sState || al != sAlive || hd != sHead)
+            {
+                const uint64_t t = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+                std::fprintf(stderr,
+                             "[link] t=%llu 407580.next 0x%08X->0x%08X state %u->%u alive %u->%u head 0x%08X->0x%08X\n",
+                             static_cast<unsigned long long>(t), sLink, link, sState, st, sAlive, al, sHead, hd);
+                sLink = link;
+                sState = st;
+                sAlive = al;
+                sHead = hd;
+                sInit = true;
+            }
+        }
         if (sEnv && (next == 0x004079A0u || from == 0x004079A0u))
         {
             static uint64_t sReach = 0u, sLeave = 0u;
