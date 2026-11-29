@@ -181,6 +181,17 @@ public:
     // resolve down to native resolution.
     GsSurface *findColorSurface(uint32_t base, uint32_t psm, uint32_t bufferWidth = 0u) const;
 
+    // Any colour surface living in this page, regardless of PSM, geometry or buffer width.
+    //
+    // The display circuit's PSM comes from DISPFB2, while the page can have been written in a different
+    // colour format: this guest draws its frame into page 224 and then copies it into page 0 with sprite
+    // strips, and DISPFB2 decodes as CT32 whatever the strips were drawn as. A psm-sensitive lookup then
+    // found nothing at page 0, the presenter concluded the display page had never been drawn, and it went
+    // hunting through the frame contexts - picking up texture pages (measured: fbp 356..364, fbw 2) and
+    // presenting those instead. This lookup answers "has this page been written at all", which is the
+    // question that decision actually needs.
+    GsSurface *findColorSurfaceAtBase(uint32_t base) const;
+
     // A colour surface that can stand in for a texture read of this region --
     // same base, format and buffer width, and already holding drawn content.
     // Sampling it directly avoids resolving it to local memory and rebuilding

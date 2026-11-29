@@ -286,6 +286,22 @@ GsSurface *GsTargetCache::findColorSurface(uint32_t base, uint32_t psm, uint32_t
     return nullptr;
 }
 
+GsSurface *GsTargetCache::findColorSurfaceAtBase(uint32_t base) const {
+    // Prefer a surface that actually holds GPU-drawn pixels; otherwise report the first colour surface in the
+    // page so a caller can at least see that the page exists. Overlapping surfaces in one page are normal (a
+    // stale 640x896 view plus the live 512x448 one), so "the page was written" is the OR across all of them.
+    GsSurface *first = nullptr;
+    for (const auto &candidate : m_surfaces) {
+        if (candidate->depth || candidate->base != base)
+            continue;
+        if (candidate->ownsAnything())
+            return candidate.get();
+        if (first == nullptr)
+            first = candidate.get();
+    }
+    return first;
+}
+
 namespace {
 bool sampleCompatible(const GsSurface &surface, uint32_t base, uint32_t psm, uint32_t bufferWidth) {
     const bool compatible = surface.psm == psm || (surface.psm == GS_PSM_CT32 && psm == GS_PSM_CT24);

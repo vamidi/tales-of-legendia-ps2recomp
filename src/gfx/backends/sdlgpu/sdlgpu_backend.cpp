@@ -3105,11 +3105,34 @@ struct SdlGpuBackend::Impl {
             const GSFrameReg &drawnB = request.contextFrames[1];
             auto pageDrawn = [&](uint32_t fbp, uint32_t psm) {
                 GsSurface *surface = targets->findColorSurface(fbp << 5u, psm);
+                if (surface == nullptr)
+                    // DISPFB2 decodes CT32, but this guest copies its frame into page 0 with sprite strips,
+                    // which may have painted that page in another colour format. Without this fallback the
+                    // composed page looked "never drawn" while every texture page looked drawn, and the
+                    // retarget below presented a texture instead of the frame (measured: bands of a
+                    // "PRESS BUTTON" prompt and a photo thumbnail in the movie window).
+                    surface = targets->findColorSurfaceAtBase(fbp << 5u);
                 return surface != nullptr && !surface->undefined && surface->ownsAnything();
             };
             auto retarget = [&](GsDisplaySetup &c) {
                 if (!c.valid)
                     return;
+                // The retarget is now OPT-IN (TOL_DISPLAY_RETARGET=1). It existed to rescue a DISPFB that lags a
+                // frame, but its premise - "the scanout page has no content" - is false for this guest, and it
+                // only ever fired as a false negative: the page IS composed (the guest draws its frame into
+                // 224/280 and copies it into page 0 with sprite strips), while pageDrawn() cannot see it because
+                // the composed page has no colour surface of its own. Measured with it disabled: the same frame
+                // goes from 11.8% to 85.6% non-black and from a thin band to full height, which is the picture
+                // the guest actually drew. Leaving it on presented texture pages instead (the "PRESS BUTTON"
+                // prompt and a photo thumbnail in the movie window).
+                static const bool sRetarget = std::getenv("TOL_DISPLAY_RETARGET") != nullptr;
+                if (!sRetarget) {
+                    // Honour the guest exactly: its page, its PSM, its display origin. Only clamp a display
+                    // width the page's pitch cannot hold.
+                    if (c.fbw >= 1u && c.fbw * 64u < c.width)
+                        c.width = c.fbw * 64u;
+                    return;
+                }
                 const bool shownDrawn = pageDrawn(c.fbp, c.psm);
                 const bool shownIsDrawFrame = c.fbp == drawnA.fbp || c.fbp == drawnB.fbp;
                 if (shownDrawn || shownIsDrawFrame) {
@@ -3126,11 +3149,20 @@ struct SdlGpuBackend::Impl {
                 bool pickDrawn = false;
                 int pickScore = -1;
                 for (const GSFrameReg &candidate : request.contextFrames) {
+                    // A page narrower than the CRTC read width cannot hold this frame. fbp364/fbw2 is a
+                    // 128-pixel stride: accepting it for a 512-pixel display produced a cropped, sheared
+                    // image rather than the frame, and it is a texture page in any case.
+                    if (candidate.fbw == 0u || candidate.fbw * 64u < c.width)
+                        continue;
+                    if (!gsIsColorFramePsm(candidate.psm))
+                        continue;
                     GsSurface *surface = targets->findColorSurface(candidate.fbp << 5u, candidate.psm);
                     const bool drawn = surface != nullptr && !surface->undefined && surface->ownsAnything();
-                    const bool widthMatch = candidate.fbw != 0u && candidate.fbw * 64u == c.width;
+                    const bool widthMatch = candidate.fbw * 64u == c.width;
                     const int score = (drawn ? 2 : 0) + (widthMatch ? 1 : 0);
-                    if (score >= pickScore) { // ties go to the later frame, the last one written
+                    // First best wins. The previous `>=` handed ties to the later context frame, which is
+                    // how a texture upload page ended up outscoring the real framebuffer.
+                    if (score > pickScore) {
                         pick = &candidate;
                         pickDrawn = drawn;
                         pickScore = score;
@@ -3152,13 +3184,20 @@ struct SdlGpuBackend::Impl {
                                      pickDrawn ? 1 : 0, c.width, drawnA.fbp, drawnA.fbw, drawnB.fbp, drawnB.fbw);
                     }
                 }
+                const bool samePage = pick->fbp == c.fbp;
                 c.fbp = pick->fbp;
                 if (pick->fbw != 0u)
                     c.fbw = pick->fbw;
                 if (gsIsColorFramePsm(pick->psm))
                     c.psm = pick->psm;
-                c.originX = 0u;
-                c.originY = 0u;
+                // Keep the guest's display origin when the page did not change: the origin is the DISPLAY
+                // window's DX/DY inside that page, and zeroing it shifted the whole image (this is the
+                // "logo slightly off screen" symptom). Only a page switch needs it dropped, because the
+                // offset belongs to the old page's geometry.
+                if (!samePage) {
+                    c.originX = 0u;
+                    c.originY = 0u;
+                }
                 if (c.fbw >= 1u && c.fbw * 64u < c.width)
                     c.width = c.fbw * 64u;
             };
