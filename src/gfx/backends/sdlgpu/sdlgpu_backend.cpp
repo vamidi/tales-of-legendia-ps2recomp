@@ -3950,6 +3950,12 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         // TOL_WATCH_PAGE: a frame boundary, printed only when a watched page was
         // written since the previous one.
         const uint32_t frame = ++watch::frameNumber();
+        // TOL_TRACE_FRAME=1: one line per presented frame. Probes that cannot
+        // stamp themselves (TOL_TRACE_CALL lives in the runtime) are ordered
+        // against these markers, so a span can be counted in frames.
+        static const bool sTraceFrame = std::getenv("TOL_TRACE_FRAME") != nullptr;
+        if (sTraceFrame)
+            std::fprintf(stderr, "[frame] %u\n", frame);
         watch::frameBoundary(frame);
         m_impl->reportStats();
         m_impl->lastError.clear();

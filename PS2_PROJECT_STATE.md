@@ -15656,3 +15656,43 @@ Order to work in next:
    reference).
 3. Only then judge the palette-size question (§210.10); if the 256-entry upload still never runs, the selector is
    the remaining bug and the templates are already located (`0x389460` / `0x3894C0`).
+
+### 210.12 The cards ARE entered (three times, like the reference); `TOL_TRACE_CALL` lies about `IndirectJump`
+
+Reference, `tools/pcsx2_trace.py 26 0x00204240` on a fresh boot:
+
+    #1 t= 6.93s pc=0x00204240 a0=0x0063D890 ra=0x00165230 vt(+10)=0x003D4750 mode(+14)=1
+    #2 t=12.10s pc=0x00204240 a0=0x0063D890 ra=0x00165230 vt(+10)=0x003D4750 mode(+14)=2
+    #3 t=17.13s pc=0x00204240 a0=0x0063D890 ra=0x00165230 vt(+10)=0x003D4750 mode(+14)=3
+
+Three entries, 5.2 s apart, same object, same call site `0x00165230`. `0x00165400` is the dispatcher
+(`lw t9,0x10(a0); lw t9,0xC(t9); jr t9`), slot `+0xC` of the vtable at `0x003D4750`.
+
+Port, `TOL_TRACE_SOURCE=0x00165408` (the `jr t9` in that dispatcher):
+
+    #1 -> 0x00204690 a0=0x0063D850   #4 -> 0x00204240 a0=0x0063D890
+    #2 -> 0x00366090 a0=0x0063D890   #5 -> 0x00204240 a0=0x0063D890
+    #3 -> 0x00204240 a0=0x0063D890   #6 -> 0x00206310 a0=0x0063D890
+                                     #7 -> 0x002055B0 a0=0x0063D890
+
+**Same three card entries, same object address, same dispatcher, then the movie loader (0x206310) and the
+fallback (0x2055B0).** So the card player is *not* missing; the earlier "0 hits" from `TOL_TRACE_CALL` was a
+**probe defect, not a port defect**: `TOL_TRACE_CALL` is checked only on the call paths, so a target reached by
+`IndirectJump` (the vtable dispatch that all the game's node logic uses) never logs. Use `TOL_TRACE_SOURCE` for
+anything table-mediated. This also invalidates any past "function never called" conclusion that rested on
+`TOL_TRACE_CALL` alone.
+
+What remains is the **dwell time**, and it is now measured from both sides:
+
+| | card 1 -> 2 | card 2 -> 3 | frames per card |
+|---|---|---|---|
+| reference | 5.17 s | 5.03 s | ~310 |
+| port | back-to-back dispatches inside **one** presented frame (frame 12) | | ~1 |
+
+That is why the card draws five times in frame 12 with a half-uploaded page and a 16-entry palette, and never
+again: the three cards are consumed inside a single frame. The fade/wait that should hold each card for ~300
+frames is being skipped - the same wait-loop compression session 202 measured (64 iterations where the
+reference runs 90) and session 204 repaired at the thread-death boundary.
+
+Screenshots of the reference cards being drawn (PCSX2, taken while the trace above ran):
+`logs/ref/refcard_6.png` (namco, mode 1), `logs/ref/refcard_9.png` (MelFes, mode 3).
