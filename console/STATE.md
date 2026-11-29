@@ -120,6 +120,11 @@ Write patterns, not events: "X causes Y, fix with Z".
 - **`ninja` says "no work to do" after restoring files from a backup**, because the copy keeps the backup's old
   mtime. Touch the restored files or the rebuild silently keeps the old objects.
 
+- **A thin band of correct art plus unrelated UI in the same frame means the presenter is reading the wrong
+  VRAM page, not that the guest drew wrong.** Prove it by disabling the page-selection heuristic
+  (`TOL_DISPLAY_RETARGET` is now opt-in): the same frame went 11.8 % -> 85.6 % non-black, full height, and the
+  stray "PRESS BUTTON" block vanished. `drawn`/`ownsAnything` means "this page has GPU content", which every
+  **texture upload** satisfies - so any "prefer a drawn page" heuristic will happily present a texture page.
 - **A `std::getenv` on a per-guest-safe-point path costs the wall clock.** UCRT's `getenv` scans `_environ`
   (114 entries here) and was measured at 3.56 us/call standalone, ~0.6 us/call in situ. Two of them sat in
   `PS2Runtime::eeCheckpointDue` and `EeScheduler::checkpointDue`, i.e. once per backward edge and once per
@@ -168,3 +173,4 @@ What was tried, what happened, why it is not the answer. Read before trying some
 - 2026-11-29 15:04  F2 applied: ps2_iop (IOP LLE interpreter), src/gfx/** and src/runtime (main.cpp, tol_overrides.cpp) were compiled with NO -O flag (clang-cl -O0 default); now -O2 -fno-strict-aliasing -fwrapv. Corpus and ps2_runtime already /O2, untouched. Also added TOL_SAMPLE_MOVIE=<seconds> = time-weighted guest-PC profile for any phase.
 - 2026-11-29 15:16  env audit: 550 getenv sites / 264 variables -> docs/env-vars.md (A=75 B=109 C=26 F=54). 24 per-call sites flagged hot; nothing deleted without tracing. tools: env_audit.py (scan/hot/refs/classify), turncost.py, sample_profile.py.
 - 2026-11-29 15:34  F3: full rebuild WITH debug symbols. TOL_GENERATED_OPTFLAGS now '-O2 -gcodeview -msse4.1 -fno-strict-aliasing -fwrapv' (was -g0); ps2_iop/gfx/tol also -gcodeview; tol links /DEBUG /PDB:build/tol2/src/runtime/tol.pdb /MAP:.../tol.map. New src/runtime/host_profiler.{h,cpp}: TOL_SAMPLE_HOST[=ms] suspends the busiest thread, reads RIP, resolves through the PDB; tools/hostprof.py reads it.
+- 2026-11-29 17:10  FIXED 744cbb7: presenter was substituting texture pages for the scanout page (35 retargets/90s). Retarget now opt-in + stride/PSM filters + origin preserved. Same frame: 11.8%->85.6% non-black, full height, no BUTTON artifact. Cards still ~3% = separate card-art upload defect.
