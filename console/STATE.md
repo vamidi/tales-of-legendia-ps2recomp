@@ -117,6 +117,18 @@ Write patterns, not events: "X causes Y, fix with Z".
 - **A host profiler must re-pick its thread and tag samples with it.** The first version re-picked only while
   no thread was chosen (so it profiled the first 2 s of the boot forever), and the untagged histogram blended
   two near-equally busy threads into a meaningless list. Re-pick every 2 s, report per thread.
+- **A PCSX2 GS dump's path-3 payload is an A+D stream, not tag+REGS.** Every 16 bytes are `{u64 value, u64
+  descriptor}` with the GS register id in the descriptor's low byte; walking it as a GIFtag (REGS = descriptor
+  list) mis-sizes every packet and manufactures the "REGLIST NREG=7 NLOOP=17053" garbage session 205.10 saw.
+  `tools/gifparse.py --ad` reads it correctly.
+- **A PCSX2 GS dump's freeze VRAM is not the displayed frame.** Three card dumps have `DISPFB2 fbp=0` while page 0
+  is all zeros, and one dump's payload is 89 % `0xFF`. Trust the packet stream (upload payloads, register writes);
+  treat the 4 MB snapshot as at most a hint.
+- **GS transfer writes are correct until proven otherwise - verify the swizzle before blaming the engine.** The
+  card art (256 KB and 32 KB) and its CLUT (1 KB) were byte-exact in VRAM (100.0 %) once the comparison used
+  `GSPSMCT32::addrPSMCT32`, not a linear walk; a linear compare reports 75 % and looks like data loss.
+- **PCSX2 hotkeys need the render area clicked first.** `AppActivate`/`SetForegroundWindow` alone are refused by
+  Windows; a click inside the window plus `Alt` unlocks focus, after which `SendKeys` works.
 - **`ninja` says "no work to do" after restoring files from a backup**, because the copy keeps the backup's old
   mtime. Touch the restored files or the rebuild silently keeps the old objects.
 
@@ -174,3 +186,4 @@ What was tried, what happened, why it is not the answer. Read before trying some
 - 2026-11-29 15:16  env audit: 550 getenv sites / 264 variables -> docs/env-vars.md (A=75 B=109 C=26 F=54). 24 per-call sites flagged hot; nothing deleted without tracing. tools: env_audit.py (scan/hot/refs/classify), turncost.py, sample_profile.py.
 - 2026-11-29 15:34  F3: full rebuild WITH debug symbols. TOL_GENERATED_OPTFLAGS now '-O2 -gcodeview -msse4.1 -fno-strict-aliasing -fwrapv' (was -g0); ps2_iop/gfx/tol also -gcodeview; tol links /DEBUG /PDB:build/tol2/src/runtime/tol.pdb /MAP:.../tol.map. New src/runtime/host_profiler.{h,cpp}: TOL_SAMPLE_HOST[=ms] suspends the busiest thread, reads RIP, resolves through the PDB; tools/hostprof.py reads it.
 - 2026-11-29 17:10  FIXED 744cbb7: presenter was substituting texture pages for the scanout page (35 retargets/90s). Retarget now opt-in + stride/PSM filters + origin preserved. Same frame: 11.8%->85.6% non-black, full height, no BUTTON artifact. Cards still ~3% = separate card-art upload defect.
+- 2026-11-29 18:40  session 210: built tools/gsdump.py + gifparse.py + gsvram.py + printany.ps1; got reference ground truth from GS dumps (card art = 256x256 CT32 IMAGE to dbp=14976, 128x64 every frame; CLUT to dbp=14960 16x16/8x2; persistent TEX0_2 tbp0=14976 psm=19 tw=th=9). Port receives the SAME transfers and lands them 100.0% byte-exact in VRAM (verified through the CT32 swizzle). Port binds psm=20 (PSMT8 256x128) instead of psm=19 (PSMT4 512x512) for that draw and expands it once, black (palette[0]=0x00000080). No missing function in the upload path. New probes: TOL_TRACE_TRANSFER, TOL_DUMP_XFER (+VRAM at transfer), TOL_TRACE_TEXINVAL. See ps2_project_state.md Session 210.

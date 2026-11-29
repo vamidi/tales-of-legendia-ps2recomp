@@ -219,10 +219,19 @@ void GsTextureCache::invalidate(const GsPageSet &pages, InvalidationSource sourc
     (void)source;
     // Mapping pages to texels belongs at consumption, not at each of the
     // movie's 896 tiny writes. Bitsets merge those writes without a page walk.
+    static const bool sTraceInval = std::getenv("TOL_TRACE_TEXINVAL") != nullptr;
     for (auto &[key, entry] : m_entries) {
         (void)key;
         entry.dirtyPages |= entry.texelPages & pages;
-        entry.clutDirty = entry.clutDirty || (entry.clutPages & pages).any();
+        const bool clutHit = (entry.clutPages & pages).any();
+        entry.clutDirty = entry.clutDirty || clutHit;
+        if (sTraceInval && clutHit) {
+            static uint32_t sClutHits = 0u;
+            if (++sClutHits <= 120u || (sClutHits % 200u) == 0u)
+                std::fprintf(stderr, "[texinval] clut hit #%u tbp0=%u psm=%u cbp=%u pages=%u\n",
+                             sClutHits, key.tbp0, key.psm, key.cbp,
+                             static_cast<unsigned>(pages.count()));
+        }
     }
 }
 

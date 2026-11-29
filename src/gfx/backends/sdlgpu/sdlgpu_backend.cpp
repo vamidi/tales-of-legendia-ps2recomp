@@ -1,4 +1,4 @@
-﻿#include "gfx/backends/sdlgpu/sdlgpu_backend.h"
+#include "gfx/backends/sdlgpu/sdlgpu_backend.h"
 
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
 #include "gfx/backends/sdlgpu/sdlgpu_input.h"
@@ -3657,6 +3657,44 @@ void SdlGpuBackend::BeginTransfer(const GSTransferCommand &command) {
         return;
     Impl::ScopedTimer timer(m_impl->backendNanos);
     ++m_impl->stats.transfersBegun;
+    // TOL_TRACE_TRANSFER=1: one line per distinct transfer shape, with how many
+    // times it happened. This names the upload that should fill a texture page
+    // (dbp / dpsm / rrw / rrh) even when the texel contents look empty later.
+    static const bool sTraceTransfer = std::getenv("TOL_TRACE_TRANSFER") != nullptr;
+    if (sTraceTransfer) {
+        struct Shape {
+            uint32_t dir, dbp, sbp, dpsm, dbw, rrw, rrh, dsax, dsay;
+            uint64_t hits;
+        };
+        static Shape sShapes[96] = {};
+        static uint32_t sShapeCount = 0u;
+        const uint32_t dir = command.direction;
+        const uint32_t dbp = command.bitbltbuf.dbp, sbp = command.bitbltbuf.sbp;
+        const uint32_t dpsm = command.bitbltbuf.dpsm, dbw = command.bitbltbuf.dbw;
+        const uint32_t rrw = command.trxreg.rrw, rrh = command.trxreg.rrh;
+        const uint32_t dsax = command.trxpos.dsax, dsay = command.trxpos.dsay;
+        Shape *slot = nullptr;
+        for (uint32_t i = 0u; i < sShapeCount; ++i)
+            if (sShapes[i].dir == dir && sShapes[i].dbp == dbp && sShapes[i].dpsm == dpsm &&
+                sShapes[i].rrw == rrw && sShapes[i].rrh == rrh && sShapes[i].dsax == dsax &&
+                sShapes[i].dsay == dsay) {
+                slot = &sShapes[i];
+                break;
+            }
+        if (slot == nullptr && sShapeCount < 96u) {
+            slot = &sShapes[sShapeCount++];
+            *slot = {dir, dbp, sbp, dpsm, dbw, rrw, rrh, dsax, dsay, 0u};
+        }
+        if (slot != nullptr) {
+            ++slot->hits;
+            if (slot->hits <= 2u || (slot->hits % 64u) == 0u)
+                std::fprintf(stderr,
+                             "[xfer] dir=%u sbp=%u dbp=%u dbw=%u dpsm=%u rrw=%u rrh=%u "
+                             "dsax=%u dsay=%u px=%u hit=%llu\n",
+                             dir, sbp, dbp, dbw, dpsm, rrw, rrh, dsax, dsay,
+                             rrw * rrh, static_cast<unsigned long long>(slot->hits));
+        }
+    }
     m_impl->noteTransferInterrupted();
     if (command.direction == 2u) {
         if (!m_impl->flushDraws()) return;
@@ -3719,6 +3757,76 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
         }
     }
     m_impl->transfer->upload(data, sizeBytes);
+    // TOL_DUMP_XFER=<dir>: save the first full payload of each transfer shape and
+    // print a hash of it, so an upload's bytes can be diffed against the same
+    // transfer decoded out of a PCSX2 .gs dump.
+    static const char *const sDumpDir = std::getenv("TOL_DUMP_XFER");
+    if (const char *dumpDir = sDumpDir; dumpDir != nullptr && data && sizeBytes) {
+        struct Acc {
+            uint32_t dbp, dpsm, rrw, rrh;
+            std::vector<uint8_t> bytes;
+            uint64_t fnv;
+            bool saved;
+        };
+        static Acc sAcc[16] = {};
+        static uint32_t sAccCount = 0u;
+        const uint32_t dbp = command.bitbltbuf.dbp, dpsm = command.bitbltbuf.dpsm;
+        const uint32_t rrw = command.trxreg.rrw, rrh = command.trxreg.rrh;
+        Acc *slot = nullptr;
+        for (uint32_t i = 0u; i < sAccCount; ++i)
+            if (sAcc[i].dbp == dbp && sAcc[i].dpsm == dpsm && sAcc[i].rrw == rrw && sAcc[i].rrh == rrh) {
+                slot = &sAcc[i];
+                break;
+            }
+        if (slot == nullptr && sAccCount < 16u) {
+            slot = &sAcc[sAccCount++];
+            slot->dbp = dbp;
+            slot->dpsm = dpsm;
+            slot->rrw = rrw;
+            slot->rrh = rrh;
+            slot->fnv = 1469598103934665603ull;
+            slot->saved = false;
+        }
+        if (slot != nullptr && !slot->saved) {
+            slot->bytes.insert(slot->bytes.end(), data, data + sizeBytes);
+            for (uint32_t i = 0u; i < sizeBytes; ++i) {
+                slot->fnv ^= data[i];
+                slot->fnv *= 1099511628211ull;
+            }
+            const size_t want = static_cast<size_t>(rrw) * rrh * 4u;
+            const auto state = m_impl->transfer->snapshot();
+            if (state.copiedPixels >= state.totalPixels || slot->bytes.size() >= want) {
+                slot->saved = true;
+                uint32_t nz = 0u;
+                for (uint8_t v : slot->bytes)
+                    nz += v != 0u;
+                std::fprintf(stderr,
+                             "[xferdata] dbp=%u dpsm=%u rrw=%u rrh=%u bytes=%zu nonzero=%u fnv=%016llX\n",
+                             dbp, dpsm, rrw, rrh, slot->bytes.size(), nz,
+                             static_cast<unsigned long long>(slot->fnv));
+                char name[512];
+                std::snprintf(name, sizeof(name), "%s/xfer_dbp%u_%ux%u.bin", dumpDir, dbp, rrw, rrh);
+                if (std::FILE *fp = std::fopen(name, "wb")) {
+                    std::fwrite(slot->bytes.data(), 1u, slot->bytes.size(), fp);
+                    std::fclose(fp);
+                    std::fprintf(stderr, "[xferdata] wrote %s\n", name);
+                }
+                // TOL_DUMP_VRAM_PATH also set: capture local memory at the moment the
+                // payload has just been consumed, i.e. before any later draw reuses it.
+                if (const char *vramPrefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                    vramPrefix != nullptr && *vramPrefix != '\0') {
+                    char vname[512];
+                    std::snprintf(vname, sizeof(vname), "%s_xfer_dbp%u_%ux%u.bin", vramPrefix, dbp,
+                                  rrw, rrh);
+                    if (std::FILE *vf = std::fopen(vname, "wb")) {
+                        std::fwrite(m_impl->vram.data(), 1u, m_impl->vram.size(), vf);
+                        std::fclose(vf);
+                        std::fprintf(stderr, "[xferdata] wrote %s\n", vname);
+                    }
+                }
+            }
+        }
+    }
     if (m_impl->coveredTransferOpen) {
         const auto state = m_impl->transfer->snapshot();
         m_impl->coveredTransferOpen = state.direction == 0u && state.copiedPixels < state.totalPixels;

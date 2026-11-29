@@ -15369,3 +15369,110 @@ touch the restored files to force the rebuild.
 2. Re-run `TOL_SAMPLE_HOST` pinned to the EE thread once the sweep is back, to find the next real hotspot -
    the profile currently still shows ~44 % in the environment scan, i.e. at least one caller is still un-hoisted.
 3. The movie-streaming blocker (sessions 205-207) is untouched and remains the gate on the title screen.
+
+### 209.7 The picture was the presenter reading the wrong VRAM page (FIXED, commit `744cbb7`)
+
+User report: the movie window shows a thin band of movie art stitched from several pages plus a "PRESS
+BUTTON" prompt and a photo thumbnail. That is the **presenter**, not the guest's textures or geometry.
+
+`TOL_TRACE_GSPRESENT=1` showed `display fbp=0 (drawn=0)` on every frame and **35 retargets in 90 s**, flipping
+the presented page between 224 (the real framebuffer) and pages 336..364. The retarget exists to rescue a
+DISPFB that lags a frame, but its premise is a permanent false negative for this guest: it composes into
+224/280 and copies into page 0 with sprite strips, and the composed page owns no colour surface, so
+`pageDrawn()` cannot see it. The heuristic then scored **draw context frames**, where `drawn` means "this page
+has GPU content" - which every texture upload satisfies (`[gsdraw] fbp=340 tme=1 psm=19 tbp0=15744`).
+
+Proof it was the presenter and not the data: with the retarget disabled the *same* frames go from **11.8 % to
+85.6 % non-black**, from a thin band to full height and width, and the white `BUTTON` block disappears. Page 0
+was correct all along.
+
+Fixed by making the retarget opt-in (`TOL_DISPLAY_RETARGET=1`), requiring retarget candidates to be at least as
+wide as the CRTC read width (`fbp364/fbw2` is a 128-pixel stride presented as 512) and to use a colour-frame
+PSM, dropping the "ties go to the later frame" rule that let a texture page outscore the framebuffer, preserving
+the guest's display origin when the page does not change (zeroing it was the "logo slightly off screen"
+symptom), and adding `GsTargetCache::findColorSurfaceAtBase()` for the PSM-mismatch case.
+
+Still open, and now measurable on a correct display: the **card phase renders at only ~3 % non-black** (the
+session 205.9/205.10 card-art upload/binding defect - the PSMT4 page holds 1,066 of 32,768 texels), and the
+movie is a single static frame (the IPU feed blocker). The `[texupd]` probe confirms the card art never lands in
+`tbp0=14976`.
+
+## Session 210 (2026-11-29) - REFERENCE GROUND TRUTH AGAINST THE PORT: the card art and its palette DO reach VRAM (100.0% byte-exact); the divergence is the TEX0 the card draw binds, not a missing function
+
+### 210.1 Reference tooling built this session (all in `tools/`, no game data)
+
+| tool | what it does |
+|---|---|
+| `gsdump.py` | reads PCSX2 `.gs` / `.gs.zst` / `.gs.xz`: header, screenshot, GS freeze blob, records; `freeze()` decodes PRIM..TRXREG, both contexts, the latched vertex and prints the VRAM offset |
+| `gifparse.py` | `--ad <REG,...>` extracts the A+D register writes from the dump payload; `--autosync` shows that a tag+REGS walk does not fit |
+| `gsvram.py` | VRAM regions to PNG: `ct32`, `psm4`, `psm8` (with `--clut`), `raw`, `top` (per-page colour census), `pages` (rank by colour count), `scan` |
+| `printany.ps1` | PrintWindow capture for *any* window class (the existing `printwin.ps1` only matches the port's `SDL_app`) |
+
+Two facts that cost time and are now settled:
+
+* **A dump's path-3 payload is an A+D stream, not tag+REGS.** Every 16 bytes are `{u64 value, u64 descriptor}`
+  and the descriptor's low 8 bits are the GS register id. A GIFtag walk reads the tag's REGS as the descriptor
+  list and then mis-sizes every packet, which is exactly the "REGLIST NREG=7 NLOOP=17053" packet session 205.10
+  saw. `--ad` is the correct reader.
+* **The freeze VRAM is not a reliable picture of the displayed frame** in this PCSX2 build: three card dumps hold
+  `DISPFB2 fbp=0` while page 0 is all zero, and dump 172012's payload is 89 % `0xFF`. Use the *packet stream*
+  (upload payload and register writes) as ground truth, not the freeze VRAM.
+* The dump hotkeys only reach PCSX2 when its window is foreground: click inside the render area first, then
+  `Alt` + `SetForegroundWindow`. `Ctrl+Shift+F8` is a *toggle* (multi-frame); `Shift+F8` is atomic.
+
+### 210.2 Reference card frame, measured
+
+From dumps at t≈5 s (MelFes), 8 s and 11 s (Sofdec+ADX), all three agree on the uploads:
+
+    BITBLTBUF sbp=0 sbw=0 spsm=0 dbp=14976 dbw=4 dpsm=0   TRXPOS 0,0   TRXREG 256x256   (262144 B)
+    BITBLTBUF ...                  dbp=14976 dbw=2 dpsm=0                TRXREG 128x64    ( 32768 B, every frame)
+    BITBLTBUF ...                  dbp=14960 dbw=1 dpsm=0                TRXREG 16x16     (  1024 B, the CLUT)
+    BITBLTBUF ...                  dbp=14960 dbw=1 dpsm=0                TRXREG 8x2       (    64 B)
+
+The 256x256 payload of the Sofdec dump renders as the Sofdec diamond + ADX box, i.e. it *is* the card art
+(`logs/ref/gs/img16_dbp14976_256x256.png`). The only TEX0 writes *inside* those frames are `tbp0=7168` CT32
+1024x512 (page 224 sampled as its own compose texture); the persistent context-2 TEX0 is
+`tbp0=14976 tbw=8 psm=19 (PSMT4) tw=9 th=9 ccp=14960 cld=1`, with `FRAME fbp=224`, `DISPFB2 fbp=0 fbw=10`,
+`XYOFFSET 0x7200/0x7000`.
+
+### 210.3 Port: the same uploads arrive, and they land byte-exactly
+
+New probe `TOL_TRACE_TRANSFER=1` prints one line per distinct transfer shape:
+
+    [xfer] dir=0 sbp=0 dbp=14976 dbw=4 dpsm=0 rrw=256 rrh=256 dsax=0 dsay=0 px=65536 hit=1
+    [xfer] dir=0 sbp=0 dbp=14976 dbw=2 dpsm=0 rrw=128 rrh=64  ...        (every frame, hit 64/128/192)
+    [xfer] dir=0 sbp=0 dbp=14960 dbw=1 dpsm=0 rrw=16  rrh=16  ...
+
+Identical parameters to the reference, so **the guest builds the same packets and the GIF frontend decodes
+them** - there is no missing function in the upload path.
+
+`TOL_DUMP_XFER=<dir>` + `TOL_DUMP_VRAM_PATH=<prefix>` save the first payload of each shape and the 4 MB VRAM
+at the moment the payload is consumed. Comparing them through the GS CT32 swizzle
+(`GSPSMCT32::addrPSMCT32`, block=dbp, width=dbw):
+
+| shape | byte-exact |
+|---|---|
+| dbp=14976 128x64 (32768 B) | 8192/8192 px |
+| dbp=14976 256x256 (262144 B) | 65536/65536 px |
+| dbp=14960 16x16 (CLUT, 1024 B) | 256/256 px |
+| dbp=14960 8x2, dbp=16372 8x2 | 16/16 px each |
+
+So the transfer engine writes exactly the guest's bytes at the right addresses, art and palette included.
+
+### 210.4 Where the divergence actually is
+
+The port binds the card page as a **different texture**: `[tex0w] #9 raw=20074E05E1413A80 | tbp0=14976 tbw=4
+psm=20 (PSMT8) tw=8 th=7 cbp=14960`, i.e. 256x128 8-bit, where the reference holds 512x512 4-bit for the same
+page. `TOL_GFX_DUMP_TEXTURES` then shows that key expanded exactly **once** in 45 s
+(`60862b90..._256x128_psm14.ppm`: non-black 1066, alpha>0 32768 - i.e. palette[0] = 0x00000080), and
+`TOL_TRACE_TEXINVAL` (new) proves CLUT invalidation is not the dead end: 3005 hits, including this key, but the
+palette hash never changes so `refreshClut` never re-expands.
+
+Next three measurements, in order:
+1. PCSX2 breakpoint at `0x16008C` (the `FUN_001593A0` call inside `FUN_00160040`) dumping the request struct
+   at `a0` (+0 ptr, +4 ptr, +8 u16 index, +0xA u16, +0xC..+0xF bytes) versus the port's `TOL_TRACE_CALL=0x16008C`
+   - this names whether the PSMT8 descriptor is the guest's own value or a frontend decode artifact.
+2. If the guest really binds PSMT8 there, dump VRAM at that exact draw and expand it by hand (ct32/psm8 + CLUT)
+   to see what the guest expects the page to hold at that instant.
+3. Why the texture never re-expands after a texel-page write, although the art is re-uploaded every frame
+   (`dirtyPages` / `regionForPages` / `update()` early-out at `region.empty()`).
