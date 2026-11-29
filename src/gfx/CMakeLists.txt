@@ -34,6 +34,16 @@ endif()
 add_library(tol_gfx_gs STATIC ${TOL_GFX_GS_SOURCES})
 target_link_libraries(tol_gfx_gs PUBLIC tol_host_simd)
 
+# This layer is on the guest's per-draw path (GS register writes, VRAM transfers, batch building) and it was
+# being compiled with no optimisation flag at all: ninja FLAGS for gs_state.cpp / gs_transfer.cpp /
+# sdlgpu_*.cpp were `/EHsc -std:c++20 -MD`, which is clang-cl's -O0 default. The runtime library next door
+# (ps2_runtime, including gs_frontend.cpp) is /O2. Give the port's own graphics layer the same treatment.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(tol_gfx_gs PRIVATE -O2 -gcodeview -fno-strict-aliasing -fwrapv)
+elseif(MSVC)
+    target_compile_options(tol_gfx_gs PRIVATE /O2 /Oi)
+endif()
+
 target_include_directories(tol_gfx_gs PUBLIC "${TOL_GFX_ROOT}/src")
 target_include_directories(tol_gfx_gs SYSTEM PUBLIC
     "${TOL_GFX_PS2X_RUNTIME}/include"
@@ -81,6 +91,14 @@ if(TOL_GFX_SDL_TARGET)
         backends/sdlgpu/sdlgpu_window_icon.cpp
     )
     target_link_libraries(tol_gfx_sdlgpu PUBLIC tol_gfx_gs ${TOL_GFX_SDL_TARGET})
+
+    # Same reason as tol_gfx_gs: these files were built at clang-cl's -O0 default. The backend presents every
+    # frame and converts every VRAM page upload, so it is per-frame work, not startup work.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(tol_gfx_sdlgpu PRIVATE -O2 -gcodeview -fno-strict-aliasing -fwrapv)
+    elseif(MSVC)
+        target_compile_options(tol_gfx_sdlgpu PRIVATE /O2 /Oi)
+    endif()
     include("${TOL_GFX_ROOT}/cmake/TolIcon.cmake")
     tol_embed_window_icon(tol_gfx_sdlgpu)
 

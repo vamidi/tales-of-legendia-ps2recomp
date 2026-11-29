@@ -3,6 +3,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_syscalls.h"
+#include "ps2_ipu.h"
 #include "ps2_recompiled_functions.h"
 #include "runtime/ee_scheduler.h"
 
@@ -10,7 +11,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <chrono>
+#include <fstream>
+#include <iterator>
 #include <map>
+#include <thread>
 #include <vector>
 
 // Host-level scheduler counters, defined in EeScheduler.cpp at global scope. Reading them from a probe
@@ -55,6 +60,8 @@ namespace tol_state
 
 // VBlank event counter owned by EeScheduler.cpp.
 extern std::atomic<uint64_t> g_tolVBlankTicks;
+// Movie-stage update counter (TOL_SAMPLE_MOVIE sampler in EeScheduler::run).
+extern std::atomic<uint64_t> g_tolMovieUpdateTicks;
 // memset traffic counters owned by EeScheduler.cpp, aggregated per second there.
 extern std::atomic<uint64_t> g_tolMemsetCalls;
 extern std::atomic<uint64_t> g_tolMemsetBytes;
@@ -2408,8 +2415,104 @@ namespace
             }
         }
 
+        // THE SAME FRAME PUMP THE APP LOOP RUNS (FUN_0019A080). The boot/fade/hold loops wait by yielding,
+        // and the transfer that retires their read is normally drained by the frame tick FUN_001392D0, which
+        // only runs from the app loop - i.e. exactly the code the waiting loop is blocking. On the EE the
+        // other runnable thread drains it; here the yield has to. Same contract as frameStartFix: a queued
+        // invocation with sp=ra=0, because the pump chain is emitted as direct C++ tail calls.
+        // The hold loop before the opening movie spins ~900 frames, so without this the MOVIE.AFS read never
+        // retires, its status byte stays 0, and the loop times out instead of starting playback.
+        static const bool sYieldXfer = std::getenv("TOL_YIELD_XFER") == nullptr;
+        if (sYieldXfer)
+        {
+            constexpr uint32_t kXferHandle = 0x00390738u;
+            constexpr uint32_t kXferPumpEntry = 0x0019A080u;
+            const uint32_t dev = runtime->Load32(rdram, ctx, kXferHandle + 0x04u);
+            const bool devOk = dev >= 0x00100000u && dev < 0x02000000u;
+            if (devOk && runtime->Load8(rdram, ctx, dev + 2u) != 1u &&
+                runtime->lookupFunction(kXferPumpEntry) != nullptr)
+            {
+                static auto sLastQueue = std::chrono::steady_clock::time_point{};
+                const auto now = std::chrono::steady_clock::now();
+                if (sLastQueue.time_since_epoch().count() == 0 || now - sLastQueue >= std::chrono::milliseconds(10))
+                {
+                    sLastQueue = now;
+                    GuestInvocation invocation{};
+                    invocation.kind = GuestInvocationKind::Interrupt;
+                    invocation.context = *ctx;
+                    invocation.context.pc = kXferPumpEntry;
+                    SET_GPR_U32(&invocation.context, 29, 0u);
+                    SET_GPR_U32(&invocation.context, 31, 0u);
+                    runtime->eeScheduler().queueInvocation(std::move(invocation));
+                    static uint32_t sQueued = 0u;
+                    ++sQueued;
+                    if (std::getenv("TOL_TRACE_LOAD") != nullptr && (sQueued <= 8u || (sQueued % 64u) == 0u))
+                    {
+                        std::fprintf(stderr, "[xfer] yield-pump-queue #%u dev=0x%08X st=%u done=%u\n",
+                                     sQueued, dev, runtime->Load8(rdram, ctx, dev + 1u),
+                                     runtime->Load32(rdram, ctx, dev + 0x58u));
+                    }
+                }
+            }
+        }
+
         SET_GPR_U32(ctx, 31, savedRa);
         ctx->pc = savedRa;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // YIELD TRANSFER QUEUE (guest microkernel path).
+    //
+    // The guest microkernel yield (0x15231C) always diverts to the run loop, so nothing can be appended after it.
+    // The transfer pump that retires an armed read is FUN_0019A080, queued by the frame tick FUN_001392D0 - and
+    // FUN_001392D0 runs only from the app loop, which the boot/fade/hold loops block while they yield. On the EE
+    // another runnable thread drains the read; here the only cooperative point is the yield itself.
+    // Queue the same pump (same sp=ra=0 contract as frameStartFix) BEFORE entering the real yield row, so the
+    // scheduler picks it up at the next checkpoint.
+    PS2Runtime::RecompiledFunction gYieldQueuePrev = nullptr;
+    uint32_t gYieldQueueCount = 0u;
+
+    void yieldQueueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool sEnabled = std::getenv("TOL_YIELD_XFER") == nullptr;
+        if (sEnabled)
+        {
+            constexpr uint32_t kXferHandle = 0x00390738u;
+            constexpr uint32_t kXferPumpEntry = 0x0019A080u;
+            const uint32_t dev = runtime->Load32(rdram, ctx, kXferHandle + 0x04u);
+            const bool devOk = dev >= 0x00100000u && dev < 0x02000000u;
+            if (devOk && runtime->Load8(rdram, ctx, dev + 2u) != 1u &&
+                runtime->lookupFunction(kXferPumpEntry) != nullptr)
+            {
+                static auto sLastQueue = std::chrono::steady_clock::time_point{};
+                const auto now = std::chrono::steady_clock::now();
+                if (sLastQueue.time_since_epoch().count() == 0 || now - sLastQueue >= std::chrono::milliseconds(10))
+                {
+                    sLastQueue = now;
+                    GuestInvocation invocation{};
+                    invocation.kind = GuestInvocationKind::Interrupt;
+                    invocation.context = *ctx;
+                    invocation.context.pc = kXferPumpEntry;
+                    SET_GPR_U32(&invocation.context, 29, 0u);
+                    SET_GPR_U32(&invocation.context, 31, 0u);
+                    runtime->eeScheduler().queueInvocation(std::move(invocation));
+                    ++gYieldQueueCount;
+                    if (std::getenv("TOL_TRACE_LOAD") != nullptr &&
+                        (gYieldQueueCount <= 8u || (gYieldQueueCount % 64u) == 0u))
+                    {
+                        std::fprintf(stderr, "[xfer] yield-queue #%u dev=0x%08X st=%u busy=%u done=%u\n",
+                                     gYieldQueueCount, dev, runtime->Load8(rdram, ctx, dev + 1u),
+                                     runtime->Load8(rdram, ctx, dev + 2u),
+                                     runtime->Load32(rdram, ctx, dev + 0x58u));
+                    }
+                }
+            }
+        }
+        if (gYieldQueuePrev != nullptr)
+        {
+            ctx->pc = kYieldPc;
+            gYieldQueuePrev(rdram, ctx, runtime);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -6000,12 +6103,39 @@ namespace
     void tailCallProbe(TailCallCount *t, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sHoldChk = std::getenv("TOL_TRACE_HOLDHIT") != nullptr;
+        static const bool sSkipHold = std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr;
+        const uint32_t savedA0 = GPR_U32(ctx, 4);
+        const uint32_t savedRa = GPR_U32(ctx, 31);
         ++t->in;
         if (t->prev != nullptr)
         {
             t->prev(rdram, ctx, runtime);
         }
         ++t->out;
+        // Debug skip: the 0x2055B0 big wait's own check (0x2057D0, ra=0x2057D8) gets status 1, the loop's
+        // normal-exit condition. Nothing else is changed.
+        if (sSkipHold && t == &gTailStatus && savedRa == 0x002057D8u && GPR_U32(ctx, 2) == 0u)
+        {
+            SET_GPR_U32(ctx, 2, 1u);
+            static uint32_t sN = 0u;
+            if (++sN <= 3u)
+            {
+                std::fprintf(stderr, "[movie] SKIP-CHECK: 0x1520F0 -> 1 (tcb=0x%08X)\n", savedA0);
+            }
+        }
+        if (sHoldChk && t == &gTailStatus && GPR_U32(ctx, 31) == 0x002057D8u)
+        {
+            static uint32_t sHoldLogs = 0u;
+            if (sHoldLogs < 30u)
+            {
+                ++sHoldLogs;
+                const bool ok = savedA0 >= 0x00100000u && savedA0 + 0x210u < PS2_RAM_SIZE;
+                std::fprintf(stderr, "[holdchk] #%u tcb=0x%08X status1F2=%u ret=0x%08X\n", sHoldLogs, savedA0,
+                             ok ? static_cast<unsigned>(runtime->Load8(rdram, ctx, savedA0 + 0x1F2u)) : 0xFFu,
+                             GPR_U32(ctx, 2));
+            }
+        }
         if (sEnv && (t->out <= 24u || (t->out % 32u) == 0u))
         {
             std::fprintf(stderr, "[tailcall] %s in=%llu out=%llu ret=0x%08X\n", t->name, t->in, t->out, GPR_U32(ctx, 2));
@@ -6097,7 +6227,7 @@ namespace
     // (head at gp-0x5C, links at TCB+0x1FC) and runs only TCBs whose +0x1F1 equals that priority. Logging
     // the priority plus the list state per call says whether the level is still serviced when a thread
     // stops getting turns (starved inside a serviced level) or the level itself is no longer requested.
-    PS2Runtime::RecompiledFunction gGreenDispatchPrev = nullptr;
+    PS2Runtime::RecompiledFunction gWaitGreenDispatchPrev = nullptr;
 
     void dispatchProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -6129,9 +6259,9 @@ namespace
             }
             std::fprintf(stderr, "%08X\n", node);
         }
-        if (gGreenDispatchPrev != nullptr)
+        if (gWaitGreenDispatchPrev != nullptr)
         {
-            gGreenDispatchPrev(rdram, ctx, runtime);
+            gWaitGreenDispatchPrev(rdram, ctx, runtime);
         }
     }
 
@@ -6555,7 +6685,7 @@ namespace
         {
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151FF0u))
             {
-                gGreenDispatchPrev = f;
+                gWaitGreenDispatchPrev = f;
                 runtime.replaceFunction(0x00151FF0u, &dispatchProbe);
             }
         }
@@ -6636,7 +6766,7 @@ namespace
                 runtime.replaceFunction(0x0015253Cu, &svcBProbe);
             }
         }
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr)
+        if (std::getenv("TOL_TRACE_YIELD") != nullptr || std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr)
         {
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x001520C0u))
             {
@@ -7026,9 +7156,48 @@ namespace
     // Nothing in the 0x12xxxx MPEG cluster runs there, so the object and its vtable name what the loop is
     // actually driving (and what it is NOT driving).
     PS2Runtime::RecompiledFunction gMovieLoopPrev = nullptr;
+    // Set by loaderBuildProbe once 0x206000 has installed the movie-phase loader vtable 0x3D47D0.
+    bool gMovieLoaderBuilt = false;
 
     void movieLoopProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        // TOL_SKIP_MOVIE_HOLD=N: debug override. 0x2055B0 waits for the movie thread's TCB status (+0x1F2,
+        // 0x407B92) to become 1; the decoder never runs, so it times out after 901 iterations and re-enters.
+        // Setting the byte to 1 after N iterations takes the loop's normal exit (0x2057E4 -> 0x205758) so the
+        // title/menu and the pad can be tested. Skipping the movie is test-only; the reference plays it.
+        static const bool sSkipHold = std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr;
+        if (sSkipHold)
+        {
+            // Debug: mark every green TCB as "movie done" before the loop's first status check, so the normal
+            // exit (0x2057E4 -> 0x205818 -> create next scene) runs instead of the 901-frame timeout.
+            static const uint32_t kTcbs[6] = {0x00407160u, 0x00407370u, 0x00407580u,
+                                              0x00407790u, 0x004079A0u, 0x00407BB0u};
+            for (uint32_t t = 0u; t < 6u; ++t)
+            {
+                runtime->Store8(rdram, ctx, kTcbs[t] + 0x1F2u, 1u);
+            }
+            std::fprintf(stderr, "[movie] SKIP-HOLD: +1F2=1 on all TCBs at 0x2055B0 entry\n");
+        }
+        // Reference never dispatches 0x2055B0. Once the movie loader exists, this fallback wait node is
+        // redirected to the reference's movie-phase update (0x206310) for this frame. Only for the one object
+        // the reference uses: redirecting another node would call 0x206310 with the wrong object and clobber
+        // its +0x10 vtable slot.
+        const uint32_t redirectObj = GPR_U32(ctx, 4);
+        if (gMovieLoaderBuilt && redirectObj == 0x0063D890u &&
+            std::getenv("TOL_FALLBACK_REDIRECT") != nullptr)
+        {
+            PS2Runtime::RecompiledFunction update = runtime->lookupFunction(0x00206310u);
+            if (update != nullptr)
+            {
+                ctx->pc = 0x00206310u;
+                update(rdram, ctx, runtime);
+                if (redirectObj >= 0x00100000u && redirectObj + 0x14u < PS2_RAM_SIZE)
+                {
+                    runtime->Store32(rdram, ctx, redirectObj + 0x10u, 0x003D47D0u);
+                }
+                return;
+            }
+        }
         static const bool env = std::getenv("TOL_TRACE_MOVIE") != nullptr;
         static uint32_t sN = 0u;
         ++sN;
@@ -7040,8 +7209,14 @@ namespace
             const uint32_t vt = (obj != 0u && obj + 0x40u <= PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, obj) : 0u;
             if (sN <= 2u)
             {
-                std::fprintf(stderr, "[movie] ENTER #%u a0=0x%08X gp=0x%08X objAddr=0x%08X obj=0x%08X vtable=0x%08X\n",
-                             sN, GPR_U32(ctx, 4), gp, objAddr, obj, vt);
+                std::fprintf(stderr,
+                             "[movie] ENTER #%u a0=0x%08X gp=0x%08X objAddr=0x%08X obj=0x%08X vtable=0x%08X "
+                             "ra=0x%08X callSiteWords=%08X %08X %08X %08X\n",
+                             sN, GPR_U32(ctx, 4), gp, objAddr, obj, vt, GPR_U32(ctx, 31),
+                             GPR_U32(ctx, 31) >= 0x10u ? runtime->Load32(rdram, ctx, GPR_U32(ctx, 31) - 0x10u) : 0u,
+                             GPR_U32(ctx, 31) >= 0xCu ? runtime->Load32(rdram, ctx, GPR_U32(ctx, 31) - 0xCu) : 0u,
+                             GPR_U32(ctx, 31) >= 0x8u ? runtime->Load32(rdram, ctx, GPR_U32(ctx, 31) - 0x8u) : 0u,
+                             GPR_U32(ctx, 31) >= 0x4u ? runtime->Load32(rdram, ctx, GPR_U32(ctx, 31) - 0x4u) : 0u);
                 if (vt != 0u && vt + 0x40u <= PS2_RAM_SIZE)
                 {
                     std::fprintf(stderr, "[movie] vtable 0x%08X:", vt);
@@ -7050,6 +7225,21 @@ namespace
                         std::fprintf(stderr, " %u:0x%08X", i * 4u, runtime->Load32(rdram, ctx, vt + i * 4u));
                     }
                     std::fprintf(stderr, "\n");
+                }
+                // 0x204690 waits (via 0x165420 -> 0x1521C0) for an EE thread's +0x1F0 to become 1 before it
+                // takes the 0x2073A0/0x206000 path that installs vtable 0x3D47D0. Dump the TCB table state so
+                // the port's status encoding can be compared with the reference's.
+                for (uint32_t slot = 0; slot < 6u; ++slot)
+                {
+                    const uint32_t tcb = 0x00407160u + slot * 0x210u;
+                    std::fprintf(stderr,
+                                 "[movie] tcb%u=0x%08X st1F0=%u ch1F1=%u alive1AC=%u id200=0x%08X pc1B4=0x%08X ra1A8=0x%08X\n",
+                                 slot, tcb, static_cast<unsigned>(runtime->Load8(rdram, ctx, tcb + 0x1F0u)),
+                                 static_cast<unsigned>(runtime->Load8(rdram, ctx, tcb + 0x1F1u)),
+                                 runtime->Load32(rdram, ctx, tcb + 0x1ACu),
+                                 runtime->Load32(rdram, ctx, tcb + 0x200u),
+                                 runtime->Load32(rdram, ctx, tcb + 0x1B4u),
+                                 runtime->Load32(rdram, ctx, tcb + 0x1A8u));
                 }
                 // The movie object handed in by the caller (a0) and its fields that look like a stream handle.
                 if (GPR_U32(ctx, 4) != 0u && GPR_U32(ctx, 4) + 0x40u <= PS2_RAM_SIZE)
@@ -7077,11 +7267,354 @@ namespace
     // first call measured null, which is why the entry-only dump is not enough).
     PS2Runtime::RecompiledFunction gMovieFramePrev = nullptr;
 
+    extern uint32_t gMovieObj; // defined with the 0x268570 probe below
+
     void movieFrameProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         static uint32_t sN = 0u;
         ++sN;
-        if (sN <= 3u || (sN % 100u) == 0u)
+        // TOL_SKIP_MOVIE_HOLD=N (debug): 0x204ED0 is one iteration of the 0x2055B0 wait loop. After N frames,
+        // set the current green TCB's +0x1F2 to 1, which is the loop's normal exit condition (0x2057E4).
+        static const int sSkip = [] {
+            const char *v = std::getenv("TOL_SKIP_MOVIE_HOLD");
+            return v != nullptr ? std::atoi(v) : 0;
+        }();
+        // Debug skip: the 0x2055B0 loop exits the big wait when the CURRENT green TCB's +0x1F2 is 1
+        // (0x2057E4). Which TCB is current changes across the yield, so mark all six.
+        if (sSkip > 0 && sN >= static_cast<uint32_t>(sSkip))
+        {
+            static const uint32_t kTcbs[6] = {0x00407160u, 0x00407370u, 0x00407580u,
+                                              0x00407790u, 0x004079A0u, 0x00407BB0u};
+            for (uint32_t t = 0u; t < 6u; ++t)
+            {
+                runtime->Store8(rdram, ctx, kTcbs[t] + 0x1F2u, 1u);
+            }
+            if (sN == static_cast<uint32_t>(sSkip))
+            {
+                std::fprintf(stderr, "[movie] SKIP-HOLD: set +1F2=1 on all TCBs at frame %u\n", sN);
+            }
+        }
+        // HOLD PUMP (default on, TOL_NO_HOLD_PUMP disables). The reference runs the app-frame service pump
+        // 0x1B7688 every frame; that pump -> 0x259500 -> ... -> 0x267CA0 is what decodes the movie. Here the
+        // main thread is inside this hold loop, so queue the frame pump (0x19A080) once per iteration and let
+        // the scheduler run it at the next checkpoint. This is the same queued-invocation contract as
+        // frameStartFix (sp=ra=0, because the pump chain is emitted as direct C++ tail calls).
+        // TOL_HOLD_PHASE test: the next-phase initializer 0x2533D0 registers the scene/movie service callbacks
+        // into 0x49C6A0 (via 0x1B7378) and is what the reference runs after the cards. The port never reaches
+        // it, so the service table is empty and the frame pump has nothing to call. Invoke it once at the hold.
+        if (std::getenv("TOL_HOLD_PHASE") != nullptr && sN == 1u)
+        {
+            if (runtime->lookupFunction(0x002533D0u) != nullptr)
+            {
+                GuestInvocation invocation{};
+                invocation.kind = GuestInvocationKind::Interrupt;
+                invocation.context = *ctx;
+                invocation.context.pc = 0x002533D0u;
+                SET_GPR_U32(&invocation.context, 4, 0x0063D890u);
+                SET_GPR_U32(&invocation.context, 29, 0u);
+                SET_GPR_U32(&invocation.context, 31, 0u);
+                runtime->eeScheduler().queueInvocation(std::move(invocation));
+                std::fprintf(stderr, "[movie] HOLD-PHASE: queued 0x2533D0(a0=0x63D890)\n");
+            }
+        }
+        static const bool sHoldPump = std::getenv("TOL_NO_HOLD_PUMP") == nullptr;
+        if (sHoldPump && std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr && (sN == 1u || sN == 15u))
+        {
+            {
+                const uint32_t dumpState =
+                    (gMovieObj >= 0x00100000u && gMovieObj + 0x1C74u < PS2_RAM_SIZE)
+                        ? runtime->Load32(rdram, ctx, gMovieObj + 0x1C70u)
+                        : 0u;
+                const uint32_t dumpPic =
+                    (dumpState >= 0x00100000u && dumpState + 0x16Cu < PS2_RAM_SIZE)
+                        ? runtime->Load32(rdram, ctx, dumpState + 0x168u)
+                        : 0u;
+                std::fprintf(stderr,
+                             "[pump] frame %u table: mode3B9A0C=%u flag3942C4=%u state3B9A34=%u "
+                             "scene3BB060=0x%08X state=0x%08X pic168=%u pic16C=%u\n",
+                             sN, runtime->Load32(rdram, ctx, 0x003B9A0Cu),
+                             runtime->Load32(rdram, ctx, 0x003942C4u),
+                             runtime->Load32(rdram, ctx, 0x003B9A34u),
+                             runtime->Load32(rdram, ctx, 0x003BB060u), dumpState, dumpPic,
+                             (dumpState >= 0x00100000u && dumpState + 0x170u < PS2_RAM_SIZE)
+                                 ? runtime->Load32(rdram, ctx, dumpState + 0x16Cu)
+                                 : 0u);
+                std::fprintf(stderr, "[pump] service table 0x49C6A0 (6 slots per index):\n");
+                for (uint32_t idx = 0u; idx < 6u; ++idx)
+                {
+                    const uint32_t base = 0x0049C6A0u + idx * 48u;
+                    std::fprintf(stderr, "[pump] idx%u:", idx);
+                    for (uint32_t s = 0u; s < 6u; ++s)
+                    {
+                        const uint32_t fn = runtime->Load32(rdram, ctx, base + s * 8u);
+                        const uint32_t arg = runtime->Load32(rdram, ctx, base + s * 8u + 4u);
+                        std::fprintf(stderr, " %08X/%08X", fn, arg);
+                    }
+                    std::fprintf(stderr, "\n");
+                }
+            }
+        }
+        if (sHoldPump)
+        {
+            static auto sLastPump = std::chrono::steady_clock::time_point{};
+            static uint32_t sPumps = 0u;
+            const auto nowPump = std::chrono::steady_clock::now();
+            if (sLastPump.time_since_epoch().count() == 0 || nowPump - sLastPump >= std::chrono::milliseconds(4))
+            {
+                sLastPump = nowPump;
+                if (runtime->lookupFunction(0x0019A080u) != nullptr)
+                {
+                    GuestInvocation invocation{};
+                    invocation.kind = GuestInvocationKind::Interrupt;
+                    invocation.context = *ctx;
+                    invocation.context.pc = 0x0019A080u;
+                    SET_GPR_U32(&invocation.context, 29, 0u);
+                    SET_GPR_U32(&invocation.context, 31, 0u);
+                    runtime->eeScheduler().queueInvocation(std::move(invocation));
+                    // TEST: slot 0 of index 5 (0x198230, the CRI server pump) does not return, so the table
+                    // loop never reaches slot 1 (0x259480). Queue slot 1 directly to test the movie chain with
+                    // its registered argument (0).
+                    // TEST: the reference has [0x3B9A10+0x24] (0x3B9A34) == 0 while the port has 1; 0x259AD8
+                    // returns that word and 0x259848 skips 0x2598E8 when it equals the entry state. Clear it.
+                    if (std::getenv("TOL_HOLD_CLEAR24") != nullptr)
+                    {
+                        runtime->Store32(rdram, ctx, 0x003B9A34u, 0u);
+                    }
+                    // TEST: 0x268570 consumes movieObject+0x44 (pending) and switches on +0x48 (state 2..4).
+                    // The reference movie object is [device+0x40] with state 4; queue the update with those set.
+                    if (std::getenv("TOL_HOLD_MOVIEOBJ") != nullptr)
+                    {
+                        const uint32_t dev = runtime->Load32(rdram, ctx, 0x003BB060u);
+                        if (dev >= 0x00100000u && dev + 0x44u < PS2_RAM_SIZE)
+                        {
+                            const uint32_t mov = runtime->Load32(rdram, ctx, dev + 0x40u);
+                            if (mov >= 0x00100000u && mov + 0x50u < PS2_RAM_SIZE)
+                            {
+                                runtime->Store32(rdram, ctx, mov + 0x44u, 1u);
+                                runtime->Store32(rdram, ctx, mov + 0x48u, 4u);
+                            }
+                        }
+                    }
+                    // TEST: drive the movie update 0x264AE8(a0=movieObj) every pump, bypassing the 0x262870
+                    // command state machine. 0x264AE8 is the caller of 0x267CA0 (decode).
+                    if (std::getenv("TOL_FIX_570") != nullptr && gMovieObj >= 0x00100000u &&
+                        gMovieObj < PS2_RAM_SIZE)
+                    {
+                        const uint32_t state = runtime->Load32(rdram, ctx, gMovieObj + 0x1C70u);
+                        const bool stateOk = state >= 0x00100000u && state + 0x200u < PS2_RAM_SIZE;
+                        uint32_t picCount = stateOk ? runtime->Load32(rdram, ctx, state + 0x168u) : 0u;
+                        // TOL_SLOT_COPY: Phase-3 fallback. The reference player state at +0x160 carries the
+                        // codec mode, the picture count (2) and two 0xDC picture slots. The heap addresses match
+                        // the reference, so copy that block once instead of blocking in the bitstream parser.
+                        if (std::getenv("TOL_SLOT_COPY") != nullptr && stateOk && picCount == 0u)
+                        {
+                            static bool sLoaded = false;
+                            static uint8_t sBlock[0x1E0] = {};
+                            static size_t sLen = 0u;
+                            if (!sLoaded)
+                            {
+                                sLoaded = true;
+                                const char *path = std::getenv("TOL_SLOT_FILE");
+                                if (path == nullptr)
+                                    path = "logs/ref_slots/movie_slots.bin";
+                                std::ifstream f(path, std::ios::binary);
+                                if (f)
+                                {
+                                    f.read(reinterpret_cast<char *>(sBlock), sizeof(sBlock));
+                                    sLen = static_cast<size_t>(f.gcount());
+                                }
+                                std::fprintf(stderr, "[pic] slot block %s: %zu bytes\n", path, sLen);
+                            }
+                            if (sLen == sizeof(sBlock))
+                            {
+                                for (size_t i = 0u; i < sLen; ++i)
+                                {
+                                    runtime->Store8(rdram, ctx, state + 0x160u + static_cast<uint32_t>(i),
+                                                    sBlock[i]);
+                                }
+                                // The snapshot was taken with both picture slots in use (movie playing).
+                                // Free slot 1 (state+0x16C+0xDC) so 0x266540 can hand it out; its buffer
+                                // fields stay from the reference.
+                                runtime->Store32(rdram, ctx, state + 0x16Cu + 0xDCu, 0u);
+                                runtime->Store32(rdram, ctx, state + 0x16Cu + 0xDCu + 4u, 0u);
+                                picCount = runtime->Load32(rdram, ctx, state + 0x168u);
+                                std::fprintf(stderr,
+                                             "[pic] copied slots: count=%u first16C=%u mode160=%u ptr30=0x%08X\n",
+                                             picCount, runtime->Load32(rdram, ctx, state + 0x16Cu),
+                                             runtime->Load32(rdram, ctx, state + 0x160u),
+                                             runtime->Load32(rdram, ctx, state + 0x30u));
+                            }
+                        }
+                        // TOL_RING_PRELOAD: option-2 test. The CRI ring at 0x926100..0xA3E140 is normally
+                        // refilled by the IOP; preload one ring-sized chunk of the real MOVIE.AFS member and
+                        // start IPU_TO (DMA channel 4, 0x1000B400) so 0x1296B8 reads real bits from IPU_TOP.
+                        if (std::getenv("TOL_RING_PRELOAD") != nullptr && stateOk && picCount > 0u)
+                        {
+                            static bool sRingDone = false;
+                            if (!sRingDone)
+                            {
+                                sRingDone = true;
+                                const char *path = std::getenv("TOL_RING_FILE");
+                                if (path == nullptr)
+                                    path = "logs/ref_slots/movie_chunk.bin";
+                                std::ifstream f(path, std::ios::binary);
+                                std::vector<uint8_t> chunk((std::istreambuf_iterator<char>(f)),
+                                                           std::istreambuf_iterator<char>());
+                                constexpr uint32_t kRing = 0x00926100u;
+                                if (!chunk.empty() && chunk.size() <= 0x02000000u - kRing)
+                                {
+                                    std::memcpy(rdram + kRing, chunk.data(), chunk.size());
+                                    runtime->Store32(rdram, ctx, 0x003B9A34u, 0u);
+                                    runtime->Store32(rdram, ctx, state + 0x34u,
+                                                     kRing + static_cast<uint32_t>(chunk.size()));
+                                    runtime->Store32(rdram, ctx, 0x1000B410u, kRing); // D4 MADR
+                                    runtime->Store32(rdram, ctx, 0x1000B420u,
+                                                     static_cast<uint32_t>(chunk.size() / 16u)); // D4 QWC
+                                    runtime->Store32(rdram, ctx, 0x1000B400u, 0x00000100u); // D4 CHCR STR
+                                    std::fprintf(stderr,
+                                                 "[ring] preloaded %zu bytes at 0x%08X, DMA4 madr=0x%08X qwc=%zu\n",
+                                                 chunk.size(), kRing, kRing, chunk.size() / 16u);
+                                }
+                                else
+                                {
+                                    std::fprintf(stderr, "[ring] preload failed (%zu bytes, %s)\n", chunk.size(),
+                                                 path);
+                                }
+                            }
+                        }
+                        // TOL_IPU_HOST_STREAM: option-2 final form. Open the real MOVIE.AFS member on the host
+                        // and let IPU_TO (channel 4) pull it sequentially, so the decoder gets a continuous
+                        // bitstream even though the port's IOP-side CRI reader never fills RDRAM.
+                        if (std::getenv("TOL_IPU_HOST_STREAM") != nullptr && stateOk)
+                        {
+                            static bool sHostStarted = false;
+                            if (!sHostStarted)
+                            {
+                                sHostStarted = true;
+                                const char *path = std::getenv("TOL_IPU_HOST_FILE");
+                                if (path == nullptr)
+                                    path = "data/CD/AFS/MOVIE.AFS";
+                                unsigned long long off = 0x800ull;
+                                if (const char *o = std::getenv("TOL_IPU_HOST_OFFSET"))
+                                    off = std::strtoull(o, nullptr, 0);
+                                unsigned long long len = 0ull;
+                                if (const char *l = std::getenv("TOL_IPU_HOST_LENGTH"))
+                                    len = std::strtoull(l, nullptr, 0);
+                                ps2x::ipu::host_stream_open(path, off, len);
+                                runtime->Store32(rdram, ctx, 0x1000B410u, 0x00926100u); // D4 MADR (unused in host mode)
+                                runtime->Store32(rdram, ctx, 0x1000B420u, 0x00004000u); // D4 QWC: 256 KiB chunk
+                                runtime->Store32(rdram, ctx, 0x1000B400u, 0x00000100u); // D4 CHCR STR
+                                std::fprintf(stderr, "[ipu-feed] host stream %s off=0x%llx\n", path, off);
+                            }
+                            static unsigned sFeedN = 0;
+                            ++sFeedN;
+                            // The game may clear STR once it thinks the transfer ended; re-arm so the host
+                            // stream keeps the decoder fed.
+                            if ((sFeedN % 120u) == 0u)
+                            {
+                                const uint32_t chcr = runtime->Load32(rdram, ctx, 0x1000B400u);
+                                if ((chcr & 0x100u) == 0u)
+                                {
+                                    runtime->Store32(rdram, ctx, 0x1000B410u, 0x00926100u);
+                                    runtime->Store32(rdram, ctx, 0x1000B420u, 0x00004000u);
+                                    runtime->Store32(rdram, ctx, 0x1000B400u, 0x00000100u);
+                                    std::fprintf(stderr, "[ipu-feed] #%u re-armed D4 (chcr was 0x%08X)\n", sFeedN, chcr);
+                                }
+                            }
+                            if ((sFeedN % 100u) == 0u)
+                            {
+                                const uint32_t bp = ps2x::ipu::read_reg(0x10003020u);
+                                const uint32_t chcr = runtime->Load32(rdram, ctx, 0x1000B400u);
+                                const uint32_t madr = runtime->Load32(rdram, ctx, 0x1000B410u);
+                                const uint32_t qwc = runtime->Load32(rdram, ctx, 0x1000B420u);
+                                std::fprintf(stderr,
+                                             "[ipu-feed] #%u bp=0x%08X ifc=%u fp=%u chcr=0x%08X madr=0x%08X "
+                                             "qwc=%u cmds=%llu host=%d\n",
+                                             sFeedN, bp, (bp >> 8) & 0xFFu, (bp >> 16) & 0xFFu, chcr, madr,
+                                             qwc, (unsigned long long)ps2x::ipu::command_count(),
+                                             ps2x::ipu::host_stream_active() ? 1 : 0);
+                            }
+                        }
+                        // TOL_PIC_SETUP: if the player has no picture slots, run the sequence-header parser
+                        // (0x12B290, reached in the reference via 0x12BA38) on the player state once, instead
+                        // of the decode. It sets +0x160/+0x164/+0x168/+0x16C from the stream header.
+                        if (std::getenv("TOL_PIC_SETUP") != nullptr && std::getenv("TOL_SLOT_COPY") == nullptr &&
+                            stateOk && picCount == 0u && runtime->lookupFunction(0x0012B290u) != nullptr)
+                        {
+                            GuestInvocation pic{};
+                            pic.kind = GuestInvocationKind::Interrupt;
+                            pic.context = *ctx;
+                            pic.context.pc = 0x0012B290u;
+                            SET_GPR_U32(&pic.context, 4, state);
+                            SET_GPR_U32(&pic.context, 29, 0u);
+                            SET_GPR_U32(&pic.context, 31, 0u);
+                            runtime->eeScheduler().queueInvocation(std::move(pic));
+                            static uint32_t sPicCalls = 0u;
+                            if (++sPicCalls <= 8u || (sPicCalls % 50u) == 0u)
+                            {
+                                std::fprintf(stderr,
+                                             "[pic] queue 0x12B290(state=0x%08X) #%u count=%u "
+                                             "mode160=%u mode164=%u first16C=%u\n",
+                                             state, sPicCalls, picCount,
+                                             runtime->Load32(rdram, ctx, state + 0x160u),
+                                             runtime->Load32(rdram, ctx, state + 0x164u),
+                                             runtime->Load32(rdram, ctx, state + 0x16Cu));
+                            }
+                        }
+                        else if (runtime->lookupFunction(0x00264AE8u) != nullptr)
+                        {
+                            GuestInvocation mv{};
+                            mv.kind = GuestInvocationKind::Interrupt;
+                            mv.context = *ctx;
+                            mv.context.pc = 0x00264AE8u;
+                            SET_GPR_U32(&mv.context, 4, gMovieObj);
+                            SET_GPR_U32(&mv.context, 29, 0u);
+                            SET_GPR_U32(&mv.context, 31, 0u);
+                            runtime->eeScheduler().queueInvocation(std::move(mv));
+                        }
+                    }
+                    // TEST: [0x3BB2C0] is the "movie active" flag (reference = 1 at the movie; port = 0).
+                    // 0x268570 skips the whole update chain when it is 0. It is set by 0x2674B0(1) from 0x250B50.
+                    if (std::getenv("TOL_HOLD_ACTIVE") != nullptr)
+                    {
+                        runtime->Store32(rdram, ctx, 0x003BB2C0u, 1u);
+                    }
+                    if (std::getenv("TOL_HOLD_SLOT1") != nullptr && runtime->lookupFunction(0x00259780u) != nullptr)
+                    {
+                        // Call the movie update directly with a0=0, bypassing 0x259480's flag gate.
+                        GuestInvocation s1{};
+                        s1.kind = GuestInvocationKind::Interrupt;
+                        s1.context = *ctx;
+                        s1.context.pc = 0x00259780u;
+                        SET_GPR_U32(&s1.context, 4, 0u);
+                        SET_GPR_U32(&s1.context, 29, 0u);
+                        SET_GPR_U32(&s1.context, 31, 0u);
+                        runtime->eeScheduler().queueInvocation(std::move(s1));
+                    }
+                    // Slot 5 of the CRI dispatch table (0x49C6A0 + 5*0x30) is the server pump the reference
+                    // runs per frame; it holds the movie/scene callbacks that lead to 0x267CA0. 0x1B7688 takes
+                    // the slot index in a0.
+                    if (runtime->lookupFunction(0x001B7688u) != nullptr)
+                    {
+                        GuestInvocation slot5{};
+                        slot5.kind = GuestInvocationKind::Interrupt;
+                        slot5.context = *ctx;
+                        slot5.context.pc = 0x001B7688u;
+                        SET_GPR_U32(&slot5.context, 4, 5u);
+                        SET_GPR_U32(&slot5.context, 29, 0u);
+                        SET_GPR_U32(&slot5.context, 31, 0u);
+                        runtime->eeScheduler().queueInvocation(std::move(slot5));
+                    }
+                    ++sPumps;
+                    if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr &&
+                        (sPumps <= 8u || (sPumps % 200u) == 0u))
+                    {
+                        std::fprintf(stderr, "[movie] HOLD-PUMP #%u (frame %u)\n", sPumps, sN);
+                    }
+                }
+            }
+        }
+        if (std::getenv("TOL_TRACE_MOVIE") != nullptr && (sN <= 3u || (sN % 100u) == 0u))
         {
             const uint32_t gp = GPR_U32(ctx, 28);
             const uint32_t objAddr = gp + static_cast<uint32_t>(static_cast<int32_t>(-0x78D4));
@@ -7159,8 +7692,556 @@ namespace
         }
     }
 
+    // 0x165420(obj) -> 0x1521C0(*(obj)): gates the loader transition in FUN_00204690. It is 1 only when the
+    // EE thread whose +0x200 equals the handle has +0x1F0 == 1. Log the handle and the answer: the port takes
+    // the 0x205EF0 wait-node path (which overwrites vtable 0x3D47D0 with 0x3D4790) when this returns 0.
+    PS2Runtime::RecompiledFunction gWaitCheckPrev = nullptr;
+
+    void waitCheckProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t obj = GPR_U32(ctx, 4);
+        const uint32_t id = (obj >= 0x00100000u && obj + 4u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, obj) : 0u;
+        uint32_t firstResult = 1u;
+        uint32_t foundSlotNow = 0xFFFFFFFFu, foundStateNow = 0u;
+        if (gWaitCheckPrev != nullptr)
+        {
+            gWaitCheckPrev(rdram, ctx, runtime);
+            firstResult = GPR_U32(ctx, 2);
+            // The guest's liveness poll reads an EE thread's +0x1F0 byte. In the port that byte can be
+            // momentarily 0 at a context switch (measured: one sample of 40 returned 0 while the same TCB
+            // was 1 on both sides of it). FUN_00204690 treats a single 0 as "never ready" and irreversibly
+            // builds the wait node that overwrites vtable 0x3D47D0 with 0x3D4790, so the movie phase is
+            // never created. Debounce: if this same handle was observed in state 1 within the last 250 ms,
+            // a 0 is the transient, not an exit.
+            // The guest's liveness poll reads an EE thread's +0x1F0 byte. In the port that byte can be
+            // momentarily 0 at a context switch (measured: one sample of 40 returned 0 while the same TCB
+            // was 1 before and after). FUN_00204690 treats a single 0 as "never ready" and irreversibly
+            // builds the wait node that overwrites vtable 0x3D47D0 with 0x3D4790, so the movie phase is
+            // never created. Debounce: remember when each handle was last seen in state 1; a later 0 within
+            // that window is the transient, not an exit.
+            for (uint32_t slot = 0u; slot < 8u; ++slot)
+            {
+                const uint32_t tcb = 0x00407160u + slot * 0x210u;
+                if (runtime->Load32(rdram, ctx, tcb + 0x200u) == id)
+                {
+                    foundSlotNow = slot;
+                    foundStateNow = static_cast<uint32_t>(runtime->Load8(rdram, ctx, tcb + 0x1F0u));
+                    break;
+                }
+            }
+            static const bool debounce = std::getenv("TOL_WAIT_DEBOUNCE") != nullptr;
+            static std::map<uint32_t, std::chrono::steady_clock::time_point> sLastAlive;
+            const auto now = std::chrono::steady_clock::now();
+            if (foundStateNow == 1u)
+            {
+                sLastAlive[id] = now;
+            }
+            else if (debounce && firstResult == 0u && foundSlotNow != 0xFFFFFFFFu)
+            {
+                auto it = sLastAlive.find(id);
+                if (it != sLastAlive.end() && now - it->second <= std::chrono::milliseconds(5000))
+                {
+                    SET_GPR_U32(ctx, 2, 1u); // report the sticky "thread exists" state
+                    if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+                    {
+                        std::fprintf(stderr, "[wait] DEBOUNCE id=0x%08X (state 0, seen 1 %lldus ago)\n", id,
+                                     static_cast<long long>(
+                                         std::chrono::duration_cast<std::chrono::microseconds>(now - it->second)
+                                             .count()));
+                    }
+                }
+            }
+            // Robust liveness rule (default on, TOL_NO_WAIT_FIX disables): a thread that was started and
+            // still has a valid resume PC is alive even when +0x1F0 is transiently 0 at a context switch.
+            // A genuinely finished thread has +0x1AC cleared by the reaper. Without this the creator
+            // treats one 0 as "never ready" and irreversibly builds the 0x2055B0 wait node, which is the
+            // boot/movie stall (session 206.7).
+            static const bool aliveFix = std::getenv("TOL_NO_WAIT_FIX") == nullptr;
+            if (aliveFix && firstResult == 0u && foundSlotNow != 0xFFFFFFFFu)
+            {
+                const uint32_t tcb = 0x00407160u + foundSlotNow * 0x210u;
+                const uint32_t alive1AC = runtime->Load32(rdram, ctx, tcb + 0x1ACu);
+                const uint32_t resume1B4 = runtime->Load32(rdram, ctx, tcb + 0x1B4u);
+                if (alive1AC == 1u && resume1B4 >= 0x00100000u && resume1B4 < PS2_RAM_SIZE)
+                {
+                    SET_GPR_U32(ctx, 2, 1u);
+                    if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+                    {
+                        std::fprintf(stderr,
+                                     "[wait] ALIVE-FIX id=0x%08X slot=%u resume=0x%08X (state 0 ignored)\n", id,
+                                     foundSlotNow, resume1B4);
+                    }
+                }
+            }
+        }
+        static const bool env = std::getenv("TOL_TRACE_WAIT") != nullptr;
+        if (env)
+        {
+            static uint32_t sN = 0u;
+            ++sN;
+            if (sN <= 40u)
+            {
+                uint32_t foundSlot = 0xFFFFFFFFu, foundState = 0u;
+                for (uint32_t slot = 0u; slot < 8u; ++slot)
+                {
+                    const uint32_t tcb = 0x00407160u + slot * 0x210u;
+                    if (runtime->Load32(rdram, ctx, tcb + 0x200u) == id)
+                    {
+                        foundSlot = slot;
+                        foundState = static_cast<uint32_t>(runtime->Load8(rdram, ctx, tcb + 0x1F0u));
+                        break;
+                    }
+                }
+                uint32_t alive = 0u, resume = 0u;
+                if (foundSlot != 0xFFFFFFFFu)
+                {
+                    const uint32_t tcb = 0x00407160u + foundSlot * 0x210u;
+                    alive = runtime->Load32(rdram, ctx, tcb + 0x1ACu);
+                    resume = runtime->Load32(rdram, ctx, tcb + 0x1B4u);
+                }
+                std::fprintf(stderr,
+                             "[wait] #%u obj=0x%08X id=0x%08X first=%u now=%u (tcbSlot=%d st1F0=%u alive1AC=%u "
+                             "resume1B4=0x%08X)\n",
+                             sN, obj, id, firstResult, GPR_U32(ctx, 2),
+                             foundSlot == 0xFFFFFFFFu ? -1 : static_cast<int>(foundSlot), foundState, alive, resume);
+            }
+        }
+    }
+
+    // 0x1652A0(obj): creates the loader/app-job green thread (0x151C80) and starts it (0x152030), storing the
+    // handle at [obj]. The reference has that thread's guest TCB +0x1F0 == 1 immediately after creation, so
+    // FUN_00204690's 0x165420 poll succeeds and it takes the 0x2073A0/0x206000 path (vtable 0x3D47D0). The
+    // port leaves the byte 0 until the thread first runs, so the very next poll fails and the wait node
+    // (0x205EF0 -> vtable 0x3D4790 -> 0x2055B0) is built instead, which is what blocks the movie phase.
+    PS2Runtime::RecompiledFunction gStartPrev = nullptr;
+
+    void startFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool enabled = std::getenv("TOL_START_FIX") == nullptr;
+        const uint32_t obj = GPR_U32(ctx, 4);
+        if (gStartPrev != nullptr)
+            gStartPrev(rdram, ctx, runtime);
+        if (!enabled || obj < 0x00100000u || obj + 4u >= PS2_RAM_SIZE)
+            return;
+        const uint32_t handle = runtime->Load32(rdram, ctx, obj);
+        if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+        {
+            std::fprintf(stderr, "[wait] START obj=0x%08X handle=0x%08X\n", obj, handle);
+        }
+        if (handle < 0x00400000u || handle >= 0x00420000u)
+            return;
+        for (uint32_t slot = 0u; slot < 8u; ++slot)
+        {
+            const uint32_t tcb = 0x00407160u + slot * 0x210u;
+            if (runtime->Load32(rdram, ctx, tcb + 0x200u) != handle)
+                continue;
+            if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+            {
+                std::fprintf(stderr, "[wait] START match slot=%u st1F0=%u\n", slot,
+                             static_cast<unsigned>(runtime->Load8(rdram, ctx, tcb + 0x1F0u)));
+            }
+            if (runtime->Load8(rdram, ctx, tcb + 0x1F0u) == 0u)
+            {
+                runtime->Store8(rdram, ctx, tcb + 0x1F0u, 1u);
+                if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+                {
+                    std::fprintf(stderr, "[wait] START-FIX obj=0x%08X handle=0x%08X slot=%u -> +1F0=1\n", obj,
+                                 handle, slot);
+                }
+            }
+            break;
+        }
+    }
+
+    // 0x2052C0(obj) installs vtable 0x3D4790 (the fallback wait node, whose slot +0xC is the 0x2055B0 loop).
+    // In the reference the movie-phase loader object (0x63D890) is built by 0x206000 with vtable 0x3D47D0 and
+    // 0x2052C0 is never called on it. The port takes the fallback path once (a transient 0 from the liveness
+    // poll) after 0x206000 has already installed the right vtable, and this constructor then clobbers it, so
+    // 0x165400 dispatches 0x2055B0 forever instead of 0x206310. Preserve the movie vtable.
+    PS2Runtime::RecompiledFunction gVtWritePrev = nullptr;
+    uint32_t gVtPreserved = 0u;
+
+    void vtWriteFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool enabled = std::getenv("TOL_VT_FIX") == nullptr;
+        const uint32_t obj = GPR_U32(ctx, 4);
+        const uint32_t before =
+            (enabled && obj >= 0x00100000u && obj + 0x14u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, obj + 0x10u)
+                                                                         : 0u;
+        if (gVtWritePrev != nullptr)
+            gVtWritePrev(rdram, ctx, runtime);
+        if (!enabled || before != 0x003D47D0u)
+            return;
+        const uint32_t after = runtime->Load32(rdram, ctx, obj + 0x10u);
+        if (after == 0x003D4790u)
+        {
+            runtime->Store32(rdram, ctx, obj + 0x10u, before);
+            ++gVtPreserved;
+            if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+            {
+                std::fprintf(stderr, "[wait] VT-PRESERVE obj=0x%08X 0x3D4790 -> 0x3D47D0 (#%u)\n", obj,
+                             gVtPreserved);
+            }
+        }
+    }
+
+    // Dispatcher guard. 0x165400 is `lw t9,0x10(a0); lw t9,0xC(t9); jr t9` - the scene node dispatcher.
+    // Reference ground truth (PCSX2, boot 0..28 s): object 0x63D890 carries vtable 0x3D4750 during the three
+    // logo cards, then 0x3D47D0 (slot +0xC = 0x206310) from t=19.68 s onward; it never becomes 0x3D4790 and
+    // 0x2055B0 is never executed. In the port the movie loader is built with 0x3D47D0 by 0x206000, then some
+    // path rewrites +0x10 to 0x3D4790 and the dispatcher enters the 0x2055B0 wait loop instead. Once the
+    // movie-phase loader exists, keep the dispatcher on the reference's target.
+    PS2Runtime::RecompiledFunction gLoaderBuildPrev = nullptr;
+    PS2Runtime::RecompiledFunction gNodeDispatchPrev = nullptr;
+    uint32_t gVtGuardCount = 0u;
+
+    void loaderBuildProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t obj = GPR_U32(ctx, 4);
+        if (gLoaderBuildPrev != nullptr)
+            gLoaderBuildPrev(rdram, ctx, runtime);
+        if (obj == 0x0063D890u && runtime->Load32(rdram, ctx, obj + 0x10u) == 0x003D47D0u)
+        {
+            gMovieLoaderBuilt = true;
+            if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+                std::fprintf(stderr, "[wait] MOVIE-LOADER-BUILT obj=0x%08X\n", obj);
+        }
+    }
+
+    // 0x206310 is the reference's movie-phase node update (vtable 0x3D47D0 slot +0xC). In the port some
+    // path inside/after it rewrites the object's +0x10 to 0x3D4790, so the next dispatch enters 0x2055B0.
+    // Restore the reference value once the update returns.
+    void movieUpdateGuard(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_tolMovieUpdateTicks.fetch_add(1u, std::memory_order_relaxed);
+        static const bool enabled = std::getenv("TOL_VT_FIX") == nullptr;
+        const uint32_t obj = GPR_U32(ctx, 4);
+        if (gNodeDispatchPrev != nullptr)
+            gNodeDispatchPrev(rdram, ctx, runtime);
+        if (enabled && gMovieLoaderBuilt && obj == 0x0063D890u &&
+            runtime->Load32(rdram, ctx, obj + 0x10u) == 0x003D4790u)
+        {
+            runtime->Store32(rdram, ctx, obj + 0x10u, 0x003D47D0u);
+            ++gVtGuardCount;
+            if (std::getenv("TOL_TRACE_WAIT") != nullptr && (gVtGuardCount <= 8u || (gVtGuardCount % 100u) == 0u))
+                std::fprintf(stderr, "[wait] VT-GUARD #%u obj=0x%08X -> 0x3D47D0\n", gVtGuardCount, obj);
+        }
+    }
+
+    // Lifecycle trace for the loader TCB 0x4079A0 (+0x1F0 at 0x407B90). 0x151E90 is the green-thread
+    // dispatcher/reaper; wrapping it and comparing the byte before/after names the dispatch that changes it
+    // (the reaper clears it at 0x151F18 when it sees state 3). 0x152030 is "setup thread" (a0 = the handle).
+    PS2Runtime::RecompiledFunction gTcb4DispatchPrev = nullptr;
+    PS2Runtime::RecompiledFunction gTcb4SetupPrev = nullptr;
+
+    void greenDispatchProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint8_t before = runtime->Load8(rdram, ctx, 0x00407B90u);
+        const uint32_t a0 = GPR_U32(ctx, 4);
+        if (gTcb4DispatchPrev != nullptr)
+            gTcb4DispatchPrev(rdram, ctx, runtime);
+        const uint8_t after = runtime->Load8(rdram, ctx, 0x00407B90u);
+        if (before != after)
+        {
+            static uint32_t sN = 0u;
+            if (++sN <= 40u)
+            {
+                std::fprintf(stderr,
+                             "[wait] TCB4+1F0 %u->%u in 0x151E90 a0=0x%08X (resume1B4=0x%08X state1F0all: "
+                             "0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X)\n",
+                             before, after, a0, runtime->Load32(rdram, ctx, 0x00407B54u),
+                             runtime->Load8(rdram, ctx, 0x00407160u + 0x1F0u),
+                             runtime->Load8(rdram, ctx, 0x00407370u + 0x1F0u),
+                             runtime->Load8(rdram, ctx, 0x00407580u + 0x1F0u),
+                             runtime->Load8(rdram, ctx, 0x00407790u + 0x1F0u),
+                             runtime->Load8(rdram, ctx, 0x004079A0u + 0x1F0u),
+                             runtime->Load8(rdram, ctx, 0x00407BB0u + 0x1F0u));
+            }
+        }
+    }
+
+    void threadSetupProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t sN = 0u;
+        if (++sN <= 20u)
+        {
+            std::fprintf(stderr, "[wait] 0x152030 setup a0=0x%08X a1=0x%08X a2=0x%08X a3=0x%08X\n", GPR_U32(ctx, 4),
+                         GPR_U32(ctx, 5), GPR_U32(ctx, 6), GPR_U32(ctx, 7));
+        }
+        if (gTcb4SetupPrev != nullptr)
+            gTcb4SetupPrev(rdram, ctx, runtime);
+    }
+
+    // TOL_SKIP_MOVIE_HOLD test mode: replace the 0x2055B0 movie-hold node with a no-op that returns to its
+    // caller. The movie is not played; the app frame continues so the title/menu and pad can be exercised.
+    void movieSkipStub(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        (void)rdram;
+        (void)runtime;
+        SET_GPR_U32(ctx, 2, 1u);
+        ctx->pc = GPR_U32(ctx, 31);
+    }
+
+    PS2Runtime::RecompiledFunction gHoldPumpEntryPrev = nullptr;
+    uint32_t gHoldPumpEntries = 0u;
+
+    void holdPumpEntryProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        ++gHoldPumpEntries;
+        if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr &&
+            (gHoldPumpEntries <= 8u || (gHoldPumpEntries % 100u) == 0u))
+        {
+            std::fprintf(stderr, "[movie] 0x19A080 enter #%u ra=0x%08X sp=0x%08X pc=0x%08X\n", gHoldPumpEntries,
+                         GPR_U32(ctx, 31), GPR_U32(ctx, 29), ctx->pc);
+        }
+        if (gHoldPumpEntryPrev != nullptr)
+            gHoldPumpEntryPrev(rdram, ctx, runtime);
+    }
+
+    PS2Runtime::RecompiledFunction gObj570Prev = nullptr;
+    uint32_t gObj570Entries = 0u;
+    uint32_t gMovieObj = 0u; // last a0 passed to 0x268570 (the real movie object, 0xB64A40 in the reference)
+
+    void obj570Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t obj = GPR_U32(ctx, 4);
+        const bool ok = obj >= 0x00100000u && obj + 0x50u < PS2_RAM_SIZE;
+        if (ok)
+            gMovieObj = obj;
+        ++gObj570Entries;
+        if (gObj570Entries <= 12u || (gObj570Entries % 50u) == 0u)
+        {
+            std::fprintf(stderr,
+                         "[obj570] #%u a0=0x%08X [+44]=0x%08X [+48]=0x%08X flag9B4=%u dev3BB060=0x%08X "
+                         "dev+40=0x%08X\n",
+                         gObj570Entries, obj, ok ? runtime->Load32(rdram, ctx, obj + 0x44u) : 0u,
+                         ok ? runtime->Load32(rdram, ctx, obj + 0x48u) : 0u,
+                         ok ? runtime->Load32(rdram, ctx, obj + 0x9B4u) : 0u,
+                         runtime->Load32(rdram, ctx, 0x003BB060u),
+                         runtime->Load32(rdram, ctx, 0x003BB060u + 0x40u));
+        }
+        // TOL_FIX_570: set the one-shot pending and the reference state (4) on the ACTUAL object.
+        if (std::getenv("TOL_FIX_570") != nullptr && ok)
+        {
+            runtime->Store32(rdram, ctx, obj + 0x44u, 1u);
+            runtime->Store32(rdram, ctx, obj + 0x48u, 4u);
+            // 0x261C28 early-returns unless flag[5] at obj+0x9A0+5*4 is nonzero (reference = 1).
+            runtime->Store32(rdram, ctx, obj + 0x9B4u, 1u);
+        }
+        if (gObj570Prev != nullptr)
+            gObj570Prev(rdram, ctx, runtime);
+        if (std::getenv("TOL_FIX_570") != nullptr && ok && runtime->lookupFunction(0x00264AE8u) != nullptr)
+        {
+            static uint32_t sCalls = 0u;
+            if (++sCalls <= 8u || (sCalls % 100u) == 0u)
+            {
+                std::fprintf(stderr, "[obj570] -> 0x264AE8(a0=0x%08X) #%u\n", obj, sCalls);
+            }
+            GuestInvocation inv{};
+            inv.kind = GuestInvocationKind::Interrupt;
+            inv.context = *ctx;
+            inv.context.pc = 0x00264AE8u;
+            SET_GPR_U32(&inv.context, 4, obj);
+            SET_GPR_U32(&inv.context, 29, 0u);
+            SET_GPR_U32(&inv.context, 31, 0u);
+            runtime->eeScheduler().queueInvocation(std::move(inv));
+        }
+    }
+
+    PS2Runtime::RecompiledFunction gRingPrev = nullptr;
+    uint32_t gRingCalls = 0u;
+
+    void ringProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        ++gRingCalls;
+        if (gRingCalls <= 2u)
+        {
+            const uint32_t ctxp = GPR_U32(ctx, 4);
+            const uint32_t src = GPR_U32(ctx, 5);
+            const uint32_t len = GPR_U32(ctx, 6);
+            const uint32_t buf = (ctxp >= 0x00100000u && ctxp + 0x44u < PS2_RAM_SIZE)
+                                     ? runtime->Load32(rdram, ctx, ctxp + 0x40u)
+                                     : 0u;
+            std::fprintf(stderr, "[ring] #%u ctx=0x%08X src=0x%08X len=0x%X buf=0x%08X\n", gRingCalls, ctxp, src,
+                         len, buf);
+            const auto hexdump = [&](const char *tag, uint32_t addr) {
+                if (addr < 0x00100000u || addr + 32u >= PS2_RAM_SIZE)
+                {
+                    std::fprintf(stderr, "[ring] %s bad addr 0x%08X\n", tag, addr);
+                    return;
+                }
+                std::fprintf(stderr, "[ring] %s 0x%08X:", tag, addr);
+                for (uint32_t i = 0u; i < 32u; ++i)
+                    std::fprintf(stderr, " %02X", runtime->Load8(rdram, ctx, addr + i));
+                std::fprintf(stderr, "\n");
+            };
+            hexdump("src", src);
+            hexdump("buf", buf);
+            // Scan for the MPEG-2 sequence header start code 00 00 01 B3 around src and in the buffer.
+            const auto scan = [&](const char *tag, uint32_t base, uint32_t window) {
+                uint32_t found = 0u;
+                for (uint32_t i = 0u; i + 4u < window; ++i)
+                {
+                    const uint32_t a = base + i;
+                    if (a + 4u >= PS2_RAM_SIZE)
+                        break;
+                    if (runtime->Load8(rdram, ctx, a) == 0u && runtime->Load8(rdram, ctx, a + 1u) == 0u &&
+                        runtime->Load8(rdram, ctx, a + 2u) == 1u && runtime->Load8(rdram, ctx, a + 3u) == 0xB3u)
+                    {
+                        found = a;
+                        break;
+                    }
+                }
+                std::fprintf(stderr, "[ring] %s scan 0x%08X..+0x%X -> 0x%08X\n", tag, base, window, found);
+            };
+            if (src >= 0x00100000u)
+                scan("src-pos", src, 0x4000);
+            if (buf >= 0x00100000u)
+                scan("buf", buf, 0x20000);
+            std::fprintf(stderr, "[ring] ctx+878=0x%08X buf+ec=0x%08X buf+f8=0x%08X\n",
+                         (ctxp >= 0x00100000u) ? runtime->Load32(rdram, ctx, ctxp + 0x878u) : 0u,
+                         (buf >= 0x00100000u) ? runtime->Load32(rdram, ctx, buf + 0xECu) : 0u,
+                         (buf >= 0x00100000u) ? runtime->Load32(rdram, ctx, buf + 0xF8u) : 0u);
+        }
+        if (gRingPrev != nullptr)
+            gRingPrev(rdram, ctx, runtime);
+    }
+
+    PS2Runtime::RecompiledFunction gAd8Prev = nullptr;
+
+    void ad8Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (gAd8Prev != nullptr)
+            gAd8Prev(rdram, ctx, runtime);
+        // TEST (TOL_HOLD_CLEAR24): 0x259848 requires 0x259AD8() != [entry+4]; the reference has 0 here.
+        SET_GPR_U32(ctx, 2, 0u);
+    }
+
+    PS2Runtime::RecompiledFunction gDevCheckPrev = nullptr;
+    uint32_t gDevCheckEntries = 0u;
+
+    void devCheckProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t obj = GPR_U32(ctx, 4);
+        const uint32_t mode = runtime->Load32(rdram, ctx, 0x003B9A0Cu);
+        ++gDevCheckEntries;
+        if (gDevCheckEntries <= 12u || (gDevCheckEntries % 50u) == 0u)
+        {
+            const bool ok = obj >= 0x00100000u && obj + 8u < PS2_RAM_SIZE;
+            std::fprintf(stderr, "[dev] 0x259848 #%u obj=0x%08X mode=%u [+0]=0x%08X [+4]=0x%08X\n",
+                         gDevCheckEntries, obj, mode, ok ? runtime->Load32(rdram, ctx, obj) : 0u,
+                         ok ? runtime->Load32(rdram, ctx, obj + 4u) : 0u);
+        }
+        if (gDevCheckPrev != nullptr)
+            gDevCheckPrev(rdram, ctx, runtime);
+    }
+
+    PS2Runtime::RecompiledFunction gPumpSlotPrev = nullptr;
+    uint32_t gPumpSlotEntries = 0u;
+
+    void pumpSlotProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        ++gPumpSlotEntries;
+        if (gPumpSlotEntries <= 8u || (gPumpSlotEntries % 100u) == 0u)
+        {
+            std::fprintf(stderr, "[movie] 0x1B7688 enter #%u a0=%u ra=0x%08X sp=0x%08X\n", gPumpSlotEntries,
+                         GPR_U32(ctx, 4), GPR_U32(ctx, 31), GPR_U32(ctx, 29));
+        }
+        if (gPumpSlotPrev != nullptr)
+            gPumpSlotPrev(rdram, ctx, runtime);
+    }
+
     void installMovieProbe(PS2Runtime &runtime)
     {
+        if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction p = runtime.lookupFunction(0x001B7688u))
+            {
+                gPumpSlotPrev = p;
+                runtime.replaceFunction(0x001B7688u, &pumpSlotProbe);
+            }
+            if (PS2Runtime::RecompiledFunction d = runtime.lookupFunction(0x00259848u))
+            {
+                gDevCheckPrev = d;
+                runtime.replaceFunction(0x00259848u, &devCheckProbe);
+            }
+            if (std::getenv("TOL_HOLD_CLEAR24") != nullptr)
+            {
+                if (PS2Runtime::RecompiledFunction a = runtime.lookupFunction(0x00259AD8u))
+                {
+                    gAd8Prev = a;
+                    runtime.replaceFunction(0x00259AD8u, &ad8Probe);
+                }
+            }
+            if (PS2Runtime::RecompiledFunction o = runtime.lookupFunction(0x00268570u))
+            {
+                gObj570Prev = o;
+                runtime.replaceFunction(0x00268570u, &obj570Probe);
+            }
+            if (std::getenv("TOL_TRACE_RING") != nullptr)
+            {
+                if (PS2Runtime::RecompiledFunction r = runtime.lookupFunction(0x0012CB78u))
+                {
+                    gRingPrev = r;
+                    runtime.replaceFunction(0x0012CB78u, &ringProbe);
+                }
+            }
+        }
+        if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction p = runtime.lookupFunction(0x0019A080u))
+            {
+                gHoldPumpEntryPrev = p;
+                runtime.replaceFunction(0x0019A080u, &holdPumpEntryProbe);
+            }
+        }
+        if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction d = runtime.lookupFunction(0x00151E90u))
+            {
+                gTcb4DispatchPrev = d;
+                runtime.replaceFunction(0x00151E90u, &greenDispatchProbe);
+            }
+            if (PS2Runtime::RecompiledFunction s = runtime.lookupFunction(0x00152030u))
+            {
+                gTcb4SetupPrev = s;
+                runtime.replaceFunction(0x00152030u, &threadSetupProbe);
+            }
+        }
+        if (std::getenv("TOL_VT_FIX") == nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction v = runtime.lookupFunction(0x002052C0u))
+            {
+                gVtWritePrev = v;
+                runtime.replaceFunction(0x002052C0u, &vtWriteFix);
+            }
+            if (PS2Runtime::RecompiledFunction b = runtime.lookupFunction(0x00206000u))
+            {
+                gLoaderBuildPrev = b;
+                runtime.replaceFunction(0x00206000u, &loaderBuildProbe);
+            }
+            if (PS2Runtime::RecompiledFunction d = runtime.lookupFunction(0x00206310u))
+            {
+                gNodeDispatchPrev = d;
+                runtime.replaceFunction(0x00206310u, &movieUpdateGuard);
+            }
+        }
+        if (std::getenv("TOL_START_FIX") == nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction s = runtime.lookupFunction(0x001652A0u))
+            {
+                gStartPrev = s;
+                runtime.replaceFunction(0x001652A0u, &startFix);
+            }
+        }
+        if (std::getenv("TOL_TRACE_WAIT") != nullptr || std::getenv("TOL_NO_WAIT_FIX") == nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction w = runtime.lookupFunction(0x00165420u))
+            {
+                gWaitCheckPrev = w;
+                runtime.replaceFunction(0x00165420u, &waitCheckProbe);
+            }
+        }
         PS2Runtime::RecompiledFunction fn = runtime.lookupFunction(0x002055B0u);
         if (fn != nullptr && std::getenv("TOL_TRACE_MOVIE") != nullptr)
         {
@@ -7172,7 +8253,9 @@ namespace
         // that can see the object AFTER the function has initialised it - at ENTER it is still the previous
         // frame's value (measured null on the first call).
         PS2Runtime::RecompiledFunction frame = runtime.lookupFunction(0x00204ED0u);
-        if (frame != nullptr && std::getenv("TOL_TRACE_MOVIE") != nullptr)
+        if (frame != nullptr && (std::getenv("TOL_NO_HOLD_PUMP") == nullptr ||
+                                 std::getenv("TOL_TRACE_MOVIE") != nullptr ||
+                                 std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr))
         {
             gMovieFramePrev = frame;
             runtime.replaceFunction(0x00204ED0u, &movieFrameProbe);
@@ -7197,6 +8280,12 @@ namespace
             std::fprintf(stderr, "[flag] probes installed (get=%s set=%s decode=%s)\n",
                          gFlagGetPrev != nullptr ? "ok" : "NULL", gFlagSetPrev != nullptr ? "ok" : "NULL",
                          gDecodePrev != nullptr ? "ok" : "NULL");
+        }
+        if (std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr)
+        {
+            // Installed last so it wins over the trace wrapper. Test-only: the movie is skipped.
+            runtime.replaceFunction(0x002055B0u, &movieSkipStub);
+            std::fprintf(stderr, "[movie] SKIP-HOLD: 0x2055B0 replaced with return stub (movie skipped)\n");
         }
     }
 
@@ -11221,6 +12310,167 @@ namespace tol
         }
     }
 
+    // One-time bootstrap the movie update needs before 0x264AE8 can reach 0x267CA0: the reference picture
+    // slot block (when the parser has not filled it) and the host IPU stream. Safe to call every frame.
+    void moviePumpBootstrap(PS2Runtime &runtime, uint8_t *rdram, R5900Context *ctx)
+    {
+        // Resolve the movie object the first time. The reference path 0x265688/0x267580 is reached
+        // without going through 0x268570, so gMovieObj may still be 0: the movie object is the one
+        // whose +0x1C70 holds a valid player state.
+        if (gMovieObj < 0x00100000u || gMovieObj + 0x1C74u >= PS2_RAM_SIZE)
+        {
+            constexpr uint32_t kKnownMovieObject = 0x00B64A40u;
+            const uint32_t st = runtime.Load32(rdram, ctx, kKnownMovieObject + 0x1C70u);
+            if (st >= 0x00100000u && st + 0x200u < PS2_RAM_SIZE)
+            {
+                gMovieObj = kKnownMovieObject;
+                std::fprintf(stderr, "[pump-frame] resolved movie object 0x%08X state=0x%08X\n", gMovieObj, st);
+            }
+        }
+        if (gMovieObj < 0x00100000u || gMovieObj + 0x1C74u >= PS2_RAM_SIZE)
+            return;
+        const uint32_t state = runtime.Load32(rdram, ctx, gMovieObj + 0x1C70u);
+        if (state < 0x00100000u || state + 0x200u >= PS2_RAM_SIZE)
+            return;
+        if (std::getenv("TOL_HOLD_ACTIVE") != nullptr)
+            runtime.Store32(rdram, ctx, 0x003BB2C0u, 1u);
+        uint32_t picCount = runtime.Load32(rdram, ctx, state + 0x168u);
+        if (std::getenv("TOL_SLOT_COPY") != nullptr && picCount == 0u)
+        {
+            static bool sLoaded = false;
+            static uint8_t sBlock[0x1E0] = {};
+            static size_t sLen = 0u;
+            if (!sLoaded)
+            {
+                sLoaded = true;
+                const char *path = std::getenv("TOL_SLOT_FILE");
+                if (path == nullptr)
+                    path = "logs/ref_slots/movie_slots.bin";
+                std::ifstream f(path, std::ios::binary);
+                if (f)
+                {
+                    f.read(reinterpret_cast<char *>(sBlock), sizeof(sBlock));
+                    sLen = static_cast<size_t>(f.gcount());
+                }
+            }
+            if (sLen == sizeof(sBlock))
+            {
+                for (size_t i = 0u; i < sLen; ++i)
+                    runtime.Store8(rdram, ctx, state + 0x160u + static_cast<uint32_t>(i), sBlock[i]);
+                runtime.Store32(rdram, ctx, state + 0x16Cu + 0xDCu, 0u);
+                runtime.Store32(rdram, ctx, state + 0x16Cu + 0xDCu + 4u, 0u);
+                picCount = runtime.Load32(rdram, ctx, state + 0x168u);
+                std::fprintf(stderr, "[pump-frame] copied slots count=%u mode160=%u\n", picCount,
+                             runtime.Load32(rdram, ctx, state + 0x160u));
+            }
+        }
+        if (std::getenv("TOL_IPU_HOST_STREAM") != nullptr)
+        {
+            static bool sHost = false;
+            if (!sHost)
+            {
+                sHost = true;
+                const char *path = std::getenv("TOL_IPU_HOST_FILE");
+                if (path == nullptr)
+                    path = "data/CD/AFS/MOVIE.AFS";
+                unsigned long long off = 0x800ull;
+                if (const char *o = std::getenv("TOL_IPU_HOST_OFFSET"))
+                    off = std::strtoull(o, nullptr, 0);
+                unsigned long long len = 0ull;
+                if (const char *l = std::getenv("TOL_IPU_HOST_LENGTH"))
+                    len = std::strtoull(l, nullptr, 0);
+                ps2x::ipu::host_stream_open(path, off, len);
+                runtime.Store32(rdram, ctx, 0x1000B410u, 0x00926100u);
+                runtime.Store32(rdram, ctx, 0x1000B420u, 0x00004000u);
+                runtime.Store32(rdram, ctx, 0x1000B400u, 0x00000100u);
+                std::fprintf(stderr, "[pump-frame] host stream %s off=0x%llx\n", path, off);
+            }
+            // Keep feeding: when the previous chunk completed, start the next one. The host cursor
+            // continues, so the decoder sees one continuous bitstream in ring-sized pieces.
+            if (ps2x::ipu::host_stream_active() &&
+                (runtime.Load32(rdram, ctx, 0x1000B400u) & 0x00000100u) == 0u)
+            {
+                runtime.Store32(rdram, ctx, 0x1000B410u, 0x00926100u);
+                runtime.Store32(rdram, ctx, 0x1000B420u, 0x00004000u);
+                runtime.Store32(rdram, ctx, 0x1000B400u, 0x00000100u);
+            }
+        }
+    }
+
+    // TOL_MOVIE_PUMP_FRAME: drive the movie update 0x264AE8 from the scheduler's per-VBlank hook instead
+    // of the 0x204ED0 wait node (which only runs once). TOL_MOVIE_NODE_FRAME additionally dispatches the
+    // reference movie-phase node itself (0x206310(a0=0x63D890), vtable 0x3D47D0 slot +0xC) every frame,
+    // which is what the reference scene loop does.
+    void installMovieFramePump(PS2Runtime &runtime)
+    {
+        if (std::getenv("TOL_MOVIE_PUMP_FRAME") == nullptr)
+            return;
+        const bool nodeEveryFrame = std::getenv("TOL_MOVIE_NODE_FRAME") != nullptr;
+        static uint32_t sNodeFrame = 0u;
+        static uint32_t sNodeCalls = 0u;
+        runtime.eeScheduler().setHostFrameCallback([&runtime, nodeEveryFrame]() {
+            uint8_t *rdram = runtime.memory().getRDRAM();
+            R5900Context *ctx = &runtime.cpu();
+            moviePumpBootstrap(runtime, rdram, ctx);
+            const uint32_t pc = ctx->pc;
+            const bool guestBusy = (pc >= 0x0012A000u && pc < 0x00134000u) ||
+                                   (pc >= 0x001B0000u && pc < 0x001C0000u) ||
+                                   (pc >= 0x0024C000u && pc < 0x00280000u) ||
+                                   (pc >= 0x00300000u && pc < 0x00310000u);
+            if (guestBusy)
+                return;
+            // Do not stack another update while the decoder is making progress: 0x12C2D8 runs a deep
+            // call and each queued invocation adds a frame to the EE invocation stack. Only refill after
+            // the IPU command counter has been still for a few frames (chunk finished).
+            {
+                static uint64_t sLastCmds = 0u;
+                static uint32_t sIdleFrames = 0u;
+                const uint64_t cmds = ps2x::ipu::command_count();
+                if (cmds != sLastCmds)
+                {
+                    sLastCmds = cmds;
+                    sIdleFrames = 0u;
+                    return;
+                }
+                if (++sIdleFrames < 20u)
+                    return;
+                sIdleFrames = 0u;
+            }
+            if (nodeEveryFrame && gMovieLoaderBuilt)
+            {
+                // Alternate: reference movie node on even slots, movie update 0x264AE8 on odd ones.
+                if ((++sNodeFrame & 1u) != 0u)
+                {
+                    GuestInvocation node{};
+                    node.kind = GuestInvocationKind::Interrupt;
+                    node.context = *ctx;
+                    node.context.pc = 0x00206310u;
+                    SET_GPR_U32(&node.context, 4, 0x0063D890u);
+                    SET_GPR_U32(&node.context, 29, 0u);
+                    SET_GPR_U32(&node.context, 31, 0u);
+                    runtime.eeScheduler().queueInvocation(std::move(node));
+                    if ((++sNodeCalls % 50u) == 0u)
+                        std::fprintf(stderr, "[movie] node-frame dispatch #%u (pc=0x%08X)\n", sNodeCalls, pc);
+                    return;
+                }
+            }
+            if (gMovieObj < 0x00100000u || gMovieObj + 0x1C74u >= PS2_RAM_SIZE)
+                return;
+            static uint32_t sFrame = 0u;
+            if (((++sFrame) & 1u) == 0u)
+                return;
+            GuestInvocation mv{};
+            mv.kind = GuestInvocationKind::Interrupt;
+            mv.context = *ctx;
+            mv.context.pc = 0x00264AE8u;
+            SET_GPR_U32(&mv.context, 4, gMovieObj);
+            SET_GPR_U32(&mv.context, 29, 0u);
+            SET_GPR_U32(&mv.context, 31, 0u);
+            runtime.eeScheduler().queueInvocation(std::move(mv));
+        });
+        std::fprintf(stderr, "[movie] per-frame pump installed (node=%d)\n", nodeEveryFrame ? 1 : 0);
+    }
+
     void installOverrides(PS2Runtime &runtime)
     {
         // 0x0011F400 was overridden here as a "SIF command issuer". That reading was wrong: the registers it
@@ -11236,6 +12486,7 @@ namespace tol
         installPcProbes(runtime);
         installSifRpcOverrides(runtime);
         installCriEndFunctionFix(runtime);
+        installMovieFramePump(runtime);
         // 0x3059B0: the child step is an interior entry with no switch case (see childStepEntryFix).
         installChildStepEntryFix(runtime);
         installXferProbes(runtime);
@@ -11774,7 +13025,8 @@ namespace tol
         }
 
         // Pump the DVCI/ADXF engine whenever the guest yields (see yieldPump). Legacy host pump only: with the
-        // guest microkernel running, 0x15231C's real save+yield must reach the run loop at 0x151F88.        if (legacyWorkerPumpsEnabled())
+        // guest microkernel running, 0x15231C's real save+yield must reach the run loop at 0x151F88.
+        if (legacyWorkerPumpsEnabled())
         {
             PS2Runtime::RecompiledFunction yieldFn = runtime.lookupFunction(kYieldPc);
             PS2Runtime::RecompiledFunction dvciPump = runtime.lookupFunction(kDvciPumpPc);
@@ -11783,6 +13035,17 @@ namespace tol
                 gYieldPrev = yieldFn;
                 gDvciPumpFn = dvciPump;
                 runtime.replaceFunction(kYieldPc, &yieldPump);
+            }
+        }
+        else if (std::getenv("TOL_YIELD_XFER") != nullptr)
+        {
+            // Guest microkernel: opt-in only (did not change the movie gate in testing).
+            PS2Runtime::RecompiledFunction yieldFn = runtime.lookupFunction(kYieldPc);
+            if (yieldFn != nullptr)
+            {
+                gYieldQueuePrev = yieldFn;
+                runtime.replaceFunction(kYieldPc, &yieldQueueFix);
+                std::fprintf(stderr, "[xfer] yield-queue installed on 0x0015231C\n");
             }
         }
 

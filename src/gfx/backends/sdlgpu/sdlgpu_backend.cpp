@@ -1,4 +1,4 @@
-#include "gfx/backends/sdlgpu/sdlgpu_backend.h"
+﻿#include "gfx/backends/sdlgpu/sdlgpu_backend.h"
 
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
 #include "gfx/backends/sdlgpu/sdlgpu_input.h"
@@ -1099,7 +1099,36 @@ struct SdlGpuBackend::Impl {
 
         const GsRegion written = primitiveBounds(batch);
         if (written.empty())
+        {
+            // TOL_TRACE_GSPRIM_EMPTY=1: a batch reaching this point is dropped silently, which hides real
+            // guest draws whose quad is degenerate or lands fully outside the scissor. Prints the geometry
+            // so a zero-width/zero-height sprite is distinguishable from a culled one.
+            if (std::getenv("TOL_TRACE_GSPRIM_EMPTY") != nullptr)
+            {
+                static uint32_t sEmptyLogged = 0u;
+                // Report the textured drops first: during the logo cards the interesting question is
+                // whether the card's textured tristrips are culled, not whether the tiled black clear that
+                // lies outside the scissor is (it legitimately is).
+                if (state.prim.tme != 0 && sEmptyLogged < 200u)
+                {
+                    ++sEmptyLogged;
+                    const GSVertex &ev0 = batch.vertices[0];
+                    const GSVertex &ev1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                    std::fprintf(stderr,
+                                 "[gsempty] #%u verts=%u fbp=%u | type=%d tme=%d abe=%d | tex tbp0=%u psm=%u "
+                                 "| rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u | v0=(%.2f,%.2f) v1=(%.2f,%.2f) "
+                                 "uv0=%u,%u uv1=%u,%u | scissor=[%d,%d..%d,%d]\n",
+                                 sEmptyLogged, batch.vertexCount, context.frame.fbp,
+                                 static_cast<int>(state.prim.type), state.prim.tme ? 1 : 0,
+                                 state.prim.abe ? 1 : 0, context.tex0.tbp0, context.tex0.psm,
+                                 ev0.r, ev0.g, ev0.b, ev0.a, ev1.r, ev1.g, ev1.b, ev1.a,
+                                 ev0.x, ev0.y, ev1.x, ev1.y, ev0.u, ev0.v, ev1.u, ev1.v,
+                                 context.scissor.x0, context.scissor.y0, context.scissor.x1,
+                                 context.scissor.y1);
+                }
+            }
             return;
+        }
 
         const uint32_t neededWidth = static_cast<uint32_t>(context.scissor.x1) + 1u;
         const uint32_t neededHeight = static_cast<uint32_t>(context.scissor.y1) + 1u;
@@ -1151,6 +1180,306 @@ struct SdlGpuBackend::Impl {
                                  v0.x - context.xyoffset.ofx / 16.0f, v0.y - context.xyoffset.ofy / 16.0f, written.x0,
                                  written.y0, written.x1, written.y1, sFills, sComps, sFillTextured, sFillColored);
                 }
+            }
+        }
+        // TOL_DUMP_VRAM_DRAWS=<n[,n...]> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM at exact
+        // draw indices (absolute, per process). A frame-number trigger cannot be aimed at a phase whose wall
+        // time moves by 3x between runs; a draw index from TOL_TRACE_GSDRAWS can.
+        if (const char *drawSpec = std::getenv("TOL_DUMP_VRAM_DRAWS"))
+        {
+            static uint32_t sDrawSeq = 0u;
+            static char sDone[64] = {};
+            static uint32_t sSpecCount = 0u;
+            static uint32_t sSpecs[64] = {};
+            static bool sParsed = false;
+            if (!sParsed)
+            {
+                sParsed = true;
+                const char *p = drawSpec;
+                while (*p != '\0' && sSpecCount < 64u)
+                {
+                    char *end = nullptr;
+                    const unsigned long want = std::strtoul(p, &end, 0);
+                    if (end == p)
+                        break;
+                    sSpecs[sSpecCount++] = static_cast<uint32_t>(want);
+                    p = (*end == ',') ? end + 1 : end;
+                }
+            }
+            ++sDrawSeq;
+            for (uint32_t i = 0u; i < sSpecCount; ++i)
+            {
+                if (sDone[i] == 0 && sSpecs[i] == sDrawSeq)
+                {
+                    sDone[i] = 1;
+                    const char *prefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                    if (prefix == nullptr || *prefix == '\0')
+                        prefix = "logs/vram_draw";
+                    char path[512];
+                    std::snprintf(path, sizeof(path), "%s_d%u.bin", prefix, sDrawSeq);
+                    if (std::FILE *fp = std::fopen(path, "wb"))
+                    {
+                        std::fwrite(vram.data(), 1u, vram.size(), fp);
+                        std::fclose(fp);
+                        std::fprintf(stderr,
+                                     "[vramdraw] draw=%u -> %s (%u bytes) | this draw: fbp=%u tme=%d "
+                                     "type=%d tbp0=%u psm=%u\n",
+                                     sDrawSeq, path, vram.size(), context.frame.fbp,
+                                     state.prim.tme ? 1 : 0, static_cast<int>(state.prim.type),
+                                     context.tex0.tbp0, context.tex0.psm);
+                    }
+                }
+            }
+        }
+        // TOL_DUMP_VRAM_ONTEX0=<tbp0> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM the first
+        // time a draw binds this texture page. Frame-number triggers cannot be aimed at a phase that moves
+        // by 3x between runs; a TEX0 bind is an exact milestone. Also prints the full TEX0 and the draw's
+        // destination so the dump can be interpreted later.
+        if (const char *onTex0 = std::getenv("TOL_DUMP_VRAM_ONTEX0"))
+        {
+            static bool sDumped = false;
+            if (!sDumped && context.tex0.tbp0 == std::strtoul(onTex0, nullptr, 0))
+            {
+                sDumped = true;
+                const char *prefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                if (prefix == nullptr || *prefix == '\0')
+                    prefix = "logs/vram_ontx0";
+                char path[512];
+                std::snprintf(path, sizeof(path), "%s_%u.bin", prefix, context.tex0.tbp0);
+                if (std::FILE *fp = std::fopen(path, "wb"))
+                {
+                    std::fwrite(vram.data(), 1u, vram.size(), fp);
+                    std::fclose(fp);
+                    std::fprintf(stderr,
+                                 "[vramdump] tbp0=%u psm=%u tbw=%u tw=%u th=%u cbp=%u cpsm=%u csa=%u "
+                                 "tcc=%d tfx=%d -> %s (%u bytes)\n",
+                                 context.tex0.tbp0, context.tex0.psm, context.tex0.tbw, context.tex0.tw,
+                                 context.tex0.th, context.tex0.cbp, context.tex0.cpsm, context.tex0.csa,
+                                 context.tex0.tcc, context.tex0.tfx, path, vram.size());
+                }
+            }
+        }
+        // TOL_TRACE_TEXBIND=1: every distinct TEX0 binding that appears on a draw, in first-seen order, with
+        // the destination page. This is the "which texture page is bound for what" census; it is what shows
+        // whether the card's page is ever bound as a TEXTURED draw (as opposed to a clear).
+        if (std::getenv("TOL_TRACE_TEXBIND") != nullptr)
+        {
+            struct BindKey { uint32_t tbp0, psm, cbp, cpsm, tbw, tw, th, fbp; uint32_t count; };
+            static BindKey sBinds[96] = {};
+            static uint32_t sBindCount = 0u;
+            const GSTex0Reg &b0 = context.tex0;
+            const uint32_t bFbp = context.frame.fbp;
+            bool bKnown = false;
+            for (uint32_t i = 0u; i < sBindCount; ++i)
+                if (sBinds[i].tbp0 == b0.tbp0 && sBinds[i].psm == b0.psm && sBinds[i].cbp == b0.cbp &&
+                    sBinds[i].fbp == bFbp && sBinds[i].tw == b0.tw && sBinds[i].th == b0.th)
+                {
+                    ++sBinds[i].count;
+                    bKnown = true;
+                    break;
+                }
+            if (!bKnown && sBindCount < 96u)
+            {
+                sBinds[sBindCount] = {b0.tbp0, b0.psm, b0.cbp, b0.cpsm, b0.tbw, b0.tw, b0.th, bFbp, 1u};
+                ++sBindCount;
+                std::fprintf(stderr,
+                             "[texbind] #%u fbp=%u | tbp0=%u psm=%u tbw=%u tw=%u th=%u cbp=%u cpsm=%u "
+                             "csa=%u tcc=%d tfx=%d | tme=%d type=%d\n",
+                             sBindCount, bFbp, b0.tbp0, b0.psm, b0.tbw, b0.tw, b0.th, b0.cbp, b0.cpsm,
+                             b0.csa, b0.tcc, b0.tfx, state.prim.tme ? 1 : 0,
+                             static_cast<int>(state.prim.type));
+            }
+        }
+        // TOL_TRACE_GSDRAWS=1: report every distinct (framebuffer, tme, texture page) draw class the moment it
+        // first appears, plus a periodic total. This answers two questions at once that the other probes cannot:
+        //   - does anything ever draw INTO page 280 (the page the display copy reads)?
+        //   - what full TEX0 does the one-per-frame display copy actually carry (it is TME=0 in this build)?
+        if (std::getenv("TOL_TRACE_GSDRAWS") != nullptr)
+        {
+            static uint32_t sDrawTotal = 0u;
+            static uint32_t sClassCount = 0u;
+            struct DrawClass { uint32_t fbp, tme, tbp0, type, psm, cbp; uint32_t count; };
+            static DrawClass sClasses[128] = {};
+            ++sDrawTotal;
+            const uint32_t dFbp = context.frame.fbp;
+            const uint32_t dTme = state.prim.tme ? 1u : 0u;
+            const uint32_t dTbp = context.tex0.tbp0;
+            const uint32_t dType = static_cast<uint32_t>(state.prim.type);
+            const uint32_t dPsm = context.tex0.psm;
+            const uint32_t dCbp = context.tex0.cbp;
+            bool known = false;
+            for (uint32_t i = 0u; i < sClassCount; ++i)
+            {
+                if (sClasses[i].fbp == dFbp && sClasses[i].tme == dTme && sClasses[i].tbp0 == dTbp &&
+                    sClasses[i].type == dType && sClasses[i].psm == dPsm && sClasses[i].cbp == dCbp)
+                {
+                    known = true;
+                    ++sClasses[i].count;
+                    break;
+                }
+            }
+            if (!known && sClassCount < 128u)
+            {
+                sClasses[sClassCount].fbp = dFbp;
+                sClasses[sClassCount].tme = dTme;
+                sClasses[sClassCount].tbp0 = dTbp;
+                sClasses[sClassCount].type = dType;
+                sClasses[sClassCount].psm = dPsm;
+                sClasses[sClassCount].cbp = dCbp;
+                sClasses[sClassCount].count = 1u;
+                ++sClassCount;
+                const GSTex0Reg &dt0 = context.tex0;
+                const GSVertex &dv0 = batch.vertices[0];
+                const GSVertex &dv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                std::fprintf(stderr,
+                             "[gsdraw] NEW cl=%u fbp=%u fbw=%u fpsm=%u | type=%d iip=%d tme=%u abe=%d "
+                             "| tex tbp0=%u tbw=%u psm=%u tcc=%d tfx=%d cbp=%u cpsm=%u csa=%u "
+                             "| rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u | v0=(%.1f,%.1f) v1=(%.1f,%.1f) "
+                             "| written=[%u,%u..%u,%u] verts=%u total=%u\n",
+                             sClassCount, dFbp, context.frame.fbw, context.frame.psm,
+                             static_cast<int>(state.prim.type), state.prim.iip ? 1 : 0, dTme,
+                             state.prim.abe ? 1 : 0, dt0.tbp0, dt0.tbw, dt0.psm, dt0.tcc, dt0.tfx,
+                             dt0.cbp, dt0.cpsm, dt0.csa,
+                             dv0.r, dv0.g, dv0.b, dv0.a, dv1.r, dv1.g, dv1.b, dv1.a,
+                             dv0.x, dv0.y, dv1.x, dv1.y,
+                             written.x0, written.y0, written.x1, written.y1,
+                             batch.vertexCount, sDrawTotal);
+            }
+            if ((sDrawTotal % 20000u) == 0u)
+            {
+                std::fprintf(stderr, "[gsdraw] total=%u classes=%u |", sDrawTotal, sClassCount);
+                for (uint32_t i = 0u; i < sClassCount; ++i)
+                    std::fprintf(stderr, " c%u(%u:%u/%u/%u)=%u", i + 1u, sClasses[i].fbp,
+                                 sClasses[i].tme, sClasses[i].type, sClasses[i].tbp0, sClasses[i].count);
+                std::fprintf(stderr, "\n");
+            }
+        }
+        // TOL_TRACE_OSEQ=1: the draw half of the timeline (see gs_frontend's IMAGE hook). Logs the page-224
+        // tiled clear and the 224->0 display copy with the same clock, so the two can be interleaved.
+        if (std::getenv("TOL_TRACE_OSEQ") != nullptr)
+        {
+            const bool oseqClear = (context.frame.fbp == 224u && state.prim.tme == 0 &&
+                                    static_cast<int>(state.prim.type) == 4);
+            const bool oseqCopy = (context.frame.fbp == 0u && state.prim.tme != 0 &&
+                                   context.tex0.tbp0 == 7168u);
+            if (oseqClear || oseqCopy ||
+                (std::getenv("TOL_TRACE_OSEQ") != nullptr && std::string(std::getenv("TOL_TRACE_OSEQ")) == "2"))
+            {
+                static const auto sOseqDrawStart = std::chrono::steady_clock::now();
+                static uint32_t sOseqDrawCount = 0u;
+                const double oseqDrawNow =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - sOseqDrawStart).count();
+                if (sOseqDrawCount < 400u)
+                {
+                    ++sOseqDrawCount;
+                    std::fprintf(stderr, "[oseq] %.4f %s fbp=%u type=%d tme=%d tbp0=%u written=[%u,%u..%u,%u]\n",
+                                 oseqDrawNow,
+                                 oseqClear ? "CLEAR224" : (oseqCopy ? "COPY224TO0" : "OTHER"),
+                                 context.frame.fbp, static_cast<int>(state.prim.type),
+                                 state.prim.tme ? 1 : 0, context.tex0.tbp0,
+                                 written.x0, written.y0, written.x1, written.y1);
+                }
+            }
+        }
+        // TOL_TRACE_GSPRIM_FILTER=1: log every primitive that is NOT one of the two known steady-state
+        // patterns, with no timing assumption at all. The two known ones are the tiled opaque black clear
+        // (fbp 224, type 4, tme 0) and the page-224 -> page-0 display copy (tme 1, tbp0 7168). Everything
+        // else - in particular a textured sprite from any other texture page - is reported with its full
+        // state. Wall-clock windows proved useless here because the port's run-to-run speed varies by more
+        // than 3x, so a fixed window kept closing before the logo cards were reached.
+        if (std::getenv("TOL_TRACE_GSPRIM_FILTER") != nullptr)
+        {
+            static uint32_t sFilterLogged = 0u, sFilterSkippedClear = 0u, sFilterSkippedCopy = 0u;
+            const bool isClear = (context.frame.fbp == 224u && state.prim.tme == 0 &&
+                                  static_cast<int>(state.prim.type) == 4);
+            const bool isCopy = (state.prim.tme != 0 && context.tex0.tbp0 == 7168u && context.frame.fbp == 0u);
+            // Scene-phase display copy (page 280 -> page 0) and the black-clear copy are steady state too.
+            const bool isCopy280 = (state.prim.tme != 0 && context.tex0.tbp0 == 8960u && context.frame.fbp == 0u);
+            const bool isClearCopy = (state.prim.tme == 0 && context.frame.fbp == 0u &&
+                                      context.tex0.tbp0 == 7168u);
+            const bool isTextured = (state.prim.tme != 0);
+            if (isClear)
+                ++sFilterSkippedClear;
+            else if (isCopy || isCopy280 || isClearCopy)
+                ++sFilterSkippedCopy;
+            // Only draws that can be the missing artwork: sprites into any framebuffer other than the
+            // display page. These are counted/printed with full state, so "drawn but untextured" and
+            // "drawn from the wrong texture page" are distinguishable. The tiled clear and the display
+            // copy are counted only, so the cap cannot be exhausted before the logo cards are reached.
+            else if (state.prim.type == 6 &&
+                     !(context.frame.fbp == 112u && state.prim.tme == 0) && sFilterLogged < 2000u)
+            {
+                ++sFilterLogged;
+                const GSTex0Reg &ft0 = context.tex0;
+                const GSVertex &fv0 = batch.vertices[0];
+                const GSVertex &fv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                std::fprintf(stderr,
+                             "[gsfilter] #%u verts=%u fbp=%u fbw=%u fpsm=%u | type=%d iip=%d tme=%d abe=%d "
+                             "| tex tbp0=%u tbw=%u psm=%u tcc=%d tfx=%d cbp=%u cpsm=%u csa=%u "
+                             "| rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u | v0=(%.1f,%.1f) v1=(%.1f,%.1f) "
+                             "uv0=%u,%u uv1=%u,%u | written=[%u,%u..%u,%u] alpha=0x%llX "
+                             "clear=%u copy=%u\n",
+                             sFilterLogged, batch.vertexCount,
+                             context.frame.fbp, context.frame.fbw, context.frame.psm,
+                             static_cast<int>(state.prim.type), state.prim.iip ? 1 : 0,
+                             state.prim.tme ? 1 : 0, state.prim.abe ? 1 : 0,
+                             ft0.tbp0, ft0.tbw, ft0.psm, ft0.tcc, ft0.tfx, ft0.cbp, ft0.cpsm, ft0.csa,
+                             fv0.r, fv0.g, fv0.b, fv0.a, fv1.r, fv1.g, fv1.b, fv1.a,
+                             fv0.x, fv0.y, fv1.x, fv1.y, fv0.u, fv0.v, fv1.u, fv1.v,
+                             written.x0, written.y0, written.x1, written.y1,
+                             static_cast<unsigned long long>(context.alpha),
+                             sFilterSkippedClear, sFilterSkippedCopy);
+            }
+        }
+        // TOL_TRACE_GSPRIM_WINDOW=<fromSec>[,<toSec>[,<maxLines>]]: log EVERY primitive submitted inside a
+        // wall-clock window (seconds since process start), with the full state that decides whether it can put
+        // anything on screen. The older TOL_TRACE_GSPRIM only samples every 1000th primitive, and during the
+        // logo cards almost every sample lands in the tiled screen clear, so the card's own sprite draw was
+        // never observed. This one is unconditional within its window: it answers "is the card submitted as a
+        // textured sprite at all, and if so into which page, from which texture, with which alpha".
+        if (const char *const windowSpec = std::getenv("TOL_TRACE_GSPRIM_WINDOW"))
+        {
+            static const auto sWinStart = std::chrono::steady_clock::now();
+            static bool sWinParsed = false;
+            static double sWinFrom = 0.0, sWinTo = 1.0e9;
+            static uint32_t sWinMax = 400u;
+            static uint32_t sWinLines = 0u;
+            if (!sWinParsed)
+            {
+                sWinParsed = true;
+                double fromSec = 0.0, toSec = 1.0e9;
+                unsigned long maxLines = 400ul;
+                const int got = std::sscanf(windowSpec, "%lf,%lf,%lu", &fromSec, &toSec, &maxLines);
+                if (got >= 1)
+                    sWinFrom = fromSec;
+                if (got >= 2)
+                    sWinTo = toSec;
+                if (got >= 3)
+                    sWinMax = static_cast<uint32_t>(maxLines);
+                std::fprintf(stderr, "[gswin] window %.2f..%.2f s, max %u primitives\n", sWinFrom, sWinTo, sWinMax);
+            }
+            const double winNow =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - sWinStart).count();
+            if (winNow >= sWinFrom && winNow <= sWinTo && sWinLines < sWinMax)
+            {
+                ++sWinLines;
+                const GSTex0Reg &wt0 = context.tex0;
+                const GSVertex &wv0 = batch.vertices[0];
+                const GSVertex &wv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                std::fprintf(stderr,
+                             "[gswin] t=%.3f #%u verts=%u fbp=%u fbw=%u fpsm=%u | type=%d iip=%d tme=%d abe=%d "
+                             "| tex tbp0=%u tbw=%u psm=%u tcc=%d tfx=%d cbp=%u cpsm=%u csa=%u "
+                             "| rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u | v0=(%.1f,%.1f) v1=(%.1f,%.1f) "
+                             "uv0=%u,%u uv1=%u,%u | written=[%u,%u..%u,%u] alpha=0x%llX\n",
+                             winNow, sWinLines, batch.vertexCount,
+                             context.frame.fbp, context.frame.fbw, context.frame.psm,
+                             static_cast<int>(state.prim.type), state.prim.iip ? 1 : 0,
+                             state.prim.tme ? 1 : 0, state.prim.abe ? 1 : 0,
+                             wt0.tbp0, wt0.tbw, wt0.psm, wt0.tcc, wt0.tfx, wt0.cbp, wt0.cpsm, wt0.csa,
+                             wv0.r, wv0.g, wv0.b, wv0.a, wv1.r, wv1.g, wv1.b, wv1.a,
+                             wv0.x, wv0.y, wv1.x, wv1.y, wv0.u, wv0.v, wv1.u, wv1.v,
+                             written.x0, written.y0, written.x1, written.y1,
+                             static_cast<unsigned long long>(context.alpha));
             }
         }
         // correct, yet the frame is black - so the question is whether the sprites sample empty texture data or
@@ -3749,3 +4078,4 @@ std::unique_ptr<SdlGpuBackend> createSdlGpuBackend(std::string &error) {
 }
 
 } // namespace tol::gfx
+

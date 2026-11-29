@@ -25,6 +25,7 @@
 #include "screen_size.h"
 #include "tol_overrides.h"
 #include "vu_bounds.h"
+#include "host_profiler.h"
 #include "../../tools/runtime/render_cadence.h"
 
 #if defined(TOL_HAS_SDLGPU)
@@ -518,7 +519,12 @@ int main(int argc, char **argv)
             return tol::diagnostics::RenderCadenceProbe::instance().publishedCompletedRoutines();
         });
 #endif
+    // TOL_SAMPLE_HOST: host instruction-pointer profile of the busiest thread. Started before run() because
+    // the sampler reports on a cadence and the process is usually killed rather than shut down.
+    const bool hostProfiling = tol::startHostProfiler();
     runtime.run();
+    if (hostProfiling)
+        tol::stopHostProfiler();
 
 #if defined(TOL_HAS_SDLGPU)
     if (sdlWindowBackend)

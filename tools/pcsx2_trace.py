@@ -94,9 +94,13 @@ def main():
             if 0x00100000 <= a0 < 0x02000000:
                 if pc == 0x00204240:
                     line += (f"  mode(+14)=0x{d.u32(a0+0x14):08X} arg(+18)=0x{d.u32(a0+0x18):08X}"
-                             f" overlay(+20)=0x{d.u32(a0+0x20):08X}")
+                             f" overlay(+20)=0x{d.u32(a0+0x20):08X} vt(+10)=0x{d.u32(a0+0x10):08X}")
                 elif pc == 0x00285E80 or pc == 0x002853D0:
                     line += f"  count(+8)={d.u32(a0+0x8)}"
+                elif pc == 0x00165400:
+                    vt = d.u32(a0 + 0x10)
+                    slot = d.u32(vt + 0xC) if 0x00100000 <= vt < 0x02000000 else 0
+                    line += f"  vt(+10)=0x{vt:08X} slotC=0x{slot:08X}"
             print(line, flush=True)
             d.ok({"cmd": "resume", "cpu": "ee"})
             time.sleep(0.05)

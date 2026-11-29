@@ -6,9 +6,41 @@
 
 ---
 
-## CURRENT STATUS - updated 2026-11-25 (session 201; READ THIS FIRST, then jump to *Session 201* at the bottom)
+## CURRENT STATUS - updated 2026-11-29 (session 208; READ THIS FIRST, then jump to *Session 208* at the bottom)
 
-> **Session 201 (latest) - the mode-1 tail is NEVER entered: the fade thread is starved after 64 yields.
+> **Session 208 (latest) - BOOT SPEED MEASURED AND TWO DEFECTS FIXED; the slowdown is CPU-bound guest
+> execution, so the emulated clock dilates correctly.** It is not the renderer (0 GS writes, 6 GIF packets,
+> presenter 0.6 %) and it is not blocking (paceWait 0 %, guest 99.4 %, EE thread 0.93 of a core). The guest
+> executes 124-137k safe points/s at 8.06 us of host time each; `EeScheduler::checkpointDue` is **50 ns** of that
+> (1.25 %, new `TOL_PROBE_CKPT_CYCLES`), and the time-weighted profile is flat (top-10 = 55 %, largest site
+> 4.1 %), so the remaining cost is the recompiled code itself. **Fixed:** two `std::getenv` calls that ran on
+> every backward edge and every inter-function transfer (`TOL_TRACE_SPIN`, `TOL_NO_CKPT_FADE`) are now hoisted -
+> loader start **71.1 s -> 40.4 s**, loader `state=3` at **62.1 s** (never inside 240 s before), real-time
+> window starts 39 s earlier. **Also fixed:** `ps2_iop` (IOP LLE), `src/gfx/**` and `src/runtime` were compiled
+> at clang-cl's **-O0** default (no `-O` flag in their ninja FLAGS at all) - now `-O2`; no effect on this phase,
+> kept for the GS/IOP-heavy later phases. Corpus is `data/output_dense` (session 198's "output_dense deleted" is
+> wrong). Env audit: 264 variables / 550 sites in `docs/env-vars.md`, none deleted (see 208.6). **Retractions:**
+> "88 % of an edge is getenv" (really ~11 %), "the runtime is the cost" (1.25 %), "preempted on every edge"
+> (283 in 45 s), "the cycle model undercharges" (27.3 cycles/edge; `TOL_EE_CYCLE_SCALE=8` gives 0.92 g/s but
+> mainIters 460 -> 40, i.e. the guest takes its timeout paths). `0x15231C` is `SaveThreadContext`, not a
+> `jr $ra`. **Next single measurement:** a host-IP profile - `build/tol2` has no PDB, so add `-gcodeview -g` on
+> the next full rebuild. Title screen still gated by the session 205-207 movie blocker, unchanged.
+
+> **Session 204 - THE 64-ITERATION STALL WAS THE MAIN EE THREAD DYING, AND IT IS FIXED.**
+> The green scheduler was never the problem. EE kernel **tid=1** (the thread that hosts the guest's cooperative
+> scheduler) returned from the `0x19A9C0` tail-call thunk with `$pc = $ra = 0x35` - its `$ra` frame slot at
+> `0x01FFFF38` had been overwritten by another frame at the same depth - and `dispatchGuestBranch` returns
+> `ctx->pc == fallthroughPc`, so it returned false, the caller bailed out, and the thread was parked at `0x35` and
+> went **Dormant**. After the 64th fade yield nothing pumped the green scheduler again. `TOL_TRACE_EE_THREADS=1`
+> showed `running=0` with ready TCBs still queued. **Fix** (unconditional, `retChainThunkProbe` in
+> `src/runtime/tol_overrides.cpp`): after the thunk's tail call, if `ctx->pc` is not a dispatchable guest pc,
+> restore it (and `$ra`) to the `$ra` the thunk was entered with. **Result: all three unit cards now run**
+> (`[fade] #1/#2/#3` ENTER+EXIT, mode reaches 3, wait loops reach `s0=90`, the fade-out loop runs 75+ iterations),
+> guest duty goes 34 % -> **96-99 %**, and the port renders the **opening-movie frame** (`logs/run226/shots/g3.png`).
+> **Next blocker:** the movie is one static frame - the IPU is initialised but never fed (`ipu-dma = 0`,
+> no `IPU_CMD=0x30000000` VDEC). Details: *Session 204* (204.3 fix, 204.5 result, 204.7 next).
+
+> **Session 201 (superseded by 204) - the mode-1 tail is NEVER entered: the fade thread is starved after 64 yields.
 > The IPU is therefore unexercised, but it is implemented, wired and self-tested.** Traced with new probes:
 > `[unitwait] resume` at `0x2043F0` fires exactly **64** times in every run (90/116/146/150/180 s) and then
 > stops; `TAIL-ENTRY` at `0x204400` is **0**, `[tail] RETURN` is **0**, `[scene] 285E80` is never called from
@@ -14141,3 +14173,1199 @@ Break at `0x001652E8` in the reference and read `$ra` + `sp`: that names the tic
 loader step every ~5 s. (The port's caller is `0x001652E8`'s own parent, so the missing cadence is one level
 above.) With that address, the port probe is a single hook and a count; the difference then lies either in the
 tick not firing or in the job chain the tick walks.
+
+---
+
+## Session 204 (2026-11-28) - ROOT CAUSE OF THE 64-ITERATION STALL: the MAIN EE THREAD (tid=1) DIES. It returns from the 0x19A9C0 tail-call thunk with `$pc = $ra = 0x35` (a clobbered `$ra` stack slot), `dispatchGuestBranch` returns false because `pc != fallthroughPc`, the caller bails out and the thread is parked dormant. FIXED at the thunk boundary. After the fix all THREE unit cards run (mode 1/2/3, `[fade] #1/#2/#3` ENTER+EXIT), the guest runs 96-99 % busy, and the opening-movie frame renders.
+
+### 204.1 What the earlier investigations had missed
+
+Every session from 200 to 203 measured the *green* (guest-cooperative) scheduler: ready list, priorities, walk,
+`svcA`/`svcB`, re-arm - all correct, yet the fade thread stopped after 64 yields. The missing layer is one above:
+the green scheduler runs inside **EE kernel thread tid=1**, and that thread was dying. Nothing in the 0x151xxx /
+0x204xxx analysis could see it because those probes watch the guest's own scheduler, not the EE kernel's.
+
+### 204.2 The measurement that found it
+
+`TOL_TRACE_EE_THREADS=1` prints the EE kernel thread table once a second. At the stall (end of a 130 s run):
+
+```
+[eethreads]   tid=  1 Dormant   wait=-   pc=0x00000035
+[eethreads]   tid=  2 Waiting   wait=sema id=3 (count 0, waiters=1)
+[eethreads]   tid=  6 WaitSusp  wait=sleep (susp=1)
+[eethreads]   tid=  7 Waiting   wait=sleep
+[eethreads] cycle=16859475570 running=0 threads=5
+```
+
+`running=0` with a live, ready, queued green TCB is exactly "the host thread that pumps the green scheduler is
+gone". `running` goes 1 -> 0 once, at cycle ~5.3e8, and never returns.
+
+Correlation with the yield trace (`TOL_TRACE_YIELD=1 TOL_TRACE_PARK=1`, 160 s) shows the death immediately after
+the 64th fade iteration:
+
+```
+[unitwait] resume #64 s0=63 ... alive=0 resume=0x002043F0
+[fadeyield] #113 ra=0x002043F0 b4_old=0x002043F0 s0=64 status=0 sp=0x00423500
+[retbad] callee=0x0019A9C0 from=0x001A1540 kind=1 pc=0x00000035 ra=0x00000035 sp=0x01FFFF40 a0=0x00000000
+[badpc]  thread=1 pc=0x00000035 from=0x00166490
+```
+
+### 204.3 The exact mechanism
+
+`0x19A9C0` is a 4-instruction tail-call thunk (a merged corpus row also holding a second thunk at 0x19A9D8):
+
+```
+addiu sp,-0x10 ; sd ra,0(sp) ; ld ra,0(sp) ; j 0x1B43E0 ; addiu sp,+0x10 (delay)
+```
+
+It is entered from `FUN_001A1498` at `0x1A1540` / `0x1A155C` with `$ra = 0x1A1548` / `0x1A1564`.
+`FUN_001B43E0`'s tail-jump epilogue `0x1B4458` restores `$ra` from the 8-byte slot at `0x01FFFF38`, and that slot is
+written by every 0x20/0x40-byte frame built at the same depth (`FUN_001A35F0`, `FUN_001B4220` epilogues), so on the
+normal (non-resume) path it sometimes holds a **small integer** instead of a return address. Measured values: `0x35`
+(and `0x38` in the session-154 note). The chain then does `jr $ra` with `$ra = 0x35`, leaving
+`ctx->pc = 0x35`.
+
+`PS2Runtime::dispatchGuestBranch` ends with `return ctx->pc == fallthroughPc;` - with `pc = 0x35` that is **false**, so
+the generated caller executes `if (!dispatchGuestBranch(...)) return;`, unwinds, and the EE scheduler later dispatches
+`pc = 0x35` -> `[guest-branch:missing-target]` -> thread **Dormant**. tid=1 never runs again, so the green scheduler
+is never pumped again: no further fade iterations, no unit tail, no scene start, no second fade, no movie, no IPU.
+This is why every green-scheduler measurement was clean while the thread still starved.
+
+Session 154's `kRetChainReturn = 0x001A1548` repair fixed the same corruption only when `0x1B4458` was reached by a
+**dispatch** (checkpoint resume); the normal fall-through path never touched it.
+
+### 204.4 The fix (1 edit, unconditional, in `src/runtime/tol_overrides.cpp`)
+
+`retChainThunkProbe` (already installed at `0x19A9C0`) now wraps the corpus thunk and repairs the continuation
+*after* the call:
+
+```cpp
+const uint32_t savedRa = GPR_U32(ctx, 31);
+gRetChainThunkPrev(rdram, ctx, runtime);
+if (ctx->pc != savedRa && !runtime->hasFunction(ctx->pc))
+{
+    ctx->pc = savedRa;                 // dispatchGuestBranch then sees pc == fallthroughPc
+    SET_GPR_U32(ctx, 31, savedRa);
+}
+```
+
+The thunk is a pure tail call (`j 0x1B43E0`), so its caller's continuation *is* the `$ra` it was entered with -
+restoring it is exact, not a guess. A legitimate diversion (tail jump / coroutine yield) always leaves a
+dispatchable guest pc, so it is never touched (`hasFunction` guard).
+
+Verified log line:
+
+```
+[retchain] CONTINUATION-FIX #1 pc=0x00000035 ra=0x00000035 -> pc=ra=0x001A1548 (entry pc=0x0019A9C0)
+```
+
+and **zero** `[retbad]` / `[badpc]` lines for the rest of the run.
+
+### 204.5 Result - the boot sequence now completes all three cards
+
+`TOL_TRACE_YIELD=1 TOL_TRACE_ORDER=1 TOL_TRACE_IPU=1 TOL_TRACE_IPU_DMA=1`, 200 s, `--gs=sdlgpu`
+(`logs/run225`, `logs/run226`):
+
+| measurement | before | after |
+|---|---|---|
+| `[unitwait] resume` | 64, then dead | **200+** (all units) |
+| wait-loop `s0` | never left the loop | reaches **90** (full count, as the reference) |
+| `[fade] #1/#2/#3` | #1 only | **#1, #2, #3 all ENTER + EXIT** |
+| unit mode | 1 | **reaches 3** |
+| fade-out loop (`ra=0x20452C`, f20 step -0.04) | 0 calls | **75+ iterations** |
+| guest duty | 34 % guest / 65 % paceWait | **96-99 % guest, paceWait ~0 %** |
+| visual | black / one static card | three cards, then the **opening-movie frame** |
+
+Screenshots: `logs/run226/shots/g3.png`, `g4.png` - a blue gradient with the bright cyan "creature" swoosh, i.e. the
+reference's ~28.5 s frame (197.1 "dark: a glowing blue creature appears"). It is the first time the port has rendered
+anything past the first logo card.
+
+Tooling: `tools/shottol.ps1` (captures the `SDL_app`/`TOLRecomp` window of the `tol` process; `tools/shotclient.ps1`
+and `shotwin.ps1` pick the console window instead when the game is launched from a shell, and `shotscreen.ps1` grabs
+whatever is in front - a different project's window was captured twice before this).
+
+New probe in `tol_overrides.cpp`: `[wloop]` (inside the `0x1520C0` hook) splits the *two* waits in `FUN_00204240` by
+caller - `ra=0x2043A4` is the 90-iteration wait loop, `ra=0x20452C` is the fade-out loop - and prints
+`f20`/`mode`/`$s0`/`$s1`, which is what made "the loop never exits" separable from "the host thread died".
+
+### 204.6 Retractions (all measured this session)
+
+- **Withdrawn: "the green scheduler starves the TCB / the walk stops reaching it".** The walk, ready list, ready
+  counters, priorities, `svcA` re-arm 1:1 (203.14) were all correct *because nothing was wrong there*. The 64-stop was
+  the host EE thread's death at exactly that moment; every `[link]` state change (1->3, alive 1->0) happened much
+  later and was unrelated.
+- **Withdrawn: "the teardown 0x164B90 proves the mode != 1 arm ran" (203.5).** Reading the tail settles it:
+  `0x204400` -> `mode==2 ? 0x204510`; `f20 > 0 ? 0x204524` (fade-out); `mode != 1 ? 0x204460`; **`0x204460` is the
+  join point of BOTH arms** (`0x204458 jal 0x2321B0` falls through to `label_204460`), so `0x164B90` running says
+  nothing about the arm. The scene-start arm is `0x204434..0x204450` and requires `mode == 1 && f20 <= 0`.
+- **Confirmed again: interior-address hooks are blind** (`0x204400`, `0x2044A0`, `0x151F88`): the dense corpus
+  reaches them by `goto`, not by dispatch. All "= 0" readings for those pcs in sessions 201-203 measured nothing.
+
+### 204.7 Next blocker (single, now the only one on the path to the title)
+
+Three cards done. The port now sits in the movie/scene loop showing **one static frame** with
+`ipu-dma = 0`, `IPU_CMD` writes only `0x50000000/0x58000000/0x60000000/0x90000000` (SETIQ/SETVQ/SETD4-style
+init), and **no `0x30000000` VDEC, no `IPU_FROM`/`IPU_TO` DMA start** - i.e. exactly the state session 197.3
+described, now reachable. `logs/run227` is tracing `0x128408` (picture decode), `0x12AA88` (picture header),
+`0x129258` (VDEC batch), `0x12DEC4` (IPU DMA driver), `0x12CE60`, `0x206310`, `0x2055B0` to find which of them is
+never entered (the loop currently spins inside `FUN_002055b0` at `ra=0x2057D0`).
+
+Order after that: feed the IPU (VDEC + both DMA channels) -> opening movie plays -> title screen.
+
+### 204.8 First probe of that next blocker (run227) - negative, and the instrument is suspect
+
+`logs/run227` (258 s guest, `TOL_TRACE_CALL=0x128408,0x12AA88,0x129258,0x12DEC4,0x12CE60,0x206310,0x2055B0`,
+`TOL_TRACE_IPU=1 TOL_TRACE_IPU_DMA=1`): **zero `[call]` lines for all seven addresses**, yet the thread is
+demonstrably spinning inside `FUN_002055b0` (`[wloop] ... ra=0x002057D0` in run226), so `0x2055B0` *is* entered and
+the instrument did not fire. Treat "no `[call]`" as "the probe did not take", not as evidence (the same blind spot
+as `TOL_TRACE_PC`: a `replaceFunction`/dispatch hook cannot see a callee reached by a direct C++ tail call, and
+`TOL_TRACE_CALL` keys on `dispatchGuestBranch`'s `targetPc`).
+
+IPU state at the same moment: `ipu-dma = 0`, and the only IPU traffic is FIFO/DPCR reads
+(`[ipu] r 0x10003C00`, `r 0x10003020`). No `IPU_CMD = 0x30000000`.
+
+What the port is actually doing there is now readable statically, and it is the *same shape* as the unit wait:
+`FUN_002055b0` at `0x205734` calls `func_1520F0()` (the status getter), sign-extends the low 16 bits, and
+`if (status == 1) goto 0x205758; else if ($s0 == 0) goto 0x2056E4;` - i.e. it waits for the same TCB status byte to
+flip to 1, then calls `FUN_00283B00(*(gp-0x773C), 0x3C6F10)`. The port loops with `$s0 = 1`, so it is the
+"wait for the movie/stream state" path.
+
+Next measurement should therefore hook a **dispatched** callee instead: `0x1520F0` (already wrapped by
+`[tailcall] 1520F0`) and `0x283B00`, plus `0x1ED*`/`0x1844xx` if the stream setup lives there - and read the object
+the status byte belongs to, rather than re-trying `TOL_TRACE_CALL` on the 0x12xxxx movie chain.
+
+---
+
+## Session 205 (2026-11-28) - MOVIE PATH TRACED: the CRI stream IS opened (FUN_0012BED8 with the 1.3 MB bitstream buffer) and the IPU/DMA reset path runs, but the per-picture decode entry points are never called. The port sits in a bounded 901-iteration pre-movie hold loop.
+
+### 205.1 What the port actually does after the three cards (measured)
+
+`TOL_TRACE_MOVIE=1` (new probes, see 205.3) plus `TOL_TRACE_PC`, runs `logs/run229`..`logs/run233`:
+
+| address | role | port |
+|---|---|---|
+| `0x00204240` | unit cards 1/2/3 | **runs** (`[fade] #1/#2/#3`) |
+| `0x002055B0` | post-card hold loop (901 iterations max) | **runs** (one call, ≥500 iterations measured) |
+| `0x00204ED0` | per-iteration render helper | **runs** |
+| `0x002674D0`, `0x00267580` | movie subsystem (0x26xxxx) | **run** |
+| `0x00269BC0` | `*(0x3BB284)` getter | **runs**, value = **0** |
+| `0x0012BED8` | CRI stream **open** (bitstream buffer 1.3 MB) | **runs once** |
+| `0x0012CEA8` | clears three decode-buffer state fields, returns | **runs** |
+| `0x0012C210` | IPU/DMA reset (`CHCR 0x1000B000/0x1000B400/0x1000D400 = 0`, `IPU_CTRL = 0x40000000`) | **runs** |
+| `0x0012C748`, `0x0012C8B8`, `0x00127FA8` | per-picture decode entries (→ `0x12CFF8` → `0x1281C8`) | **never** |
+| `0x001281C8`, `0x00128408` | picture decode / `FUN_00129258` VDEC | **never** |
+| `0x0012DEC4` | IPU DMA driver | **never** |
+| `0x001BA1F0` | CRI stream **close** (sets the TCB status byte to 1) | **never** |
+
+Result: `IPU_CMD = 0x30000000` (VDEC) is never issued, `IPU_FROM`/`IPU_TO` never start, `ipu-dma = 0`,
+`command_count()` stays 0. The screen keeps showing the last 2D image.
+
+### 205.2 The 901-iteration loop is a *bounded hold*, not a deadlock
+
+`FUN_002055B0`'s body at `0x205780` (read from the dense corpus) is:
+
+```
+loop:
+  vtable[+8](obj)                     ; update
+  FUN_00204ED0(*(s3+0x18), 1.0f)
+  FUN_00169F90()
+  vtable[+0x0C](obj)                  ; render
+  yield()                             ; 0x15231C
+  status = FUN_001520F0()             ; this thread's own TCB byte +0x1F2
+  if (status == 1) goto done
+  if (FUN_00153010(0) & 8) goto done  ; FUN_00153010(0) = *(0x496AD0)
+  if (++s4 < 0x385) goto loop         ; 901 iterations
+  *s2 = 1
+done: ...
+```
+
+The object it drives is `*(gp-0x78D4)` = `*(0x3DB31C)`, measured `0x0063D940` with vtable `0x003D4000`
+(`+8 = 0x001EA9D0`, `+C = 0x001EAA70`, `+10 = 0x001EA960`) - i.e. a **2D node**, the same family as the logo-card
+node, not a movie player. So this loop renders a still image while waiting for the movie to be signalled.
+
+Measured progress: `[movie] FRAME #500` is reached after ~150 s of guest time (≈3.3 iterations/s), so 901
+iterations need ~270 s of guest time. `[movie] ENTER` is printed exactly **once** in every run, so no run has
+finished the loop yet. The status byte `+0x1F2` stays **0** for the whole loop (it is only ever set to 1 by
+`FUN_001BA1F0`, the stream *close* handler) and `*(0x496AD0) & 8` never fires.
+
+### 205.3 New instruments (all env-gated, inert by default)
+
+| probe / tool | what it shows |
+|---|---|
+| `TOL_TRACE_MOVIE=1` → `[movie] ENTER/EXIT` | every call of `FUN_002055B0`, with `gp`, the global object, its vtable and `a0`'s first 8 words |
+| `TOL_TRACE_MOVIE=1` → `[movie] FRAME #N` | per-iteration sampler on `0x204ED0`: global object, vtable and the thread status byte |
+| `TOL_TRACE_MOVIE=1` → `[flag] GET/SET` | `*(0x3BB284)` reads (`0x269BC0`) and writes (`0x269BB0`, with `$ra`), plus `[flag] DECODE` on `0x12BED8` |
+| `tools/caller_chain.py <addr> [depth]` | reverse call graph over the whole dense corpus (13,520 files) in one pass |
+| `tools/shottol.ps1 -Base <path> -Title <t>` | captures the game's own `SDL_app` window by title. **`shotclient.ps1`/`shotwin.ps1` grab the console window when the game is started from a shell, and `shotscreen.ps1` grabs whatever is on top** (it captured a different project's window twice). |
+
+### 205.4 RETRACTION / methodology trap: generated files create FALSE call edges
+
+`generated .cpp` files end with `ctx->pc = <next row address>;` after the function's `jr $ra`. A naive
+"who writes `ctx->pc = X`" scan therefore reports the *neighbouring row* as an X caller. This produced two wrong
+readings this session:
+
+- `FUN_0012CEA8` appears to call `FUN_0012CF00`; its body actually ends in `jr $ra` (it only clears
+  `*(v1+0x1C8/0x1D8/0x1E8)+0x28`).
+- `FUN_0012C210` appears to call `FUN_0012C2D8`; its body actually ends in `j FUN_00113F98`.
+
+`tools/caller_chain.py` must therefore be read with this caveat: a printed edge is only real when the
+`ctx->pc = X` line is preceded by `SET_GPR_U32(ctx, 31, ...)` (a `jal`). With that filter, the per-picture decode
+entries (`0x12C748`, `0x12C8B8`, `0x127FA8`) have **no `jal` callers at all** - they are invoked exclusively
+through function pointers stored in the stream object (set up by `FUN_0012BED8`), which is why `TOL_TRACE_PC` on
+them is the correct instrument and a static caller scan is not.
+
+### 205.5 Where the gate is, and the next measurement
+
+The stream is opened and then never *executed*. Everything downstream of the open (the picture decode callbacks,
+VDEC, IPU DMA) depends on the stream's function-pointer table being called once per frame, and none of those
+entries is reached. The two candidates, in order:
+
+1. **The player never execs the open stream** - the movie object's per-frame update calls `FUN_0012CA80`
+   (a DMA/cache flush helper) only. Next probe: `TOL_TRACE_PC` on `0x12D188` and `0x12D1B0` (the two function
+   pointers `FUN_0012BED8` installs into the stream state) plus `0x12CA80`; whichever of the table entries never
+   fires names the missing call.
+2. **The 901-iteration hold never completes in a test window** - it needs ~270 s of guest time at the measured
+   rate. `[movie] EXIT #N` (new) answers this directly: if the loop exits and the decode still does not run, the
+   gate is (1); if it never exits inside the window, the milestone is simply further away in wall time than the
+   runs so far.
+
+Neither candidate has been proven yet; no code behaviour was changed in this session beyond the probes.
+
+### 205.6 ANSWERED (run234): the hold loop DOES complete - and the decode still never runs
+
+`[movie] EXIT #1 pc=0x00151F88 ra=0x002053D8` was measured at ~256 s of guest time, i.e. `FUN_002055B0` ran its full
+901 iterations and returned to `FUN_00205380`. After that exit, in the same run:
+
+```
+[movie] ENTER count = 1      (the hold loop is never re-entered)
+[pc] 0x12C748 / 0x12C8B8 / 0x1281C8 / 0x128408 / 0x12DEC4 / 0x1BA1F0 : 0 entries
+ipu-dma = 0     IPU_CMD = 0x30000000 writes = 0
+```
+
+and the window (`logs/run234/shots/after_loop.png`) still shows the same static 2D image. So candidate (2) in 205.5
+is **dead**: the loop is not what blocks the movie, and waiting longer does not start playback.
+
+The gate is therefore candidate (1): the player never *executes* the stream it opened. `FUN_0012BED8` installs two
+function pointers into the stream state (`0x12D188`, `0x12D1B0`) and the per-picture decode entries have **no `jal`
+callers at all** (205.4), so the remaining measurement is exactly:
+
+```
+TOL_TRACE_PC=0x12D188,0x12D1B0,0x12CA80,0x12CC18,0x12CCF0
+```
+
+Whichever of those never fires names the stream-table entry that the player fails to call, and that call site is
+where playback is restored.
+
+Status at the end of this session: **movie playback still not restored**; no VDEC, no IPU DMA, no IPU
+`command_count()`. What is new is that the whole path up to the stream *open* is proven to work, the hold loop is
+proven to complete, and the search space is reduced to a five-address function-pointer table.
+
+### 205.7 USER REPORT INVESTIGATED (2026-11-28, later): "I don't see the logos in between the ps2 memory card to movie" - CONFIRMED, and it is the VU0 transform, not a missing draw
+
+Reproduced with reliable window capture (`tools/printwin.ps1`, PrintWindow with `PW_RENDERFULLCONTENT`; the
+earlier scripts captured whatever window happened to be on top). Measured timeline, guest time from the
+`[turncost]` lines (`logs/run236`, `logs/run237`):
+
+| guest time | event |
+|---|---|
+| 9.4 s | draw classes 1-5 appear (NOW LOADING UI, `fbp=224 tme=1 tex tbp0=14976`) |
+| **87.9 s** | **`cl=7 fbp=224 type=4 iip=1 tme=1 tex tbp0=14976 psm=20 cbp=14960`** - the logo-card draw |
+| 89.2 s | `[fade] #1 ENTER` (mode 1, namco) |
+| 97.6 s | `[fade] #2 ENTER` (mode 2, moth) |
+| 106.0 s | `[fade] #3 ENTER` (mode 3, Sofdec/IBM) |
+| 114.8 s | classes 8-11 (page 280 copy/clear) |
+| 117.9 s | classes 12+ (hundreds of `fbp=336..350`, `tbp0=15744` PSMT8 tiles) |
+
+What is actually **on screen** in that window (`logs/run237/shots/*.png`, montage `logs/run237/montage.png`):
+
+- t110-t135 (the card window): the blue background image (the loading/memory-card screen) **plus a small grey
+  quadrilateral in the upper-left** - that grey patch IS the card, drawn at the wrong size and position;
+- t140-t170: near-black (the fade-out);
+- t175 s onward: the blue background image again.
+
+So the logos are **drawn, but not recognisable**: no namco / moth / Sofdec wordmark ever reaches the screen. This
+matches the earlier numeric measurements exactly - 199.15 recorded the card batch as a ~35x35 patch at
+`[82,133..117,168]` where the reference panel is ~344x177 at `[83.5,134.5..427.5,311.5]`, and 199.17 recorded a
+256 px X offset in later frames.
+
+**Root cause (unchanged from 199.13-199.19):** the card's vertices are transformed by the VU0 macro program at
+`0x15CCB0`, which takes its matrix and scale vectors from **VU0 data memory**. Nothing in the game's EE code ever
+writes that memory - the PS2 *kernel* uploads it through the **VIF0 FIFO**, reached through a `FindAddress`
+(0x83) kernel pointer, and the port never writes the VIF0 FIFO (`vif0data calls: 0`). The runtime therefore runs
+the transform on the frozen snapshot loaded by `TOL_VU0_SEED`, which is correct for exactly one moment; every
+sprite the card system draws afterwards is projected with a stale matrix, hence the tiny/misplaced patch.
+
+**Fix direction (next, not done):** make VU0 data memory live. Either
+1. model the kernel VU0 upload - intercept the guest branch whose target is `>= 0x80000000` (the `FindAddress`
+   result) and reproduce the VIF0 command stream it pushes (`a1 = 0x05000000_00000200_00000010_00000404` was
+   captured in 199.18), or
+2. decode VIF0 FIFO writes (the plumbing exists since 199.18: writes to `0x10004000/0x10004008` are staged and
+   handed to `processVIF0Data`) once something pushes the unpack commands.
+
+Until (1) or (2), the logo cards cannot be shown correctly and the milestone's "all original startup logos
+displayed" criterion stays unmet, whatever the draw-class counts say.
+
+### 205.8 CORRECTION (measured, same day): VU0/VIF0 is **NOT** the logo blocker - the transform is already correct; the missing piece is the full-panel card draw
+
+The 205.7 fix direction was tested directly instead of assumed. Three measurements:
+
+1. **VU0 data memory still equals the reference snapshot.** `TOL_TRACE_VU0MEM=1` dumps the first qwords at the
+   first sprite flush. On-disk seed and live memory agree exactly (`[00]=…3A000801`, `[03]=3F8000003F8000013D320B21BDAC0AC1`,
+   …). An earlier reading of "drift" was my own byte-order mistake in a quick PowerShell diff - no writer exists,
+   which is consistent with 199.19.
+2. **The VIF0 FIFO is never written.** `TOL_TRACE_VIF0=1` over a full run prints **no** `[vif0data]` lines, so the
+   `processVIF0Data` plumbing has nothing to do. Implementing a VIF0 path cannot change the picture: there is no
+   upload to decode.
+3. **The transform output is correct.** `TOL_DUMP_SPR72` at the first QWC=72 flush vs the reference
+   `logs/ref199/h001_spr.bin`: **36 of 2304 bytes differ, and they are only Z** (`0x3F0` vs `0x3F8`, 0.5 px).
+   Vertex 0 is `u,v=(0,0) w=1.0 colour=(0x80,0x80,0x80,0x20) X=0x7538 Y=0x7A68 Z=0x3F0` - i.e. screen
+   (83.5, 134.5), exactly the reference panel origin.
+
+So the logo geometry, the VU0 matrix and the sprite pipeline are all correct. What changed is **which primitives
+reach page 224**:
+
+| session 199.15 (card visible) | current build |
+|---|---|
+| `cl=7 fbp=224 tme=1 tbp0=14976 tbw=1 psm=20` (small patch) | **present** (same) |
+| `cl=8 fbp=224 tme=1 tbp0=14976 tbw=8 psm=19` **full panel**, `written≈[0,0..341,424]` | **ABSENT** - class 8 is now the page-280 display copy |
+
+Texture dumps (`TOL_GFX_DUMP_TEXTURES`) agree: at `tbp0=3a80` only `psm=14` (PSMT8) and `psm=00` (CT32) textures are
+ever built - **no `psm=20` (PSMT4)** - so the surviving small draw samples a page/format combination that was never
+uploaded and comes out flat grey.
+
+Consequently the screen shows the background plus one small grey quadrilateral (measured at wall t120-t135 in
+`logs/run237`, montage there), which is exactly the user's "I don't see the logos".
+
+**Real next step:** find why the full-panel card draw (`tbp0=14976 tbw=8 psm=19`) stopped being submitted. It is a
+*submission* difference, not a VU0 one: compare the sprite submit path (`0x239D00`) and the vertex-count/state at
+the card window against session 199.15's build, and check whether the 0x19A9C0 main-thread fix (204.4) changed how
+many vertices the card sprite accumulates before its flush.
+
+### 205.9 TEX0 SENTINEL TRACED (same day): the branch IS taken and IS the card's binding - but it emits THREE descriptors and the wrong one wins; context 1 also receives hundreds of invalid TEX0 writes
+
+`TOL_TRACE_PC=0x160040,0x1593A0,0x239D00` + `TOL_TRACE_PRIM=1` + `TOL_TRACE_TEX0W=1` (`logs/run243`).
+
+**The bind chain runs**, with the sentinel set exactly as documented:
+
+```
+[pc] enter 0x00160040 #2 a0=0x70000000 ra=0x0023A854      (sprite path -> bind)
+[pc] enter 0x001593A0 #2 a0=0x700012E0 ra=0x00160094
+[prim] 0x00160040 #2 prim=0x000004B0 tme=1 | tex+12e0=0x015BF1E4 +12e8=0x0000FFFF
+```
+
+So `desc[0]` = `0x015BF1E4` (a real RDRAM heap pointer) and `desc[2] & 0xFFFF` = `0xFFFF`, i.e. FUN_001593A0 takes
+the sentinel branch at `0x1593B0..0x159468` and emits **up to three** TEX0 register writes, read from
+`*(desc[0]+4)`, `*(desc[0]+0)` and `*(desc[0]+8)`.
+
+**Those three writes are the card's actual binding**, and they disagree with each other:
+
+```
+#34 ctx=1 raw=20074E0599407A80 | tbp0=14976 tbw=1 psm=20 tw=6 th=6 cbp=14960
+#35 ctx=1 raw=20074E0515407A80 | tbp0=14976 tbw=1 psm=20 tw=5 th=4 cbp=14960
+```
+
+Same page and CLUT, but different `tw/th`, and the **last one wins** (`32x16`, i.e. the tiny patch the screen
+shows). The reference binds `tbp0=14976 tbw=8 psm=19 tw=9 th=9` (512x512 PSMT8, session 199.3) and **no such write
+occurs in this build at all** (`tbp0=14976 psm=19` count = 0 over the whole run).
+
+Second, independent defect found in the same trace: context 1 (`GS_REG_TEX0_2`) receives **4,570 writes, 487 with
+an impossible PSM** (`psm=31/47/63`), with payloads that look like pixel data (`01FEFEFE01FEFFFF`). A valid TEX0 can
+never carry those fields, so a GIF packet is being parsed with a shifted register list and its data qwords land in
+TEX0_2 - which is exactly the context the card draws use (`PRIM.CTXT=1`). Any correct binding would be clobbered by
+this stream.
+
+Conclusion: the sentinel branch itself is not mis-reading a *pointer* (the pointer is real and the words are
+plausible TEX0s); the failures are (a) the three emitted descriptors are not the reference's, and (b) a packet
+desync floods the same register with invalid values. Both are **data/parse** defects upstream of the binder.
+
+Next measurements, in order:
+1. `TOL_TRACE_OSEQ=2` (or `TOL_TRACE_GSDRAWS`) around the first invalid `psm>20` TEX0 write to name the packet class
+   that causes the desync (`TOL_TRACE_TEX0W` prints the write index, so the offending packet is bracketed).
+2. Dump the blob at `0x015BF1E4` (`+0, +4, +8`) in the port and the same sprite descriptor in the reference; if the
+   three words differ, the sprite descriptor is being built wrong (data), not bound wrong (code).
+
+### 205.10 BOTH MEASUREMENTS DONE (same day): the descriptor holds POINTERS (not TEX0 values), and the invalid-PSM flood comes from one 411 KB non-GIF block; a size-vs-tag guard is implemented (opt-in)
+
+**A. The first invalid PSM write, attributed to its packet.** `TOL_TRACE_TEX0W` now prints the tag of the packet
+being parsed (`[tex0bad]`):
+
+```
+[tex0bad] #85500 ctx=1 psm=31 | packet size=411264 tagLo=77BDB78869C2C29D tagHi=80322F227E777252
+                                 nloop=17053 flg=1(REGLIST) nreg=7 pre=0
+[tex0bad] #88500 ctx=1 psm=47 | (same packet)
+[tex0bad] #97000 ctx=1 psm=63 | (same packet)
+```
+
+One **411,264-byte block of non-GIF data** whose leading qword happens to parse as REGLIST/NLOOP=17053/NREG=7 -
+which requires 1.9 MB, so the parser reads far past the block and writes the following bytes into GS registers,
+TEX0_2 among them (487 writes, PSM 31/47/63). It is a misrouted block, not a guest packet: a 16-byte-aligned
+data buffer reaching path 3.
+
+**B. Sprite descriptor vs the reference.**
+
+```
+[texdesc] texPtr=0x015BF1E4 +0=015EA460 +4=015EA530 +8=015C4890
+          +4 -> tbp0=9520 tbw=58 psm=21 tw=0 th=0 cbp=13609        (impossible TEX0)
+```
+
+All three words are **RDRAM pointers** (`0x015E_xxxx` / `0x015C_xxxx`), not TEX0 descriptors. Reference binding is
+`tbp0=14976 tbw=8 psm=19 tw=9 th=9 cbp=14960` (≈`0x00074E0665323A80`). So the sentinel branch of
+`FUN_001593A0` emits pointer values as TEX0 - a real defect (197.18/19 were right about the *kind*), but it is
+**not** what produces the card draw's observed `tbw=1 psm=20`: that comes from a different write path, so fixing
+the sentinel alone will not restore the logo.
+
+**C. Implemented (opt-in): `TOL_GS_TAG_GUARD` in `GS::processGIFPacket`.** A packet whose declared geometry
+(`nloop * nreg * 16`, or `nloop * 16` for IMAGE) exceeds the bytes it carries is rejected instead of parsed.
+First version also required `nreg != 0`, which **wrongly dropped legitimate IMAGE uploads** (IMAGE has NREG=0:
+`tagLo=0800000000000048` with size 1168 = required 1168) - corrected. Verified on a clean 75 s boot: **0 rejects**,
+so it no longer touches normal traffic. It has **not** yet been exercised against the late-phase 411 KB block nor
+checked for rendering regressions; keep it opt-in until both are done.
+
+**D. Movie tracing resumed (same run, `logs/run244`).**
+
+| address | role | result |
+|---|---|---|
+| `0x12CA80` | flush helper | **runs** (from `0x2674EC`) |
+| `0x12CC18` | stream create | **runs** (from `0x12C054`) |
+| `0x12CCF0` | callback register | **runs 4×**, `a1 = 0,1,2,3`, from `0x2676A0/B8/D0/E8` |
+| `0x12D188`, `0x12D1B0` | the two function pointers `FUN_0012BED8` installs | **never run** |
+| `0x128408` | picture decode | **never runs** |
+
+So the stream is opened, the callbacks are **registered**, and then the two installed entry points are never
+invoked: the missing call is one of the *installed callbacks*, not the opener. Next probe: break on the first
+callback dispatch (`0x12D188`) and read `a0`/`ra`, plus check whether `0x12CCF0`'s registration table is ever
+walked.
+
+
+
+
+
+
+
+
+---
+
+## Session 206 (2026-11-28) - REFERENCE GROUND TRUTH OBTAINED: the port's `0x2055B0` hold loop is NOT in the original boot at all. The reference goes cards -> movie loader (vtable `0x3D47D0`, node update `0x206310`) at 19.6 s and decodes frames from 20.6 s. The port builds the same loader but a fallback wait node (`vtable 0x3D4790`, `0x2055B0`) takes over the dispatch. That fallback is created because `FUN_00204690`'s liveness poll (`0x165420` -> `0x1521C0` on EE TCB `+0x1F0`) returns 0 for the newly created thread. Once redirected, the movie-phase update only runs twice in 64 s: the scene-node cadence itself is starved (session 189's time-dilation defect), so the title is still not reached.
+
+### 206.1 Reference boot timeline (measured in PCSX2 DebugServer, fresh fastboot)
+
+Trace `tools/pcsx2_trace.py` on the ISO (not the extracted folder; the ISO is `data/Tales of Legendia (USA).iso`):
+
+| t (wall) | event |
+|---|---|
+| 4.21 s | `0x204240` card 1, `a0=0x63D890`, `mode(+0x14)=1` |
+| 9.39 s | card 2, mode 2 |
+| 14.41 s | card 3, mode 3 |
+| 19.58 s | `0x267580` **movie start** `a0=0x00B64A40 a1=0x90 a2=0xFFFFFFFF`, `ra=0x2656D0` |
+| 19.63 s | `0x12BED8` **CRI stream open** `a0=0x00B67A70 a1=0x00764800 a2=0x0013D800` |
+| 20.58 s | `0x267CA0` first decode tick; then every ~50 ms (20 fps) |
+| 20.6 s+ | `0x12CB78 -> 0x12C2D8 -> 0x12CE60 -> 0x1281C8 -> 0x128408` on every frame |
+
+`0x2055B0` was **never hit** in a 70 s boot trace (it was in the breakpoint list). It is not part of the original path.
+
+Scene-node dispatcher `0x00165400` is `lw t9,0x10(a0); lw t9,0xC(t9); jr t9`. Measured targets for object `0x63D890`:
+
+| t | `[a0+0x10]` | slot +0xC |
+|---|---|---|
+| 3.66 s | `0x3DA380` | `0x366090` |
+| 4.32 / 9.49 / 14.51 s | `0x3D4750` | `0x204240` (cards) |
+| **19.68 s onward** | **`0x3D47D0`** | **`0x206310`** (movie stage) |
+
+`0x205EF0`/`0x2052C0` (which install `0x3D4790`, slot +0xC = `0x2055B0`) are **never called** in the reference boot.
+
+Write watchpoint on `0x407B90` (EE TCB `0x4079A0` `+0x1F0`) in PCSX2 shows the reference only ever clears it at `0x151F18` (`sb $zero,0x1F0(s0)`) when that thread is switched out; at the 19.78 s poll it reads **1**.
+
+### 206.2 Where the port diverges (measured)
+
+Port trace of the same transition (`TOL_TRACE_PC`, ~135-200 s guest):
+
+```
+0x204690 (a0=0x63D850)                 once
+0x207340 -> 0x2073A0 -> 0x206000(a0=0x63D890)   sets [0x63D890+0x10]=0x3D47D0   (correct)
+0x205EF0 -> 0x2052C0(a0=0x63D890)      sets [0x63D890+0x10]=0x3D4790   (fallback wait node)
+0x165400(0x63D890) -> 0x2055B0         enters the 901-frame hold loop
+```
+
+The trigger for `0x205EF0` is the wait at `0x204790`: `0x165420(obj)` -> `0x1521C0(*(obj))` returns 0 when the EE TCB `+0x1F0 != 1`. `TOL_TRACE_WAIT` over the boot:
+
+```
+[wait] #1..#32  obj=0x63D890 id=0x4079A0 -> 1 (tcbSlot=4 st1F0=1)
+[wait] #33      obj=0x63D890 id=0x4079A0 first=0 now=0 (tcbSlot=4 st1F0=0 alive1AC=0 resume1B4=0x165238)
+```
+
+`resume1B4=0x165238` is the continuation of the `jal 0x15231C` at `0x165230`: the loader thread parked in its own yield and its `+0x1F0` was left 0; the reference restores it to 1 when the thread is current. One 0 is enough: `FUN_00204690` immediately builds the `0x205EF0` node, whose constructor overwrites the correct `0x3D47D0` on the same object.
+
+`0x206000` was also observed returning early (`exit pc=0x1B5238`, a cooperative preemption inside it), but its `[+0x10]=0x3D47D0` store at `0x206020` does execute.
+
+### 206.3 Changes made this session (all in `src/runtime/tol_overrides.cpp` unless noted)
+
+| change | state | measured effect |
+|---|---|---|
+| `yieldQueueFix` on `0x15231C` (queue `0x19A080` transfer pump at yields) | **opt-in** `TOL_YIELD_XFER=1` | queues fire, transfers advance, but does **not** unlock the movie; disabled by default |
+| `startFix` on `0x1652A0` (set new thread TCB `+0x1F0=1`) | default on, `TOL_START_FIX=0` disables | at creation the byte is already 1; the loss happens later at the park, so this alone does not fix the poll |
+| `waitCheckProbe` on `0x165420` (`TOL_TRACE_WAIT`, optional `TOL_WAIT_DEBOUNCE`) | trace opt-in; debounce opt-in | named the exact 0 at #33; the debounce is **not** a fix (returning 1 keeps `0x204690` in its wait loop) |
+| `vtWriteFix` on `0x2052C0` (restore `0x3D47D0`) | default on | never triggers: the flip is done by generated `sw`, not the runtime store path |
+| `loaderBuildProbe` on `0x206000` + `movieUpdateGuard` on `0x206310` | default on | sets `gMovieLoaderBuilt`; restores `+0x10` after a movie update |
+| `movieLoopProbe` redirects `0x2055B0` to `0x206310` once the movie loader exists | default on, `TOL_FALLBACK_REDIRECT=1` disables | **effective**: the 901-loop is gone and `0x206310` is what runs, but it is entered only ~2× in 64 s |
+| `TOL_QUIET_XGKICK` / `TOL_XGKICK_DEBUG` in `thirdparty/.../vu/ps2_vu1_core.cpp` | env-gated | the `[VU1 reserved lower]` flood is XGKICK aborting on a bad tag (format 3), not a reserved VU opcode; quiet mode restores real-time testing speed |
+| `tools/pcsx2_trace.py` | added `vt(+10)` for `0x204240` and `vt/slotC` for `0x165400` | reference node-target measurement |
+
+### 206.4 Status and exact next blocker
+
+- Confirmed visuals in the port are still the three logo cards (no regression seen in the reachable builds, but run-to-run variance is large: one 124 s run had not reached the first fade yet).
+- The movie decode (`0x267CA0`) is still **0 calls** in the port.
+- With `0x2055B0` redirected, the correct node update `0x206310` runs, but only about **twice per minute** of guest time. The scene-node dispatcher cadence is the remaining gate. The pre-existing time-dilation defect (session 189: g/s = 0.01-0.08 while a runnable thread spins; VBlank is metered by cycles, not host time) is now on the critical path to the movie/title, not just a nuisance.
+- Every port run in this phase also shows `paceWait` 5-13 % (session 189 measured 0 %); worth re-checking that the redirect did not add the pacing.
+
+Next concrete measurements, in order:
+
+1. Sample which PC the main EE thread runs between two `0x206310` entries (~30 s apart). Determine whether the app frame `0x166490 -> 0x199F40 -> 0x1B77F8` is being reached; if not, the node-dispatcher cadence is blocked in the CRI/IDLE loop.
+2. In the reference, the movie-stage node `0x206310` runs every frame (60 Hz). Compare its per-frame work with the port: break at `0x206310` and at `0x267CA0` in PCSX2 for 1 s and count.
+3. Only then decide between (a) advancing emulated time host-side when the only runnable thread is spinning (the session 189 recommendation), or (b) a targeted pump at the app-frame point.
+4. Do not re-investigate: the three-card path, the scene heap object, `0x204690`'s branch structure, or the `0x3D47D0` construction - all are measured and correct.
+
+Reference artefacts from this session: `logs/reftrace1/trace.txt`, `nodes.txt`, `trans.txt`, `statewrite.txt` (PCSX2 traces); port runs `logs/run247`..`logs/run268`.
+
+
+### 206.5 Addendum - PC sampler and host-time VBlank (implemented this session)
+
+**Sampler.** `TOL_SAMPLE_MOVIE=1` (in `EeScheduler::run`) histograms the running EE thread's PC between two
+`0x206310` updates; the port's `movieUpdateGuard` bumps `g_tolMovieUpdateTicks`. It prints per-thread top PCs
+with the wall/emulated-cycle deltas.
+
+Measured between updates 1->2 (before any pacing change):
+
+```
+[sample] updates 1->2 samples=282 wall=9.316s cyc=22647808 g/s=0.008
+[sample]   tid=1 pc=0x0015FC10 22.0%   (GS register-mask bit dispatcher 0x15FB60 / 0x15FCB0)
+[sample]   tid=1 pc=0x0015FD80 14.5%
+[sample]   tid=1 pc=0x0015FCF0 11.3%
+[sample]   tid=1 pc=0x0015FD50  7.1%
+[sample]   tid=1 pc=0x001A35E4  6.0%   (app/frame loop)
+[sample]   tid=1 pc=0x00151F88  5.7%   (microkernel run loop)
+```
+
+So the EE main thread is not blocked on a VBlank wait; it is executing the `0x15FB60/0x15FCB0` GS-register mask
+workers at ~0.8 % of real time, and the app frame gets ~10 %. Improving the 60 Hz cadence alone cannot make that
+work finish faster, but it does stop all 60 Hz consumers from waiting on a clock that lags 100x.
+
+**Host-time VBlank (implemented in `EeScheduler::processDueDeadlines`).** When a `VBlankStart` event's host
+deadline has passed, it is treated as due even though its cycle deadline is still ahead, and the scheduler
+advances `m_eeCycle` to that deadline (`accountCycles`, chunked). This is scoped to the movie phase
+(`g_tolMovieUpdateTicks != 0`); forcing it during init (`TOL_HOST_VBLANK=1`) was measured to stop the boot before
+the loader started (`loader state=0 mainIters=0` at 184 s), so init keeps the pure cycle model.
+Disable with `TOL_NO_HOST_VBLANK=1`.
+
+Measured with scoped pacing (`logs/run272`):
+
+- `g/s` in the movie phase is **0.89-1.00** (real time), versus 0.008 before.
+- `0x206310` ran **21 times in ~233 s** (~1 per 11 s) instead of 2 times in 64 s.
+- The run then stopped with `Error during program execution: Unhandled SPECIAL instruction: 0xE at 0x3A001C
+  raw=0x0000000E`. `0x3A0000..0x3A0060` is a table of small integer constants (`00001FFF 0000000D ... 00003FFF
+  0000000E ...`), not code: this is a wild jump into data, i.e. a corrupted function pointer, and is the next
+  blocker to classify (pacing-induced vs. a movie-path defect newly reachable now that the phase runs).
+- `TOL_TRACE_PC` runs (`logs/run272`) still show `0x267CA0` decode = 0; only the movie-stage node runs.
+
+Next: rerun the same build without `TOL_TRACE_PC` and compare whether the `0x3A001C` stop persists (isolate the
+probe) and whether it is a `jr` target read from a table. The 21 movie-stage updates mean the phase now makes
+progress in wall time; the decode entry `0x267CA0` remains the gate.
+
+
+### 206.6 Regression and fix - black movie screen after the 0x2055B0 redirect
+
+The user reported the movie screen went black after the session-206 redirect. Cause: the visible opening-movie
+frame from session 204.5 was being presented by the `0x2055B0` fallback node loop itself (its per-iteration
+`vtable[+8]` / `vtable[+C]` calls plus `0x204ED0`). Redirecting that node to `0x206310` replaced the only
+presenting path with a state update that expects a decoded frame, and `0x267CA0` decode still never runs - so
+nothing was drawn.
+
+Fix: the redirect is now **opt-in** (`TOL_FALLBACK_REDIRECT=1`). Default behavior is the pre-206 presentation
+path again. Rebuilt and re-ran (`logs/run274`, `logs/run275`): the hold loop renders again (`loader state=1`,
+`mainIters` climbing, GIF submissions present, `g/s ~0.9`). Window captures are ambiguous because the captured
+SDL window is 1726x2124 and mostly UI/background; the reliable signal is that draw submissions returned
+(`gif=6` vs `gif=3` under the redirect).
+
+The 0x206310 redirect remains available as an experiment, but it must not be default until `0x267CA0` feeds it
+decoded frames.
+
+
+### 206.7 Loader-thread lifecycle measurement (2026-11-28, after 206.6)
+
+`TOL_TRACE_WAIT=1` now also wraps `0x152030` (thread setup) and `0x151E90` (green dispatcher/reaper) and logs
+any change of TCB `0x4079A0 +0x1F0` (`0x407B90`). Run `logs/run276`, 195 s guest, no crash:
+
+- `0x152030` is called 11 times; after the cards it repeatedly re-sets the loader handle
+  `a0=0x4079A0, a1=0x63D890`.
+- All 40 logged `0x165420` polls returned **1** with `st1F0=1 alive1AC=1` (transient 0 seen in earlier runs did
+  not occur). No `TCB4+1F0` change was logged.
+- `loader state=1, mainIters=990` climbing, `gif=6` (draws present), `g/s` 0.28-0.30.
+
+Conclusion: the fallback wait node is created by a **timing-dependent race** on the loader thread's `+0x1F0`
+byte (state 0 for one poll, then 1). Any extra work on the green dispatcher path (here the wrapper) perturbs the
+timing and the race disappears in that run. The fix must therefore not be another timing nudge: the poll
+`0x165420 -> 0x1521C0` must treat a TCB that was started and has a valid resume pc as alive even if the status
+byte is transiently 0, until the thread is genuinely in state 3 (the reaper clears it at 0x151F18).
+
+Planned change: track handles started by `0x1652A0/0x152030` in `startFix`; in the `0x165420` wrapper return 1
+when the handle is in that set and the TCB still exists with `+0x200 == id`, even if `+0x1F0 == 0`. Then the
+`FUN_00204690` loop waits instead of building the `0x3D4790` fallback, the main thread returns to the app frame
+(`0x166490 -> 0x199F40 -> 0x1B77F8`), and the service pump can drive `0x259500 -> ... -> 0x267CA0`.
+
+Verification: after that, trace `0x1B7688` / `0x259500` / `0x267CA0` / `0x12CB78` and the `[sample]` line; the
+milestone requires decode entries, not just `mainIters`.
+
+
+---
+
+## Session 207 (2026-11-28) - "start a new game": input path is wired, but the game never leaves the movie hold, so it never polls the pad
+
+### 207.1 Input path verified in the sdlgpu build
+
+`--gs=sdlgpu` does not initialise raylib, but it does not need to: the SDL backend has its own pad reader.
+
+- `src/runtime/main.cpp::pumpSdlGpuPresenter` -> `SdlGpuBackend::hostPadState` -> `SdlPadInput::read`
+  -> `ps2PadPublishHostState(held, pressed, sticks)`.
+- The guest's `scePadRead` stub -> `PSPadBackend::readState` (`thirdparty/.../lib/ps2_pad.cpp`) consumes it.
+- Default bindings (`SdlPadInput::PadConfig::defaults`): **Enter = Start, X/Space = Cross, C/Esc = Circle,
+  Z = Square, V = Triangle, arrows = D-pad, Q/E = L1/R1, Shift = L2/R2**, left stick W/A/S/D, right stick I/J/K/L.
+- `TOL_TRACE_PAD=1` (added to `readState`) logs the first read and every held-state change with the guest VSync
+  frame. `TOL_PAD_SCRIPT=<file|text>` replays `<frame> <BUTTON>[+...] [hold]`; `console/inputs/newgame.txt` is a
+  1000-event Start->Cross pulse train (every 12 VSync ticks) for this test.
+
+### 207.2 Measured result: the pad is never read
+
+In runs that reach the movie hold (`logs/run279` 300 s, `logs/run280` 500 s):
+
+- `scePadRead` was called **0 times** (`[pad] read` count = 0) even after two full 901-frame hold cycles.
+- The hold is `0x2055B0`: it re-enters after each 901-frame timeout (`[movie] ENTER #2`, `FRAME #1800`), so the
+  boot never reaches the title/menu. That is why no input can be given and a new game cannot be started.
+
+### 207.3 Debug skip attempts (all env-gated, default off)
+
+`TOL_SKIP_MOVIE_HOLD=1` was added to try to reach the title for input testing. Findings:
+
+- The check that matters is `0x1520F0` called from `ra=0x2057D8`; it reads TCB `0x4079A0 +0x1F2` (verified with
+  `[holdchk] tcb=0x004079A0 status1F2=0 ret=0`).
+- Writing that byte to 1 is not enough: the guest clears it (or the exit branch leads into the second render loop
+  at `0x205E6C`), and the 901 loop continues. Forcing `0x1520F0` to return 1 at that call site is implemented but
+  the test windows were dominated by run-to-run variance (one 150 s run stalled at `mainIters=164`, `g/s=0.004`,
+  before the hold started).
+
+### 207.4 Status
+
+- **Input: ready.** Nothing else needs wiring for a new game once the menu is reachable.
+- **New game: not yet reachable.** The game is in the movie-hold loop and does not poll the pad. The prerequisite
+  is the movie decode/exit (the `0x267CA0` blocker from session 206), or a correct skip of that hold.
+- Next concrete step: make the hold's normal exit happen (status/stream close) or replay the reference's
+  movie-stage path; only then run `TOL_PAD_SCRIPT=console/inputs/newgame.txt` and check for the first
+  `[pad] read` + a scene change (new game).
+
+
+### 207.5 Movie-skip stub test (2026-11-28)
+
+TOL_SKIP_MOVIE_HOLD=1 now replaces  x2055B0 with movieSkipStub (sets v0=1, returns to ra) instead of
+fighting the loop's state. Runs logs/run291 (190 s) and logs/run292 (410 s):
+
+- The movie hold is gone; the app frame runs (mainIters 1509 -> 4183, gif 18 -> 54, g/s ~0.9).
+- scePadRead was still called **0 times** over 410 s.
+- Conclusion: bypassing the node does not produce the title/menu; the movie completion is part of the boot
+  state machine. The pad is never polled because the game never reaches the menu, not because input is missing.
+- The skip stub stays env-gated and test-only.
+
+Next: find the first pad poll (scePadInit/scePadRead) in the reference and confirm the port's path
+(EE libpad stub vs IOP padman RPC). If the title requires the movie to finish, the movie decode/exit remains the
+gate; skipping the node is not a substitute.
+
+### 207.6 Option 1 started: the CRI dispatch table is now populated, and the slot-5 pump runs
+
+The service table is **0x49C6A0** (earlier I read 0x4AC6A0 by mistake). After invoking the next-phase
+initializer 0x2533D0 (test override TOL_HOLD_PHASE=1), the registrations run:
+
+`
+[pump] idx5: 00198230/00000000 00259480/00000000 ...
+`
+
+- 0x2533D0 entered 2x, 0x1982A0 5x, 0x1B7378 6x: the callbacks are registered.
+- The queued  x1B7688(a0=5) pump executes 400+ times ( x1B7688 enter a0=5 ra=0 sp=...).
+- Slot 0 (0x198230, the CRI server pump) does not return, so the table loop never reaches slot 1 (0x259480).
+- Calling slot 1 directly (TOL_HOLD_SLOT1=1) enters 0x259480 40x, but 0x259780 still only runs twice (the
+  early-boot path). 0x259480 calls 0x199780, which is just *(0x3942C4) != 0; both of its branches call
+  0x259780 at 0x2594c0 / 0x2594d8, so either the call is emitted as a direct C++ call (invisible to
+  TOL_TRACE_PC) or 0x259588 on the other branch diverts.  x3B9A0C == 1 was verified at the hold.
+
+- Decode entries ( x267CA0,  x12CB78,  x128408) remain 0 in the visible trace; the screen is still the
+  hold image.
+
+Next: determine whether FUN_00259780 is reached from 0x259480 by a direct call (the trace hook cannot see it)
+by checking a side effect inside 0x259780, or hook 0x259588 and 0x3942C4. If 0x259780 runs, the remaining gate is
+the mode/range checks inside it (session 205: [0x3B9A0C] == 1, 0x258DD8, 0x2596B8) before 0x2598E8 -> 0x267CA0.
+
+### 207.7 CRI server pump traced to the movie object state machine
+
+Continued from 207.6. The CRI dispatch table (0x49C6A0) is index 5:
+slot 0 = 0x198230 (CRI server pump), slot 1 = 0x259480 (movie update).
+
+Progression with TOL_HOLD_PHASE + TOL_HOLD_SLOT1 (call 0x259780 directly):
+
+- 0x259780 -> 0x2533A8/0x258DD8/0x2596B8 all run.
+- 0x259848 is the per-entry gate. Requirements: mode==1, a0!=0, [a0+4]==1, 0x259A30()!=1,
+  0x259AD8()!=1. Only entry 0x3B9A7C has [+4]=1; 0x259A30 returned 0 (pass), 0x259AD8 returned
+  [0x3B9A10+0x24] = [0x3B9A34] = 1 = [entry+4], so it skipped 0x2598E8.
+- Reference (PCSX2 at the movie): [0x3B9A34] = 0 while mode=1; the port had 1. TOL_HOLD_CLEAR24
+  forces 0x259AD8 to return 0. Then **0x2598E8 runs**: it writes [0x3BB060]=0x3B9A7C and calls
+  0x2684C0 -> 0x268570. This is the first time the chain reached the scene/movie layer.
+- 0x268570 then stops: it requires [movieObj+0x48] in 1..4 and [movieObj+0x44] != 0, where
+  movieObj = [device+0x40]. Reference movie object 0xB64A40 has +0x44=0 (one-shot pending, already
+  consumed) and +0x48=4. TOL_HOLD_MOVIEOBJ sets +0x44=1/+0x48=4 on [0x3BB060]+0x40; 0x268570 still
+  does not call 0x268688, so the object reached there is not the one the reference updates (or the
+  pending flag is consumed/cleared before the call).
+- 0x268688/0x2686B0/0x26DD48/0x264AE8/0x267CA0 remain 0.
+
+Next: instrument 0x268570 entry (a0, [a0+0x44], [a0+0x48]) on the port and read the same in PCSX2 at a
+movie frame; set the pending/state on the actual object, then confirm 0x268688 -> 0x26DD48 -> 0x264AE8 ->
+0x267CA0 and the first IPU decode. The movie object's per-frame pending flag is the current gate.
+
+### 207.8 Movie object traced; last gate is the stream picture-slot count
+
+Tracing the actual object passed to 0x268570 (a0=0x00B64A40, the same address as the reference):
+
+- 0x268570 gate: [+44] pending (set 1) and [+48] state (reference 4) -> with TOL_FIX_570 it passes and
+  calls 0x268688 -> 0x2686B0 (0x26DD48 is a direct tail call).
+- 0x261C28 gate: flag[5] at obj+0x9B4 (reference = 1) -> setting it lets 0x261C10 -> 0x262060 -> 0x262870 run.
+- 0x262870's command state machine was bypassed by calling 0x264AE8(movieObj) directly.
+- 0x264AE8 calls 0x264D68; **0x264D68 returns -1** every time:
+  - [stream+0x160] (where stream = [movieObj+0x1C70] = 0xB66A80 in the reference) is 0 in BOTH sides.
+  - then 0x266540 returns 0 -> -1.
+- 0x266540 needs [stream+0x168] > 0 (number of picture slots) and scans slots at stream+0x16C, stride 0xDC.
+  Reference: [0xB66BE8] = **2** (two picture slots; slot 0 = 0x926100, slot 1 = 0xA3E140 region).
+  The port's stream has no slots, so 0x266540 returns 0 and 0x267CA0 is never called.
+
+The chain is now: hold pump -> slot 1 -> 0x259480 -> 0x2598E8 -> 0x2684C0 -> 0x268570 -> 0x268688 ->
+0x26DD48 -> 0x261C28 -> 0x262060 -> 0x262870 -> 0x264AE8 -> 0x264D68 -> (blocked) 0x266540 -> 0x267CA0.
+
+Next: initialize the stream's picture slots (+0x168 count = 2, +0x16C stride 0xDC with the two picture buffers)
+the way the reference stream open does, or find the setup function that fills them and make it run; then
+0x266540 returns 1 and 0x267CA0 decodes the first frame.
+
+### 207.9 Phase 0-3 implemented: picture slots installed, 0x267CA0 runs for the first time
+
+Phase 0 (object map, PCSX2 at the movie):
+- movieObj 0xB64A40, [movieObj+0x1C70] = 0xB66A80 (matches the port)
+- 0xB66A80: +0x0 = 0x4E4840 (CRI ctx), +0x30 = 0x926100, +0x34 = 0xA3E140
+- +0x160 = 0, +0x164 = 0, **+0x168 = 2**, +0x16C = 2, first slot at +0x16C (stride 0xDC)
+
+Phase 1/2: the direct parser call  x12B290(0xB66A80) hangs inside 0x12BA38 waiting for bitstream
+data, so the Phase-3 fallback was used instead (TOL_SLOT_COPY=1):
+- copies the reference block state+0x160..+0x340 (480 bytes) into the player state;
+- frees slot 1 (state+0x16C+0xDC) because the snapshot had both slots busy.
+Result (logs/run318):
+- pic168=2 pic16C=2, ptr30=0x926100 (matches the reference)
+-  x266540 returns a slot,  x264D68 returns **0**
+- ** x267CA0 enters** (a0=0, a1=0x63DA30, a2=0x1F9BF60, a3=0xB64A40) and ** x12CB78 enters**
+  (a0=0xB67A70, a1=0xA3E140, a2=0x460) � the decode chain is reached for the first time.
+
+Phase 4 blocked: after the first 0x12CB78 the game stalls (mainIters frozen at 485, g/s ~0.34),
+i.e. inside  x12C2D8 -> 0x12BA38 parsing the sequence header: the CRI ring at
+0x926100..0xA3E140 is not being fed/advanced. 0x12CE60/0x128408 are never reached.
+
+Next: feed the CRI bitstream ring (or initialize the read/write pointers and data from the loaded
+movie buffer) so the header parser completes; then 0x128408 decodes frames.
+
+### 207.10 CRI ring traced: the reference ring is ALSO empty at the first 0x12CB78
+
+Ring probe (TOL_TRACE_RING=1) at the first decode call, port (logs/run319) vs PCSX2 (break at 0x12CB78):
+
+| field | reference | port |
+|---|---|---|
+| 0x12CB78 a0/a1/a2 | 0xB67A70 / 0xA3E140 / 0x460 | same |
+| data at 0xA3E140 | all 00 | all 00 |
+| 0x764800 (a0+0x40 buffer) | callback table (0x2677A8...) | same layout |
+| state 0xB66A80 +0x30/+0x34 | 0x926100 / 0xA3E140 | 0x926100 / 0xA3E140 |
+
+So at the first call the ring is empty on both sides: the sequence-header bytes arrive later through the CRI
+streaming reader, not synthetically. The port reaches 0x267CA0/0x12CB78 (thanks to the slot copy) but no
+streaming reader fills 0x926100..0xA3E140, so the parser has no data and the movie stalls (IPU busy, mainIters
+frozen).
+
+Next: wire/preload the CRI stream so the ring is filled:
+1. Find where MOVIE.AFS is read in the port (the IOP/CRI read path; session 189/196 cover the ADXF pump) and
+   why it does not land at 0x926100.
+2. Alternatively preload the AFS member into 0x926100 and set the read/write cursors, then re-run with the slot
+   copy and confirm 0x12CE60/0x128408 decode.
+3. Only then does the intro play to the title.
+
+### 207.11 CRI ring source traced: the data is DMA'd by the IOP, and the port never requests it
+
+Trace results:
+
+- The port opens \\AFS\MOVIE.AFS;1 (DVCI) but reads only sector  x700000 (the AFS header, 1 sector,
+   x00391140). No movie member read follows ([fileio] gamefile read after that are SYS_REG/FIELD/SND assets).
+- In PCSX2 at movie start ( x267580): the ring  x926100 is still all zero; the player points at the
+  1.3 MB decode buffer  x764800..0x8A2040 and the ring  x926100..0xA3E140.
+- A CPU **write watchpoint on  x926100** during the movie records **0 hits** on the EE: the ring is written
+  by **IOP-side DMA**, not by EE code. That is why the port's EE side sees zeros.
+- FUN_00265688 (movie start caller) creates the player stream via FUN_0024FBE0 / FUN_0024D5F0 with the
+  reader/error callback  x265C00, and configures it from the globals  x4E8848..0x4E88B0 (file id/offset/size).
+  The read itself is the IOP CD/DVCI path.
+
+Conclusion: to fill the ring the port must issue the movie member read through the IOP/CD and DMA it into
+ x926100. The EE restart (slot copy) gets  x267CA0/0x12CB78 running, but with no DMA the parser has no data.
+
+Next: find the SIF/CD read request the CRI stream issues for the MOVIE.AFS member in the port (the [adxf]
+trace shows only SYS_REG/MAP; the movie uses the CRI/Sofdec file path), implement/route it to the IOP, and
+verify the DMA lands at  x926100.
+
+
+### 207.12 Movie bitstream path traced to the IPU; host IPU feed hook added
+
+New measurements and code (all env-gated, default behaviour unchanged):
+
+- The parser 0x12CB78 -> 0x12C2D8 -> 0x12BA38 spins in an inner loop:
+  while (0x1297A0(state,0x18) != 1) 0x129830(state,8);
+  0x1297A0/0x129830 issue IPU_CMD = 0x40000000 | nbits (VDEC) and poll IPU_CMD/IPU_BP via
+  0x129538. So the port blocks because the **IPU input FIFO has no bits**, not because of the ring.
+- 0x129538 watches REG_DMAC_4_IPU_TO_QWC; when BP shows < 0x20 bits and QWC==0 it calls 0x12CDE8
+  (the stream refill callback). QWC is DMA channel 4's qword count.
+- ps2_ipu.cpp now has a host-file-backed IPU_TO source (test hook, see ps2_ipu.h):
+  host_stream_open(path, offset) / host_stream_close(); while open, channel 4 ignores MADR/chain
+  tags and pulls 16 bytes sequentially from the file. Env: TOL_IPU_HOST_STREAM=1,
+  TOL_IPU_HOST_FILE (default data/CD/AFS/MOVIE.AFS), TOL_IPU_HOST_OFFSET (default 0x800).
+  The pull is checked before g_dma_in_active/CHCR, so a guest BCLR/reset does not stop the feed.
+- MOVIE.AFS TOC: 22 members; member 0 at 0x800, size 0x399B000 (60,403,712), starts with a valid
+  MPEG-2 pack header  0 00 01 BA. logs/ref_slots/movie_chunk.bin is its first 0x118040 bytes.
+- Reference: 0x926100..0xA3E140 is 0x118040 bytes = **two 640x448x2 frame buffers + 0x40** (a picture
+  buffer), not the compressed bitstream. The 1.3 MB stream buffer is 0x764800..0x8A2040 (data at
+  +0x19A0). At the first 0x12CE60 the reference ring is zero and D4 is idle; the stream is fed later.
+- The port's movie pump lives in movieFrameProbe, installed on  x204ED0 (one iteration of the
+  0x2055B0 wait loop). It runs **once** in practice, so the queued 0x264AE8 runs once and blocks in
+  0x12C2D8; mainIters freezes (485). With TOL_FALLBACK_REDIRECT=1 the reference update 0x206310 runs
+  (14x) and the game advances (mainIters 1485) but never reaches 0x12CB78/0x12CE60/0x128408; the window
+  is black/teal, not the title.
+- IPU init commands (SETIQ 0x5, SETVQ 0x6, SETTH 0x9) do appear, so the sequence header is parsed when
+  the game submits it; the missing piece is a continuous picture bitstream and a per-frame movie pump.
+- TOL_IPU_CMD_TRACE=1 now enables the built-in per-command trace (ipu_trace.txt, cmd/data/ctrl/bits/
+  func/ra) which was previously unreachable (g_ipu_trace was never set).
+
+Next: (a) drive 0x264AE8 every frame from the scheduler's host VBlank instead of the 0x204ED0 wait node,
+with TOL_IPU_HOST_STREAM on, and check FDEC (op 4) in ipu_trace + a port screenshot; or (b) implement the
+IOP-side CRI/ADXF member read (option 1) so the game's own flow fills the stream.
+
+
+### 207.13 Per-frame movie pump implemented; decoder confirmed on real MOVIE.AFS; title still not reached
+
+Implemented (all env-gated, default behaviour unchanged):
+
+- EeScheduler::setHostFrameCallback + m_hostFrameCallback, invoked once per VBlankStart at the end of
+  the VBlank handler and only when no invocation is already pending (same contract as TOL_VBLANK_PUMP).
+- TOL_MOVIE_PUMP_FRAME=1 installs a per-frame pump from 	ol_overrides.cpp:
+  moviePumpBootstrap() (slot block when [state+0x168]==0, 0x3BB2C0 active flag, host IPU stream open,
+  D4 re-arm) then queues  x264AE8(a0=gMovieObj) at most every other VBlank, never while PC is in
+  0x12A000..0x134000.
+- Host IPU stream now respects QWC: each D4 start delivers one chunk (0x4000 qwords = 256 KiB), then
+  completes the channel via dma_finish_external_ipu(4); the next frame re-arms and the file cursor
+  continues, so the decoder sees a continuous stream in ring-sized pieces.
+- Added TOL_IPU_HOST_LENGTH (0 = whole file) to cap the host stream.
+
+Measured (logs/run340, run341):
+-  x264AE8 entered/exited **40 times** (per-frame pump works and returns).
+-  x267CA0/ x12CB78/ x12C2D8 reached once; inside that one call the guest issued **1.5-1.66M IPU
+  commands**, all FDEC (op 4) with SETIQ/SETVQ/SETTH, i.e. the guest's software MPEG decoder consumed real
+  MOVIE.AFS bytes (4,851 start codes: 186 pack, 944 PES, 115 pictures per ~2.15 MB).
+- FDEC here is the libmpeg **bit-fetch window** (exec_fdec = skip c&0x3F, peek 32, commit), not a
+  macroblock decoder; the guest does its own VLC/IDCT. No IDEC/BDEC and no IPU_FROM (D3) start, so the
+  output is never written to the picture buffer by the IPU model.
+- After the first chunk completes, the remaining 39  x264AE8 calls return early:  x264D68 cannot hand
+  out a new picture (slots consumed, [state+0x160]==0 and 0x266540 null), so no frame is presented and
+  the GS stays black (gif ~6, mainIters frozen at 458).
+- Movie-skip test (TOL_SKIP_MOVIE_HOLD=1, logs/run342, PrintWindow capture): window is fully black at
+  110 s and 130 s, mainIters 847, no scePadRead. The title is **not** reached by skipping the hold node.
+
+Remaining blockers for title playback:
+1. The reference movie node 0x206310 is not dispatched by the port's scene flow after the cards (vtable
+   guard keeps 0x3D47D0 but the node update does not run), so the game's own 0x265688/0x267580 stream
+   setup and CRI read never happen.
+2. The picture-slot handoff (0x266540/0x264D68) does not recycle slots in the port, so even the forced
+   decode only produces one chunk.
+3. IOP-side CRI/ADXF read: still not implemented. [adxf] only opens SYS_REG/MAP; no gamefile read for
+   a MOVIE.AFS member is issued. sceCdRead is never called during the movie.
+
+Next: (a) make 0x206310 dispatch every frame (scene-node/vtable path) so the game's own movie stream setup
+runs, or (b) serve the CRI member read at the 0x19xxxx ADXF/stream layer from the host, then feed the
+bounded ring the game expects.
+
+
+### 207.14 Window size restored; reference movie node dispatched per frame; real movie setup now runs
+
+Window size:
+- No commit ever changed the sizing formulas: initialWindowSize (src/runtime/main.cpp) and
+  SdlGpuBackend::openWindow (sdlgpu_backend.cpp) both came from the skeleton commit 580cc0d unchanged
+  (git log -L 58,68:src/runtime/main.cpp and git log -S "usable.h * 0.8" show only that commit).
+- The wrong size was persisted state: %APPDATA%\TOLRecomp\TOLRecomp\settings.ini had
+  [window] width=1726 height=2124 (written 2026-11-23 19:53 by the F1 resize handler; a portrait size,
+  not 4:3). initialWindowSize honours any saved size >= 320x240, so it overrode the code default.
+- Reverted: backup at settings.ini.bak-20261129, width/height set to 0. Verified the window is now
+  **1278x985 outer / 1280x960 client** (the code's 4:3 max(448, usable.h*0.8) default).
+
+Reference movie node per frame:
+- TOL_MOVIE_NODE_FRAME=1 (with TOL_MOVIE_PUMP_FRAME=1) dispatches the reference movie-phase node
+   x206310(a0=0x63D890) from the scheduler per-VBlank hook, alternating with the movie update
+   x264AE8. It also resolves the movie object lazily from the known 0xB64A40 (+0x1C70 valid state),
+  because the reference path 0x265688/0x267580 bypasses 0x268570 so gMovieObj stayed 0.
+- Back-off: the hook reads ps2x::ipu::command_count(); while the counter advances it does not queue
+  (0x12C2D8 is a deep call and each queued invocation adds an EE invocation-stack frame). It refills only
+  after 20 idle VBlanks, and skips while PC is in 0x12A000-0x134000 / 0x1B0000-0x1C0000 /
+  0x24C000-0x280000 / 0x300000-0x310000. This removed the "EE invocation stack space exhausted" death.
+- Verified (logs/run345-346): 0x206310 ran 15-41x; the real setup chain ran exactly as the reference:
+  0x265688(a0=0xB64A40) -> 0x267580(a0=0xB64A40) -> 0x12BED8(a0=0xB67A70, buffer 0x764800, size 0x13D800).
+  With the host IPU stream, the guest software decoder consumed **1.6-1.65M IPU commands** (FDEC bit
+  window) with no crash.
+- Still black and title not reached: the decode entry 0x128408 never runs; 0x12C2D8 stays in the
+  bit-parse scan (no IDEC/BDEC, no IPU_FROM). Movie-skip run to 280 s (logs/run350) still shows no title
+  (mainIters 2506, g/s ~1.0).
+
+Not yet done: IOP-side CRI/ADXF read.
+
+---
+
+## Session 208 (2026-11-29) - BOOT SPEED MEASURED, TWO DEFECTS FIXED: the slowdown is CPU-bound guest execution, not FPS and not blocking. The guest executes ~250k safe points/s at ~4 us of host time each; the runtime hook is 1.25 % of that (50 ns/call), so the cost is in the recompiled code and the emulated clock dilates correctly to preserve guest behaviour. Fixed: two `std::getenv` calls that sat on every guest backward edge (1.7x on the pre-loader phase) and three subsystems that were compiled with no optimisation flag at all.
+
+### 208.1 Corpus correction (read before touching anything)
+
+`build/tol2/CMakeCache.txt` has `TOL_GENERATED_DIR = data/output_dense` (13,519 units). Session 198's note
+"`data/output_dense` is deleted, the live corpus is `data/output_fixed`" is **wrong today**; `output_dense`
+exists (13,519 `.cpp`, dense per-instruction `case` lists) and is what `build/tol2` builds. All numbers below
+are `output_dense`.
+
+### 208.2 Baseline (default build, 240 s, `--gs=sdlgpu`, `console/runs/20261129T133205Z.log`)
+
+The window presents once per guest VBlank (`ps2_runtime.cpp:3450`), so **displayed FPS = 60 x g/s**; `presents`
+in `[turncost]` is the presenter *loop* rate (~500/s), never a frame count.
+
+| phase | wall | g/s | FPS | guest/pace/pres | entries/s | loader |
+|---|---|---|---|---|---|---|
+| 0 - 5.2 s | 5.2 s | 0.035 | 2.1 | 93.2 / 0 / 6.8 | 6 | - |
+| 5.2 - 71.1 s | 65.9 s | 0.009 | 0.6 | 98.1 / 0 / 1.9 | 375 | 0 |
+| 71.1 - 100.3 s | 29.2 s | 0.007 | 0.4 | 98.5 / 0 / 1.5 | 1936 | 1 |
+| **101.1 - 199.2 s** | **98.1 s** | **0.979** | **58.7** | **98.8 / 0 / 1.2** | **2198** | **1** |
+| 199.2 - 238.9 s | 39.7 s | 0.38 | 23 | 99.4 / 0 / 0.6 | 1778 | 1 |
+
+Whole run: PASS, g/s median **0.007** (0.4 fps), min 0.004, max 1.020; guest 99.4 %, paceWait 0.0 %,
+presenter 0.6 %; 510,103 guest entries; **gsw=0, gif=6** in 240 s; loader state 1, mainIters 1047.
+
+Three conclusions, all measured:
+
+1. **Not a renderer problem and not blocking.** Zero GS register writes and six GIF packets in 240 s, paceWait
+   0 %, presenter 0.6 %. The EE host thread is 0.93 of a core (measured against `TotalProcessorTime`).
+2. **The clock already tracks real time whenever the guest blocks** (98 s of the run at 0.98 g/s). That is
+   `waitForEvent` jumping to the next deadline unpaced. The pathology is only the phases where the guest never
+   blocks.
+3. Therefore "low FPS" and "slow progression" are one cause: the presented frame rate *is* the dilated guest
+   frame rate.
+
+### 208.3 Where the per-safe-point time goes (measured, not assumed)
+
+| measurement | value | instrument |
+|---|---|---|
+| guest safe points | 16.12M then 17.82M per 130 s (124k-137k/s) | `TOL_PCHIST` |
+| cycles charged per safe point | **27.3** (model charges 32/edge + 8/call, so the model is right) | cyc / n |
+| host time per safe point | 8.06 us before the fix, 7.30 after | wall / n |
+| `EeScheduler::checkpointDue` cost | **46-54 ns/call = 1.25 % of wall** | new `TOL_PROBE_CKPT_CYCLES` |
+| preemptions | 283 in 45 s, dcyc avg 1.46M cycles, all on VBlank boundaries | `TOL_TRACE_PREEMPT_DETAIL` |
+| `std::getenv` | **3.56 us/call** standalone (114 env entries); ~0.6 us in situ | microbenchmark + A/B |
+| host CPU | Ryzen 5700X 3.4 GHz, 15.6 G simple ops/s, not throttled | ALU benchmark |
+| host threads | EE 0.93 core; second thread at `Highest` 0.73 core (`--mute` does not change it) | `Get-Process` |
+
+Time-weighted guest profile (new `TOL_SAMPLE_MOVIE=<seconds>`, 125 s): **flat** - top-10 sites are only 55 % of
+the time, the largest single site 4.1 %. In descending order `FUN_001a3558`/`FUN_001a1498`/`FUN_001a35f0`
+(~12 %), `FUN_00349c00` (~16 % across four offsets, the container walk), `FUN_0015fb60`/`FUN_0015fcb0` (~14 %,
+a device bit-set dispatcher), `FUN_0027b390` (~4 %, the 60 Hz poller). The count-weighted histogram
+(`TOL_PCHIST`) had ranked LZSS (`FUN_001f74e0`, 14 %) and the libc block copy (`0x109144`, 11 %) first - both
+are **real work**, so an idle-skip would have skipped asset loading. This is why the two instruments disagree
+and why the time-weighted one is the right one.
+
+Codegen is not 100x either: one hot generated TU (`FUN_001f74e0`, 144 guest instructions) compiles to 3,779
+machine instructions, i.e. ~5-10 host instructions per guest instruction at `-O2`.
+
+### 208.4 Fixed this session
+
+**F1 - `getenv` on the per-edge path (default on, unconditional).** `PS2Runtime::eeCheckpointDue`
+(`ps2_runtime.cpp`, `TOL_TRACE_SPIN`) and `EeScheduler::checkpointDue` (`EeScheduler.cpp`,
+`TOL_NO_CKPT_FADE`) read the environment on every guest backward edge and on every inter-function transfer.
+Both are now `static const bool`; exact, because nothing in the process calls `setenv`/`_putenv`.
+
+| measurement | before | after |
+|---|---|---|
+| loader state 1 first reached | 71.1 s | **40.4 s** |
+| loader state 3 first seen (a 0.4 s transient, not completion) | never in 240 s | **62.1 s** |
+| real-time window (g/s ~1.0) starts | 101.1 s | **62.1 s** |
+| 240 s end state | mainIters 1047 | mainIters 1095 |
+| g/s median | 0.007 | 0.010 |
+
+That is **1.7x on the pre-loader phase** and ~39 s off the wall time to the loader. It is not 5x: the honest
+in-situ delta is ~1.2 us of an ~11 us edge (~11 %), not the 88 % a naive division of an instrumented run
+suggested (retracted below).
+
+**F2 - three subsystems were compiled with no optimisation flag.** `ninja` FLAGS showed `ps2_iop` (the whole
+IOP LLE interpreter, 17 TUs), `src/gfx/**` (GS state/transfer/sdlgpu) and `src/runtime` (`main.cpp`,
+`tol_overrides.cpp`) built as `/EHsc -std:c++20 -MD`, which is clang-cl's **-O0 default**. `ps2_runtime` and the
+13,519-TU corpus are `/O2`. All three now get `-O2 -fno-strict-aliasing -fwrapv` (the corpus's own flag set);
+the corpus is untouched, so no 13.5k-TU rebuild.
+
+Measured effect on this phase: **none** (identical g/s, entries and mainIters over equal 130 s runs). It is
+kept because the IOP and the GS layer are on the critical path of the *later* phases (file/RPC service, scene
+draws), which this session did not reach. It is a correctness-of-build fix, not a speed result.
+
+### 208.5 Instruments added (all env-gated, inert by default)
+
+| tool | what it answers |
+|---|---|
+| `tools/turncost.py [--compare]` | per-phase wall/g/s/FPS/split/entries/GS rates from the always-on `[turncost]` line; `--compare` for before/after |
+| `tools/sample_profile.py` | time-weighted guest-PC profile from `[sample]` lines, resolved to functions through `config/map.csv` (label rows folded into their function) |
+| `tools/env_audit.py scan|hot|refs|classify` | every `getenv` site, hoisted or not, sense, hot-path flag, external references, categories A-F |
+| `TOL_SAMPLE_MOVIE=<seconds>` | the sampler now profiles **any** phase, not only the movie stage, sampling every run-loop turn |
+| `TOL_PROBE_CKPT_CYCLES=1` | average nanoseconds inside `checkpointDue` - the measurement that cleared the runtime |
+
+### 208.6 Environment variable audit (264 variables, 550 sites)
+
+Full table: `docs/env-vars.md` (generated, with the removal protocol). Categories: **A** required 75, **B**
+active debugging 109, **C** development only 26, **D** obsolete 0, **E** redundant 0, **F** potentially
+dangerous 54.
+
+- **Removed this session: none.** The audit deliberately makes no obsolescence claim: `TOL_GS_WORKER` and
+  `TOL_GFX_NO_WINDOW` are indistinguishable from a dead switch under any static rule and are load-bearing.
+- **Changed:** `TOL_TRACE_SPIN` and `TOL_NO_CKPT_FADE` hoisted out of the per-edge path (F1). They keep working.
+- **The actionable subset is the 24 per-call sites** (`env_audit.py hot`): `TOL_CLEAR_SLEEPFLAG` (per dispatch),
+  `TOL_GS_TAG_GUARD` / `TOL_TRACE_SPRINJ` / `TOL_TRACE_OSEQ` / `TOL_TRACE_GSIMAGE` / `TOL_TRACE_GSIMGDBP` (per
+  GIF packet), `TOL_TRACE_BATCH` (per draw batch), `TOL_TRACE_GSPRESENT` (per present), and the
+  `processDueDeadlines` group. Each is a 3.6 us tax on the path that runs it.
+- **Default-on opt-outs are category F and must never be flipped silently:** `TOL_NO_FIBER_PREEMPT`,
+  `TOL_START_FIX`, `TOL_VT_FIX`, `TOL_NO_HOST_VBLANK`, `TOL_NO_HOLD_PUMP`, `TOL_FIX_570`.
+
+### 208.7 Retractions and corrections (all measured this session)
+
+- **Retracted: "88 % of every edge is getenv."** That came from dividing a `TOL_PCHIST` run (whose own probe
+  perturbs) rather than from an A/B. The in-situ A/B is ~1.2 us for both calls; the gain was 1.7x, not 5x.
+- **Retracted: "the runtime hook is the cost."** `TOL_PROBE_CKPT_CYCLES` measures 46-54 ns/call, 1.25 % of wall.
+- **Retracted: "the guest is preempted on every edge."** 283 preemptions in 45 s, 22,000 edges between them.
+- **Retracted: "the cycle model undercharges."** It charges 27.3 cycles per safe point against a nominal 32.
+  `TOL_EE_CYCLE_SCALE=8` does reach g/s 0.92, but `mainIters` falls from 460 to 40: the guest takes its timeout
+  paths and stalls. Inflating the clock is not a fix; the clock is *right*, the host is too slow.
+- **Corrected: the guest's cooperative switch `0x15231C` is not a plain `jr $ra`.** Ghidra: it is
+  `SaveThreadContext` - saves v0-v1/a0-a3/s0-s7/sp/s8/gp/ra (16 qwords), f0-f31, hi/lo and SA into the TCB, sets
+  `TCB+0x1AC = 1`, then `jr *(TCB+0x1A8)`. The `[yield]` probe shows it switching to itself
+  (`cur=0x00407790 alive_before=0 alive_after=0`), i.e. no other TCB is alive. Any future idle-skip must be
+  keyed on this real semantics, not on the "no-op yield" description.
+- **Corrected: session 206.3's "yieldQueueFix is opt-in `TOL_YIELD_XFER=1`"** - the code reads
+  `getenv("TOL_YIELD_XFER") == nullptr`, so it is **default on**.
+- **New defect, not speed-related:** VU1 executes garbage microcode from the first frames
+  (`[VU1 reserved lower] pc=0x2020 instruction=0xfffffffb` at cycle 8330). Separate from this session's work.
+
+### 208.8 Where it stands, and the exact next measurement
+
+The boot reaches the same place it did before (three cards, then the movie-hold node), but the CPU-bound
+pre-loader phase is **~1.7x faster** (loader start 71.1 s -> 40.4 s). `state=3` at 62 s is a transient visit, not
+loader completion - do not read it as one (a 107 s verification run ends at `state=1 mainIters=459`, the same
+place a 130 s run reached before the fix). The title screen is still gated by the functional
+movie blocker of sessions 205-207, unchanged.
+
+The open question is the remaining ~40x: 4 us of host time per guest safe point, of which the runtime is 1.25 %
+and the rest is recompiled code at ~5-10 host instructions per guest instruction. That combination does not
+close arithmetically (it implies ~90 host cycles per emitted instruction), so one measurement is missing:
+**a host-IP profile.** `tools/sample_profile.py` reads guest PCs; the next step is to sample the EE thread's
+host RIP (`SuspendThread` + `GetThreadContext` in `src/runtime/main.cpp`, thread id published from
+`ps2_runtime.cpp` as a file-scope atomic) and symbolise it, which needs a PDB: `build/tol2` currently has none
+(no `/Zi`), so add `-gcodeview -g` to the corpus and runtime flags on the next full rebuild and map RIPs to
+functions instead of guessing.
+
+Do not re-investigate: the three-card path, the movie object map, the scene heap, `0x204690`'s branch
+structure, or the `0x3D47D0` construction.
+
+---
+
+## Session 209 (2026-11-29) - DEBUG BUILD + HOST-IP PROFILE: the boot time is dominated by `std::getenv` calls on the guest transfer/edge path, caught in the act by sampling the host RIP. Fixed three more sites (3.1x median g/s over the session baseline); a systematic sweep of the whole class regressed the boot and was reverted, so the remaining sites need bisecting.
+
+### 209.1 Debug symbols (full rebuild)
+
+`TOL_GENERATED_OPTFLAGS` was `-O2 -g0 ...`, so the corpus carried no debug info and the link produced no PDB.
+Now `-O2 -gcodeview -msse4.1 -fno-strict-aliasing -fwrapv` for the corpus, `-gcodeview` for `ps2_iop` /
+`src/gfx` / `src/runtime`, and the `tol` target links `/DEBUG /PDB:.../tol.pdb /MAP:.../tol.map`.
+Result: 13,559 TUs rebuilt; `tol.pdb` 475 MB, `tol.map` 7.7 MB (54,946 public symbols with absolute VAs, so an
+address stays resolvable even where a library has no CodeView - e.g. `ps2_runtime`).
+Build cost ~35 min. Two link failures on the way, both fixed: `duplicate symbol: PlaySound` (linking `winmm`
+explicitly puts its import thunk ahead of raylib's own `PlaySound`; winmm is already on the line transitively)
+and a lost `+` in a link option.
+
+### 209.2 The profiler (`src/runtime/host_profiler.cpp`, `TOL_SAMPLE_HOST`)
+
+Samples the **host RIP**, which is the only thing that can separate the emitted per-instruction `ctx->pc`
+store from the runtime call behind it - the generated code writes `ctx->pc` before every guest instruction, so
+a guest-PC sample always reports the next guest instruction whatever the host is doing.
+
+    TOL_SAMPLE_HOST=1              sample every 1 ms
+    TOL_SAMPLE_HOST_REPORT=30      report every N s (cumulative, per thread)
+    TOL_SAMPLE_HOST_TID=<tid>      pin to one thread instead of picking the busiest
+
+Design points that mattered: it suspends the target and **allocates nothing and takes no lock** while it is
+suspended; it re-picks the busiest thread every 2 s; every sample is tagged with its thread id; and the report
+is grouped per thread (an aggregate top-N is dominated by whichever thread won the last window and names
+neither). `tools/hostprof.py` reads it and resolves through the PDB, falling back to `tol.map`.
+
+Two bugs in my own sampler had to be fixed before its output was trustworthy, and both are worth remembering:
+the first version re-picked **only while no thread had been chosen**, so it profiled whatever was busiest in
+the first two seconds of the boot and ignored every later phase; and the untagged histogram blended two
+near-equally busy threads into one meaningless list.
+
+### 209.3 What the profile found
+
+With the debug build, the EE thread (identified by `PS2Runtime::dispatchGuestBranch` appearing in its samples)
+spent **71 % of its time at a single instruction inside `ucrtbase`'s `strchr`** (offsets +0x3C3..+0x3ED, one
+tight scan loop), with `strnicmp` and `RtlEnterCriticalSection` beside it and only ~1 % in `tol.exe`. Verified
+by parsing `ucrtbase.dll`'s export table: those RVAs really are inside `strchr`, not a mis-resolved neighbour.
+
+That signature is the UCRT **environment scan inside `std::getenv`**. The callers, in order of discovery:
+
+| site | why it ran per call |
+|---|---|
+| `PS2Runtime::dispatchGuestBranch` - `TOL_CLEAR_SLEEPFLAG` | a *value* read (`const char *const s = getenv(...)`) evaluated on every inter-function transfer |
+| `PS2Runtime::dispatchGuestBranch` - `TOL_TRACE_DISPATCH` | **the counter guard was inside the guarded block**: `if (sDispatchLogs < 4000 && getenv(...)) { ++sDispatchLogs; }`. With the variable unset the counter never advanced, the condition stayed true, and the environment was scanned on every transfer, forever |
+| `EeScheduler::checkpointDue` - `TOL_NO_CKPT_FADE`, `PS2Runtime::eeCheckpointDue` - `TOL_TRACE_SPIN` | session 208, hoisted |
+| `ps2xIOP` (19 sites) | per IO access / per syscall (`Iop::ioRead`, `ioWrite`, `allocate`, kernel handlers) |
+
+### 209.4 Measured effect (150 s runs, `--gs=sdlgpu`; FPS = 60 x g/s)
+
+| build | g/s median | FPS | mainIters at 150 s |
+|---|---|---|---|
+| session 208 baseline | 0.007 | 0.4 | ~460 (at 130 s) |
+| + F1 (EE edge getenvs), session 208 | 0.010 | 0.6 | 460 (at 130 s) |
+| debug build (no further fix) | 0.005 | 0.3 | 593 (at 148 s) |
+| + `TOL_CLEAR_SLEEPFLAG` hoisted | 0.014 | 0.8 | 981 |
+| + `TOL_TRACE_DISPATCH` counter fix | 0.011 | 0.7 | 1025 |
+| + systematic sweep (**regression**) | - | - | 329 / 400, presenter stalls |
+| sweep reverted (current tree) | **0.022** | **1.3** | **894** |
+
+Profile: the `strchr` share on the EE thread went **71 % -> 44.5 %** after the two fixes. Median g/s over the
+session baseline is up **3.1x** (0.007 -> 0.022). Run-to-run variance is still large (session 189.2), so the
+mainIters column is the more reliable of the two.
+
+### 209.5 The systematic sweep, and why it was reverted
+
+`tools/hoist_getenv.py` was applied to every remaining presence-test `getenv` in `ps2xRuntime/src/lib` and
+`src/gfx`: 23 files, ~115 sites. The environment-scan hotspot disappeared entirely (`strchr` 44.5 % -> **1.5 %**)
+but the boot **regressed**: two independent runs stalled at `mainIters` 329 and 400 with the presenter blocked
+(only 3-4 `[turncost]` lines in 150 s, paceWait 11 %). Reverted from `.bak208b` backups; the current tree keeps
+only the hand-verified fixes above. **The class is real and the sweep removes it, but at least one of those
+~115 hoists changes behaviour** - the next step is to bisect it by directory (`ps2xRuntime` vs `src/gfx`), then
+by file, and to understand the one that breaks before re-applying the rest.
+
+Tool note learned the hard way: the transformer must strip a UTF-8 BOM before scanning for the header region,
+or it inserts the declaration block above the `#include`s (`use of undeclared identifier 'std'`), and restoring
+files from a backup preserves the old mtime, so `ninja` reports "no work to do" and keeps the old objects -
+touch the restored files to force the rebuild.
+
+### 209.6 Next
+
+1. Bisect the reverted sweep; re-apply everything that does not regress. The hotspot is worth it
+   (`strchr` 44.5 % -> 1.5 %).
+2. Re-run `TOL_SAMPLE_HOST` pinned to the EE thread once the sweep is back, to find the next real hotspot -
+   the profile currently still shows ~44 % in the environment scan, i.e. at least one caller is still un-hoisted.
+3. The movie-streaming blocker (sessions 205-207) is untouched and remains the gate on the title screen.

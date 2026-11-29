@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -802,6 +803,53 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
     const bool wholeTexture = region.x0 == 0u && region.y0 == 0u &&
                               region.x1 >= key.width && region.y1 >= key.height;
     const uint64_t texelHash = expand(key, region);
+    // TOL_TRACE_TEXUPD=1: the cache updates existing textures in place, so a single build-time dump
+    // (TOL_GFX_DUMP_TEXTURES) only shows the first contents of a page. This reports whenever an update
+    // makes a texture hold MORE visible texels than any earlier state - which is how the logo-card art
+    // arriving into a reused VRAM page becomes visible in the log.
+    if (std::getenv("TOL_TRACE_TEXUPD") != nullptr)
+    {
+        struct SeenState { uint32_t key; uint64_t best; };
+        static SeenState sSeen[64] = {};
+        static uint32_t sSeenCount = 0u;
+        uint64_t nonBlack = 0u;
+        for (uint32_t y = 0u; y < region.height(); ++y)
+        {
+            const uint8_t *row = m_staging.data() + static_cast<size_t>(y) * region.width() * 4u;
+            for (uint32_t x = 0u; x < region.width(); ++x)
+            {
+                const uint8_t *p = row + static_cast<size_t>(x) * 4u;
+                if (p[0] != 0u || p[1] != 0u || p[2] != 0u)
+                    ++nonBlack;
+            }
+        }
+        const uint64_t visible = nonBlack * static_cast<uint64_t>(key.width) * key.height /
+                                 std::max<uint64_t>(1u, static_cast<uint64_t>(region.width()) * region.height());
+        const uint32_t probeKey = (key.tbp0 << 8u) ^ (key.psm << 4u) ^ (key.csa & 0xFu) ^ (key.cbp << 16u);
+        SeenState *slot = nullptr;
+        for (uint32_t i = 0u; i < sSeenCount; ++i)
+            if (sSeen[i].key == probeKey) { slot = &sSeen[i]; break; }
+        if (slot == nullptr && sSeenCount < 64u)
+        {
+            slot = &sSeen[sSeenCount++];
+            slot->key = probeKey;
+            slot->best = 0u;
+        }
+        if (slot != nullptr && visible > slot->best + 1000u)
+        {
+            slot->best = visible;
+            static const auto sStart = std::chrono::steady_clock::now();
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
+            std::fprintf(stderr,
+                         "[texupd] %.2fs tbp0=%u psm=%u cbp=%u csa=%u %ux%u region=[%u,%u..%u,%u] "
+                         "visible=%llu (total %llux%llu)\n",
+                         now, key.tbp0, key.psm, key.cbp, key.csa, key.width, key.height,
+                         region.x0, region.y0, region.x1, region.y1,
+                         static_cast<unsigned long long>(visible),
+                         static_cast<unsigned long long>(key.width),
+                         static_cast<unsigned long long>(key.height));
+        }
+    }
     // A whole-texture re-expand whose raw texels hash to what we already hold,
     // with no palette change waiting, is the title screen re-uploading its own
     // UI: the GPU texture is already right, so skip the transfer entirely.

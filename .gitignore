@@ -2,6 +2,9 @@
 /out/
 /data/*
 !/data/README.txt
+# Canonical recompiler config (map: config/map.csv, corpus: data/output_fixed).
+# The corpus itself stays ignored — it is generated output.
+!/data/config_fixed.toml
 *.iso
 *.cso
 *.bin
@@ -30,3 +33,6 @@ logs/
 gs_frame*.bmp
 gs_slab*.bmp
 /build/
+# Local agent build logs / python bytecode
+/build_tol*.log
+__pycache__/

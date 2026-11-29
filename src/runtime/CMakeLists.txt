@@ -3,7 +3,37 @@
 add_executable(tol
     main.cpp
     tol_overrides.cpp
+    host_profiler.cpp
 )
+
+# The host-IP profiler needs DbgHelp for symbols. It deliberately does NOT link winmm by hand: winmm.lib is
+# already on the link line through raylib's interface, and adding it explicitly puts winmm's PlaySound import
+# thunk ahead of raylib's own PlaySound definition, which fails the link with "duplicate symbol: PlaySound".
+# timeBeginPeriod/timeEndPeriod resolve against the winmm.lib that is already there.
+if(WIN32)
+    target_link_libraries(tol PRIVATE dbghelp)
+endif()
+
+# main.cpp and tol_overrides.cpp were built with no optimisation flag (ninja FLAGS = `/EHsc -std:c++20 -MD`,
+# clang-cl's -O0 default) while the runtime they call into is /O2. tol_overrides.cpp installs the game
+# overrides that run *inside* hot guest paths (the 0x15231C context switch, the 0x19A9C0 tail-call thunk, the
+# 0x165420 liveness poll), so its per-call cost is on the critical path. This does not affect the generated
+# corpus: that is a separate static library (tol_generated) with its own -O2.
+# Debug symbols for the whole link (the corpus objects carry CodeView because TOL_GENERATED_OPTFLAGS has
+# -gcodeview). Without a PDB the host-IP profiler can only print raw addresses; with it, a sample reports
+# module!function+offset (file:line). The /MAP file is nearly free and additionally names symbols from
+# libraries that were compiled without CodeView (ps2_runtime), so nothing is unresolvable.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR MSVC)
+    set(TOL_PDB_PATH "${CMAKE_BINARY_DIR}/src/runtime/tol.pdb")
+    set(TOL_MAP_PATH "${CMAKE_BINARY_DIR}/src/runtime/tol.map")
+    target_link_options(tol PRIVATE "/DEBUG" "/PDB:${TOL_PDB_PATH}" "/MAP:${TOL_MAP_PATH}")
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(tol PRIVATE -O2 -gcodeview -fno-strict-aliasing -fwrapv)
+elseif(MSVC)
+    target_compile_options(tol PRIVATE /O2 /Oi)
+endif()
 
 # The ELF, the disc image, saves and settings are opened by narrow paths.
 include("${CMAKE_SOURCE_DIR}/cmake/TolUtf8CodePage.cmake")
@@ -41,12 +71,19 @@ if(TOL_LINK_GENERATED)
             list(APPEND TOL_HEAVY_SOURCES "${TOL_SRC}")
         endif()
     endforeach()
-    if(TOL_HEAVY_SOURCES AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # clang-cl reports CMAKE_CXX_COMPILER_ID=Clang, not MSVC, so the guard must name it too or the oversized
+    # units silently fall back to -O2 with the PCH and never finish (measured: 112 min on one 11.5 MB TU).
+    if(TOL_HEAVY_SOURCES AND CMAKE_CXX_COMPILER_ID MATCHES "^(MSVC|Clang)$")
         list(LENGTH TOL_HEAVY_SOURCES TOL_HEAVY_COUNT)
-        message(STATUS "tol: ${TOL_HEAVY_COUNT} oversized translation units build without PCH at /Od")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            set(TOL_HEAVY_OPT "-O0")
+        else()
+            set(TOL_HEAVY_OPT "/Od")
+        endif()
+        message(STATUS "tol: ${TOL_HEAVY_COUNT} oversized translation units build without PCH at ${TOL_HEAVY_OPT}")
         set_source_files_properties(${TOL_HEAVY_SOURCES} PROPERTIES
             SKIP_PRECOMPILE_HEADERS ON
-            COMPILE_OPTIONS "/Od")
+            COMPILE_OPTIONS "${TOL_HEAVY_OPT}")
     endif()
 
     list(LENGTH TOL_GENERATED_SOURCES TOL_GENERATED_SOURCE_COUNT)

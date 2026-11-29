@@ -1,0 +1,6735 @@
+{
+ "hot_count": 24,
+ "site_count": 549,
+ "unhoisted_count": 302,
+ "variable_count": 263,
+ "variables": {
+  "PS2X_AUDIO_DUMP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_native_iop.cpp",
+     "function": "ps2_native_iop::?",
+     "hoisted": true,
+     "line": 33,
+     "name": "PS2X_AUDIO_DUMP",
+     "sense": "other"
+    }
+   ]
+  },
+  "PS2X_DECI2_LOG_LIMIT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/Deci2.cpp",
+     "function": "?",
+     "hoisted": false,
+     "line": 78,
+     "name": "PS2X_DECI2_LOG_LIMIT",
+     "sense": "value"
+    }
+   ]
+  },
+  "PS2X_KERNEL_TRACE_MS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::run",
+     "hoisted": false,
+     "line": 3394,
+     "name": "PS2X_KERNEL_TRACE_MS",
+     "sense": "value"
+    }
+   ]
+  },
+  "PS2_VU_AOT_PROFILE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::run",
+     "hoisted": true,
+     "line": 427,
+     "name": "PS2_VU_AOT_PROFILE",
+     "sense": "other"
+    }
+   ]
+  },
+  "PS2_VU_CAPTURE_DIR": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::execute",
+     "hoisted": true,
+     "line": 345,
+     "name": "PS2_VU_CAPTURE_DIR",
+     "sense": "value"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::resume",
+     "hoisted": true,
+     "line": 365,
+     "name": "PS2_VU_CAPTURE_DIR",
+     "sense": "other"
+    }
+   ]
+  },
+  "PS2_VU_CAPTURE_PC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_capture.cpp",
+     "function": "ps2_vu_detail::captureProgramStart",
+     "hoisted": true,
+     "line": 21,
+     "name": "PS2_VU_CAPTURE_PC",
+     "sense": "value"
+    }
+   ]
+  },
+  "PS2_VU_CAPTURE_TRIGGER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_capture.cpp",
+     "function": "ps2_vu_detail::captureProgramStart",
+     "hoisted": true,
+     "line": 20,
+     "name": "PS2_VU_CAPTURE_TRIGGER",
+     "sense": "value"
+    }
+   ]
+  },
+  "PS2_VU_DISABLE_BRANCH_TAILS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_region.h",
+     "function": "ps2_vu_detail::?",
+     "hoisted": false,
+     "line": 37,
+     "name": "PS2_VU_DISABLE_BRANCH_TAILS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "PS2_VU_DISABLE_COUNTED_LOOPS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_loop_plan.h",
+     "function": "ps2_vu_detail::?",
+     "hoisted": false,
+     "line": 9,
+     "name": "PS2_VU_DISABLE_COUNTED_LOOPS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "PS2_VU_EXECUTION": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::VU1Interpreter",
+     "hoisted": false,
+     "line": 54,
+     "name": "PS2_VU_EXECUTION",
+     "sense": "opt-out"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::findCompiledBlock",
+     "hoisted": true,
+     "line": 395,
+     "name": "PS2_VU_EXECUTION",
+     "sense": "value"
+    }
+   ]
+  },
+  "PS2_VU_PROFILE_COUNTED_LOOPS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_loop_plan.h",
+     "function": "ps2_vu_detail::?",
+     "hoisted": false,
+     "line": 10,
+     "name": "PS2_VU_PROFILE_COUNTED_LOOPS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "PS2_VU_PROFILE_EXECUTION": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::run",
+     "hoisted": true,
+     "line": 426,
+     "name": "PS2_VU_PROFILE_EXECUTION",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "PS2_VU_PROFILE_REGIONS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_region.h",
+     "function": "ps2_vu_detail::?",
+     "hoisted": false,
+     "line": 20,
+     "name": "PS2_VU_PROFILE_REGIONS",
+     "sense": "other"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_region.h",
+     "function": "ps2_vu_detail::?",
+     "hoisted": false,
+     "line": 36,
+     "name": "PS2_VU_PROFILE_REGIONS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "PS2_VU_PROGRAM_PROFILE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_program.cpp",
+     "function": "ps2_vu_program::find",
+     "hoisted": true,
+     "line": 98,
+     "name": "PS2_VU_PROGRAM_PROFILE",
+     "sense": "value"
+    }
+   ]
+  },
+  "PS2_VU_TRACE_SCREEN_CLIP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/VU.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": true,
+     "line": 198,
+     "name": "PS2_VU_TRACE_SCREEN_CLIP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_AUTO_RESUME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 5074,
+     "name": "TOL_AUTO_RESUME",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_AUTO_WAKE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 5145,
+     "name": "TOL_AUTO_WAKE",
+     "sense": "value"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5149,
+     "name": "TOL_AUTO_WAKE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_CALL_PC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 5099,
+     "name": "TOL_CALL_PC",
+     "sense": "other"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5105,
+     "name": "TOL_CALL_PC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5112,
+     "name": "TOL_CALL_PC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_CDVD_SELFTEST": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 942,
+     "name": "TOL_CDVD_SELFTEST",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_CLEAR_SLEEPFLAG": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": false,
+     "line": 1913,
+     "name": "TOL_CLEAR_SLEEPFLAG",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_CRI_IO_LATENCY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-65-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 13299,
+     "name": "TOL_CRI_IO_LATENCY",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_CTOR": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5317,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5334,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5363,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5380,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5408,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5426,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5454,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5472,
+     "name": "TOL_CTOR",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_DEFER_CALL_CKPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1765,
+     "name": "TOL_DEFER_CALL_CKPT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_DISABLE_VU_BOUNDS_FIX": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 486,
+     "name": "TOL_DISABLE_VU_BOUNDS_FIX",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_DUMP_ENGINE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10080,
+     "name": "TOL_DUMP_ENGINE",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_DUMP_FREELIST": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9964,
+     "name": "TOL_DUMP_FREELIST",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_DUMP_LOADER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10057,
+     "name": "TOL_DUMP_LOADER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10157,
+     "name": "TOL_DUMP_LOADER",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_DUMP_MIX": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9510,
+     "name": "TOL_DUMP_MIX",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_DUMP_RAM": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    ".opencode/skills/ps2-recomp/resources/12-pcsx2-mcp-playbook.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2750,
+     "name": "TOL_DUMP_RAM",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_DUMP_RAM_SCENE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    ".opencode/skills/ps2-recomp/resources/12-pcsx2-mcp-playbook.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 3595,
+     "name": "TOL_DUMP_RAM_SCENE",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_DUMP_SCRIPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10098,
+     "name": "TOL_DUMP_SCRIPT",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_DUMP_SPR72": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::writeIORegister",
+     "hoisted": false,
+     "line": 1711,
+     "name": "TOL_DUMP_SPR72",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_DUMP_UNITS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "tools/ref_units.py",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2700,
+     "name": "TOL_DUMP_UNITS",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_DUMP_VRAM": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10419,
+     "name": "TOL_DUMP_VRAM",
+     "sense": "other"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12018,
+     "name": "TOL_DUMP_VRAM",
+     "sense": "value"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12179,
+     "name": "TOL_DUMP_VRAM",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_DUMP_VRAM_DRAWS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1188,
+     "name": "TOL_DUMP_VRAM_DRAWS",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_DUMP_VRAM_FRAMES": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 12020,
+     "name": "TOL_DUMP_VRAM_FRAMES",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_DUMP_VRAM_ONTEX0": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1238,
+     "name": "TOL_DUMP_VRAM_ONTEX0",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_DUMP_VRAM_PATH": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1215,
+     "name": "TOL_DUMP_VRAM_PATH",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1244,
+     "name": "TOL_DUMP_VRAM_PATH",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_EE_CYCLE_SCALE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::tolSampleGuestPc",
+     "hoisted": false,
+     "line": 141,
+     "name": "TOL_EE_CYCLE_SCALE",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_EE_DISPATCH_HISTOGRAM": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::tolSampleGuestPc",
+     "hoisted": false,
+     "line": 147,
+     "name": "TOL_EE_DISPATCH_HISTOGRAM",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_EE_FIBER_STACK_KB": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": true,
+     "line": 3413,
+     "name": "TOL_EE_FIBER_STACK_KB",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_EVENTLOOP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processPendingEvents",
+     "hoisted": false,
+     "line": 3968,
+     "name": "TOL_EVENTLOOP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_FALLBACK_REDIRECT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7187,
+     "name": "TOL_FALLBACK_REDIRECT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_FIX_570": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7400,
+     "name": "TOL_FIX_570",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8024,
+     "name": "TOL_FIX_570",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8033,
+     "name": "TOL_FIX_570",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_FORCE_TASK_IDLE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10187,
+     "name": "TOL_FORCE_TASK_IDLE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_FRAMEWAKE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::run",
+     "hoisted": true,
+     "line": 3566,
+     "name": "TOL_FRAMEWAKE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_CHECK_GPU_TEXTURES": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_textures.cpp",
+     "function": "tol::gfx::GsTextureCache::checkAgainstCpu",
+     "hoisted": true,
+     "line": 760,
+     "name": "TOL_GFX_CHECK_GPU_TEXTURES",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_CPU_LOCAL_COPY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::batchTraceEnabled",
+     "hoisted": true,
+     "line": 677,
+     "name": "TOL_GFX_CPU_LOCAL_COPY",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_DISABLE_FRAMEBUFFER_FETCH": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_device.cpp",
+     "function": "tol::gfx::SdlGpuDevice::create",
+     "hoisted": false,
+     "line": 231,
+     "name": "TOL_GFX_DISABLE_FRAMEBUFFER_FETCH",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_GFX_DISABLE_GPU_COMPOSE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 3014,
+     "name": "TOL_GFX_DISABLE_GPU_COMPOSE",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GFX_DUMP_TEXTURES": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_textures.cpp",
+     "function": "tol::gfx::dumpTexture",
+     "hoisted": false,
+     "line": 115,
+     "name": "TOL_GFX_DUMP_TEXTURES",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GFX_NATIVE_CAPTURE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": true,
+     "line": 3333,
+     "name": "TOL_GFX_NATIVE_CAPTURE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_NATIVE_CAPTURE_SERIES": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": true,
+     "line": 3334,
+     "name": "TOL_GFX_NATIVE_CAPTURE_SERIES",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_NO_WINDOW": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 273,
+     "name": "TOL_GFX_NO_WINDOW",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_PRESENT_FROM_MEMORY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": true,
+     "line": 2232,
+     "name": "TOL_GFX_PRESENT_FROM_MEMORY",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 3015,
+     "name": "TOL_GFX_PRESENT_FROM_MEMORY",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GFX_REMOVE_LINE_BLEND": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::batchTraceEnabled",
+     "hoisted": false,
+     "line": 578,
+     "name": "TOL_GFX_REMOVE_LINE_BLEND",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_SCREENSHOT_DIR": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "docs/session-67-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::gsScreenshotEnabled",
+     "hoisted": true,
+     "line": 75,
+     "name": "TOL_GFX_SCREENSHOT_DIR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 3465,
+     "name": "TOL_GFX_SCREENSHOT_DIR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "maybeWriteScreenshot",
+     "hoisted": false,
+     "line": 648,
+     "name": "TOL_GFX_SCREENSHOT_DIR",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_GFX_SCREENSHOT_EVERY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "maybeWriteScreenshot",
+     "hoisted": false,
+     "line": 654,
+     "name": "TOL_GFX_SCREENSHOT_EVERY",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GFX_SHOW_FPS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": true,
+     "line": 3291,
+     "name": "TOL_GFX_SHOW_FPS",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GFX_STATS_EVERY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::statsInterval",
+     "hoisted": true,
+     "line": 85,
+     "name": "TOL_GFX_STATS_EVERY",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_TRACE_BATCHES": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::batchTraceEnabled",
+     "hoisted": true,
+     "line": 428,
+     "name": "TOL_GFX_TRACE_BATCHES",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GFX_TRACE_TARGETS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_targets.cpp",
+     "function": "tol::gfx::traceEnabled",
+     "hoisted": true,
+     "line": 115,
+     "name": "TOL_GFX_TRACE_TARGETS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GS_QUEUE_MB": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 341,
+     "name": "TOL_GS_QUEUE_MB",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GS_TAG_GUARD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::processGIFPacket",
+     "hoisted": false,
+     "line": 820,
+     "name": "TOL_GS_TAG_GUARD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_GS_TRACE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 347,
+     "name": "TOL_GS_TRACE",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_GS_TRACE_START": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 348,
+     "name": "TOL_GS_TRACE_START",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GS_TRACE_TRIGGER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 349,
+     "name": "TOL_GS_TRACE_TRIGGER",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GS_UPLOAD_TRACE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/gs/gs_transfer.cpp",
+     "function": "tol::gfx::GsTransferEngine::upload",
+     "hoisted": true,
+     "line": 321,
+     "name": "TOL_GS_UPLOAD_TRACE",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GS_WORKER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 336,
+     "name": "TOL_GS_WORKER",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_GUEST_HOT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 110,
+     "name": "TOL_GUEST_HOT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_HOLD_ACTIVE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7578,
+     "name": "TOL_HOLD_ACTIVE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12335,
+     "name": "TOL_HOLD_ACTIVE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_HOLD_CLEAR24": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7379,
+     "name": "TOL_HOLD_CLEAR24",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8168,
+     "name": "TOL_HOLD_CLEAR24",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_HOLD_MOVIEOBJ": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7385,
+     "name": "TOL_HOLD_MOVIEOBJ",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_HOLD_PHASE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7305,
+     "name": "TOL_HOLD_PHASE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_HOLD_SLOT1": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7582,
+     "name": "TOL_HOLD_SLOT1",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_HOST_VBLANK": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": true,
+     "line": 4094,
+     "name": "TOL_HOST_VBLANK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": false,
+     "line": 4131,
+     "name": "TOL_HOST_VBLANK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": false,
+     "line": 4189,
+     "name": "TOL_HOST_VBLANK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": false,
+     "line": 4244,
+     "name": "TOL_HOST_VBLANK",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_IDLE_SKIP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": true,
+     "line": 1366,
+     "name": "TOL_IDLE_SKIP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_IO": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5654,
+     "name": "TOL_IO",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_IPU_CMD_TRACE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/hw/ps2_ipu.cpp",
+     "function": "ps2x::ipu::init",
+     "hoisted": false,
+     "line": 837,
+     "name": "TOL_IPU_CMD_TRACE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_IPU_HOST_FILE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7494,
+     "name": "TOL_IPU_HOST_FILE",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12373,
+     "name": "TOL_IPU_HOST_FILE",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_IPU_HOST_LENGTH": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7501,
+     "name": "TOL_IPU_HOST_LENGTH",
+     "sense": "value"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12380,
+     "name": "TOL_IPU_HOST_LENGTH",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_IPU_HOST_OFFSET": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7498,
+     "name": "TOL_IPU_HOST_OFFSET",
+     "sense": "value"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12377,
+     "name": "TOL_IPU_HOST_OFFSET",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_IPU_HOST_STREAM": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7488,
+     "name": "TOL_IPU_HOST_STREAM",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12367,
+     "name": "TOL_IPU_HOST_STREAM",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_IPU_SELFTEST": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::initialize",
+     "hoisted": false,
+     "line": 399,
+     "name": "TOL_IPU_SELFTEST",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_JOBFIX": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 5172,
+     "name": "TOL_JOBFIX",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 5177,
+     "name": "TOL_JOBFIX",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_LEGACY_WORKER_PUMPS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 10950,
+     "name": "TOL_LEGACY_WORKER_PUMPS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_MC_TRACE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": true,
+     "line": 116,
+     "name": "TOL_MC_TRACE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_MEMSET": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5278,
+     "name": "TOL_MEMSET",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_MOVIE_NODE_FRAME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12408,
+     "name": "TOL_MOVIE_NODE_FRAME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_MOVIE_PUMP_FRAME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12406,
+     "name": "TOL_MOVIE_PUMP_FRAME",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_MPEG_ES_BUFFER_MB": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": true,
+     "line": 542,
+     "name": "TOL_MPEG_ES_BUFFER_MB",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_MPEG_YIELD_EVERY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": true,
+     "line": 661,
+     "name": "TOL_MPEG_YIELD_EVERY",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_NO_CKPT_FADE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": false,
+     "line": 1349,
+     "name": "TOL_NO_CKPT_FADE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_NO_EE_CKPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": true,
+     "line": 1519,
+     "name": "TOL_NO_EE_CKPT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_NO_FIBER_PREEMPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": true,
+     "line": 1534,
+     "name": "TOL_NO_FIBER_PREEMPT",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_NO_HOLD_PUMP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7320,
+     "name": "TOL_NO_HOLD_PUMP",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8256,
+     "name": "TOL_NO_HOLD_PUMP",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_NO_HOST_VBLANK": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": true,
+     "line": 4095,
+     "name": "TOL_NO_HOST_VBLANK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": true,
+     "line": 4129,
+     "name": "TOL_NO_HOST_VBLANK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": false,
+     "line": 4188,
+     "name": "TOL_NO_HOST_VBLANK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": false,
+     "line": 4243,
+     "name": "TOL_NO_HOST_VBLANK",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_NO_STREAM_RELEASE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11737,
+     "name": "TOL_NO_STREAM_RELEASE",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_NO_WAIT_FIX": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7759,
+     "name": "TOL_NO_WAIT_FIX",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8237,
+     "name": "TOL_NO_WAIT_FIX",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_OVERLAY_VERBOSE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/overlay/overlay_manager.cpp",
+     "function": "tol::overlay::install",
+     "hoisted": false,
+     "line": 180,
+     "name": "TOL_OVERLAY_VERBOSE",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_PACING_RATIO": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::tolSampleGuestPc",
+     "hoisted": false,
+     "line": 213,
+     "name": "TOL_PACING_RATIO",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_PAD_SCRIPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_pad.cpp",
+     "function": "?",
+     "hoisted": true,
+     "line": 294,
+     "name": "TOL_PAD_SCRIPT",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_PAD_SCRIPT_VERBOSE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_pad.cpp",
+     "function": "?",
+     "hoisted": false,
+     "line": 295,
+     "name": "TOL_PAD_SCRIPT_VERBOSE",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_PCHIST": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": true,
+     "line": 1445,
+     "name": "TOL_PCHIST",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_PIC_SETUP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7541,
+     "name": "TOL_PIC_SETUP",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_POKE_ALIVE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 5164,
+     "name": "TOL_POKE_ALIVE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_PREFER_FRAME_SOURCE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 3219,
+     "name": "TOL_PREFER_FRAME_SOURCE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_PRESENT_IDLE_US": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::run",
+     "hoisted": true,
+     "line": 3473,
+     "name": "TOL_PRESENT_IDLE_US",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_PUMP_PRIO4": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 9222,
+     "name": "TOL_PUMP_PRIO4",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_QUIET_XGKICK": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::reportReservedInstruction",
+     "hoisted": false,
+     "line": 304,
+     "name": "TOL_QUIET_XGKICK",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_REFUSE_ENGINE_FREE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9929,
+     "name": "TOL_REFUSE_ENGINE_FREE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_RESUME_SYNC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 2033,
+     "name": "TOL_RESUME_SYNC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_RETCHAIN": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6968,
+     "name": "TOL_RETCHAIN",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7019,
+     "name": "TOL_RETCHAIN",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7097,
+     "name": "TOL_RETCHAIN",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_RING_FILE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7457,
+     "name": "TOL_RING_FILE",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_RING_PRELOAD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7451,
+     "name": "TOL_RING_PRELOAD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SAMPLE_MOVIE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::run",
+     "hoisted": true,
+     "line": 562,
+     "name": "TOL_SAMPLE_MOVIE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SCENE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3822,
+     "name": "TOL_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5507,
+     "name": "TOL_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5533,
+     "name": "TOL_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5565,
+     "name": "TOL_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5583,
+     "name": "TOL_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5615,
+     "name": "TOL_SCENE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SETTINGS_FILE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/ui/ui_settings.cpp",
+     "function": "tol::ui::defaultSettingsPath",
+     "hoisted": false,
+     "line": 199,
+     "name": "TOL_SETTINGS_FILE",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_SKIP_MOVIES": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": true,
+     "line": 647,
+     "name": "TOL_SKIP_MOVIES",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SKIP_MOVIE_HOLD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6107,
+     "name": "TOL_SKIP_MOVIE_HOLD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6769,
+     "name": "TOL_SKIP_MOVIE_HOLD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7168,
+     "name": "TOL_SKIP_MOVIE_HOLD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7279,
+     "name": "TOL_SKIP_MOVIE_HOLD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8258,
+     "name": "TOL_SKIP_MOVIE_HOLD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8284,
+     "name": "TOL_SKIP_MOVIE_HOLD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SLOT38": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 954,
+     "name": "TOL_SLOT38",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SLOT38_CKPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::eeCheckpointDue",
+     "hoisted": true,
+     "line": 3117,
+     "name": "TOL_SLOT38_CKPT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SLOT38_STEP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1808,
+     "name": "TOL_SLOT38_STEP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SLOT_COPY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7409,
+     "name": "TOL_SLOT_COPY",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7541,
+     "name": "TOL_SLOT_COPY",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12338,
+     "name": "TOL_SLOT_COPY",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_SLOT_FILE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7417,
+     "name": "TOL_SLOT_FILE",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12346,
+     "name": "TOL_SLOT_FILE",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_STAGE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5695,
+     "name": "TOL_STAGE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_STALL_DUMP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9305,
+     "name": "TOL_STALL_DUMP",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9373,
+     "name": "TOL_STALL_DUMP",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 11056,
+     "name": "TOL_STALL_DUMP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11130,
+     "name": "TOL_STALL_DUMP",
+     "sense": "opt-out"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::runPendingGuestCall",
+     "hoisted": true,
+     "line": 3310,
+     "name": "TOL_STALL_DUMP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_START_FIX": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7820,
+     "name": "TOL_START_FIX",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8229,
+     "name": "TOL_START_FIX",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_ADX": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11795,
+     "name": "TOL_TRACE_ADX",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_ALLOC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9993,
+     "name": "TOL_TRACE_ALLOC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_BATCH": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::buildDrawBatch",
+     "hoisted": false,
+     "line": 2154,
+     "name": "TOL_TRACE_BATCH",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::updatePreferredDisplaySourceForDraw",
+     "hoisted": false,
+     "line": 2203,
+     "name": "TOL_TRACE_BATCH",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_BOOT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md",
+    "docs/session-63-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/main.cpp",
+     "function": "main",
+     "hoisted": false,
+     "line": 466,
+     "name": "TOL_TRACE_BOOT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11959,
+     "name": "TOL_TRACE_BOOT",
+     "sense": "opt-out"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::startThread",
+     "hoisted": false,
+     "line": 1820,
+     "name": "TOL_TRACE_BOOT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::makeDormant",
+     "hoisted": false,
+     "line": 3818,
+     "name": "TOL_TRACE_BOOT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_CALL": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1857,
+     "name": "TOL_TRACE_CALL",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_CALL_A0": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1888,
+     "name": "TOL_TRACE_CALL_A0",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_CDVD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-67-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/emulator/imports/iop_cdvd.cpp",
+     "function": "ps2x::iop::detail::?",
+     "hoisted": false,
+     "line": 674,
+     "name": "TOL_TRACE_CDVD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 168,
+     "name": "TOL_TRACE_CDVD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 488,
+     "name": "TOL_TRACE_CDVD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 590,
+     "name": "TOL_TRACE_CDVD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_CKPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-65-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": false,
+     "line": 1753,
+     "name": "TOL_TRACE_CKPT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_COPY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 1037,
+     "name": "TOL_TRACE_COPY",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": false,
+     "line": 3518,
+     "name": "TOL_TRACE_COPY",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_CREATE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11866,
+     "name": "TOL_TRACE_CREATE",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_CRI_TIME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 13324,
+     "name": "TOL_TRACE_CRI_TIME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_DISPATCH": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": false,
+     "line": 1703,
+     "name": "TOL_TRACE_DISPATCH",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_DIVERT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 2022,
+     "name": "TOL_TRACE_DIVERT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_DMA8": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::writeIORegister",
+     "hoisted": false,
+     "line": 1632,
+     "name": "TOL_TRACE_DMA8",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_DRAIN": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11596,
+     "name": "TOL_TRACE_DRAIN",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_DVCI": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-65-handover.md",
+    "docs/session-66-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 288,
+     "name": "TOL_TRACE_DVCI",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 1364,
+     "name": "TOL_TRACE_DVCI",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10733,
+     "name": "TOL_TRACE_DVCI",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 10757,
+     "name": "TOL_TRACE_DVCI",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_EE_DISPATCH": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-67-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::reset",
+     "hoisted": true,
+     "line": 486,
+     "name": "TOL_TRACE_EE_DISPATCH",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_EE_IRQ": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::dispatchIrq",
+     "hoisted": false,
+     "line": 2777,
+     "name": "TOL_TRACE_EE_IRQ",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_EE_PC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-67-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": false,
+     "line": 3430,
+     "name": "TOL_TRACE_EE_PC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_EE_THREADS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-67-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::reset",
+     "hoisted": true,
+     "line": 459,
+     "name": "TOL_TRACE_EE_THREADS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_EXC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-65-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": false,
+     "line": 312,
+     "name": "TOL_TRACE_EXC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": false,
+     "line": 352,
+     "name": "TOL_TRACE_EXC",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_FILEIO": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md",
+    "docs/session-64-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 146,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 288,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 352,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 523,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 554,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 569,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 596,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_iop_host.cpp",
+     "function": "PS2IopTransport::bootIopImage",
+     "hoisted": false,
+     "line": 424,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_iop_host.cpp",
+     "function": "PS2IopHostAdapter::openHostFile",
+     "hoisted": false,
+     "line": 459,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_vfs.cpp",
+     "function": "?",
+     "hoisted": true,
+     "line": 22,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": false,
+     "line": 906,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp",
+     "function": "ps2_stubs::?",
+     "hoisted": false,
+     "line": 913,
+     "name": "TOL_TRACE_FILEIO",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_FILEIO_TIME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 261,
+     "name": "TOL_TRACE_FILEIO_TIME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_FINDADDR": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 305,
+     "name": "TOL_TRACE_FINDADDR",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_FIO_WRITE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": true,
+     "line": 253,
+     "name": "TOL_TRACE_FIO_WRITE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12921,
+     "name": "TOL_TRACE_GS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12933,
+     "name": "TOL_TRACE_GS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12959,
+     "name": "TOL_TRACE_GS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12967,
+     "name": "TOL_TRACE_GS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSDRAWS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1297,
+     "name": "TOL_TRACE_GSDRAWS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSFRAME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1527,
+     "name": "TOL_TRACE_GSFRAME",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1714,
+     "name": "TOL_TRACE_GSFRAME",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 2243,
+     "name": "TOL_TRACE_GSFRAME",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_targets.cpp",
+     "function": "tol::gfx::GsTargetCache::invalidate",
+     "hoisted": false,
+     "line": 395,
+     "name": "TOL_TRACE_GSFRAME",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_targets.cpp",
+     "function": "tol::gfx::GsTargetCache::refresh",
+     "hoisted": false,
+     "line": 790,
+     "name": "TOL_TRACE_GSFRAME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSHIST": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12179,
+     "name": "TOL_TRACE_GSHIST",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_GSIMAGE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::processGIFPacket",
+     "hoisted": false,
+     "line": 1019,
+     "name": "TOL_TRACE_GSIMAGE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSIMGDBP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::processGIFPacket",
+     "hoisted": false,
+     "line": 1036,
+     "name": "TOL_TRACE_GSIMGDBP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSORDER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1149,
+     "name": "TOL_TRACE_GSORDER",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSPRESENT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 3141,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 3245,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp",
+     "function": "GSCpuBackend::PresentFromLocalMemory",
+     "hoisted": false,
+     "line": 1772,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp",
+     "function": "GSCpuBackend::PresentFromLocalMemory",
+     "hoisted": true,
+     "line": 1797,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp",
+     "function": "GSCpuBackend::PresentFromLocalMemory",
+     "hoisted": true,
+     "line": 1842,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp",
+     "function": "GSCpuBackend::PresentFromLocalMemory",
+     "hoisted": false,
+     "line": 1890,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp",
+     "function": "GSCpuBackend::PresentFromLocalMemory",
+     "hoisted": true,
+     "line": 1998,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::latchHostPresentationFrame",
+     "hoisted": false,
+     "line": 585,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp",
+     "function": "GSThreadedBackend::PreparePresentation",
+     "hoisted": false,
+     "line": 413,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp",
+     "function": "GSThreadedBackend::DisplayPreparedPresentation",
+     "hoisted": false,
+     "line": 448,
+     "name": "TOL_TRACE_GSPRESENT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSPRIM": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1488,
+     "name": "TOL_TRACE_GSPRIM",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSPRIM_EMPTY": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1106,
+     "name": "TOL_TRACE_GSPRIM_EMPTY",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSPRIM_FILTER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1390,
+     "name": "TOL_TRACE_GSPRIM_FILTER",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSPRIM_WINDOW": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1440,
+     "name": "TOL_TRACE_GSPRIM_WINDOW",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_TRACE_GSPRIV": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::write32",
+     "hoisted": false,
+     "line": 1114,
+     "name": "TOL_TRACE_GSPRIV",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::write64",
+     "hoisted": false,
+     "line": 1209,
+     "name": "TOL_TRACE_GSPRIV",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSREG": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::writeRegisterUnlocked",
+     "hoisted": false,
+     "line": 1442,
+     "name": "TOL_TRACE_GSREG",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GSSTATUS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6021,
+     "name": "TOL_TRACE_GSSTATUS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6050,
+     "name": "TOL_TRACE_GSSTATUS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6638,
+     "name": "TOL_TRACE_GSSTATUS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_GTHREADS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11124,
+     "name": "TOL_TRACE_GTHREADS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 11130,
+     "name": "TOL_TRACE_GTHREADS",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_HOLDHIT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6106,
+     "name": "TOL_TRACE_HOLDHIT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_HOLD_PUMP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7321,
+     "name": "TOL_TRACE_HOLD_PUMP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7609,
+     "name": "TOL_TRACE_HOLD_PUMP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7991,
+     "name": "TOL_TRACE_HOLD_PUMP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8156,
+     "name": "TOL_TRACE_HOLD_PUMP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8190,
+     "name": "TOL_TRACE_HOLD_PUMP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_INDIRECT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1637,
+     "name": "TOL_TRACE_INDIRECT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_INTR": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": true,
+     "line": 385,
+     "name": "TOL_TRACE_INTR",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 980,
+     "name": "TOL_TRACE_INTR",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_INVOC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::run",
+     "hoisted": false,
+     "line": 698,
+     "name": "TOL_TRACE_INVOC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::queueInvocation",
+     "hoisted": false,
+     "line": 2515,
+     "name": "TOL_TRACE_INVOC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::queueInvocation",
+     "hoisted": false,
+     "line": 2563,
+     "name": "TOL_TRACE_INVOC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_INVQ": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::run",
+     "hoisted": false,
+     "line": 626,
+     "name": "TOL_TRACE_INVQ",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_CALL": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/native_iop.cpp",
+     "function": "ps2x::iop::?",
+     "hoisted": false,
+     "line": 168,
+     "name": "TOL_TRACE_IOP_CALL",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/native_iop.cpp",
+     "function": "ps2x::iop::?",
+     "hoisted": false,
+     "line": 185,
+     "name": "TOL_TRACE_IOP_CALL",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/native_iop.cpp",
+     "function": "ps2x::iop::?",
+     "hoisted": false,
+     "line": 213,
+     "name": "TOL_TRACE_IOP_CALL",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/native_iop.cpp",
+     "function": "ps2x::iop::?",
+     "hoisted": false,
+     "line": 279,
+     "name": "TOL_TRACE_IOP_CALL",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_CALL_TIME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-67-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/native_iop.cpp",
+     "function": "ps2x::iop::?",
+     "hoisted": false,
+     "line": 235,
+     "name": "TOL_TRACE_IOP_CALL_TIME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_FILEIO": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-65-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 375,
+     "name": "TOL_TRACE_IOP_FILEIO",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_IMPORTS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "docs/session-67-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 329,
+     "name": "TOL_TRACE_IOP_IMPORTS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_PC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 102,
+     "name": "TOL_TRACE_IOP_PC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 165,
+     "name": "TOL_TRACE_IOP_PC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 619,
+     "name": "TOL_TRACE_IOP_PC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 652,
+     "name": "TOL_TRACE_IOP_PC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 671,
+     "name": "TOL_TRACE_IOP_PC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 1025,
+     "name": "TOL_TRACE_IOP_PC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_READS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": true,
+     "line": 56,
+     "name": "TOL_TRACE_IOP_READS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 97,
+     "name": "TOL_TRACE_IOP_READS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_RPC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/iop_subsystem.cpp",
+     "function": "ps2x::iop::?",
+     "hoisted": false,
+     "line": 289,
+     "name": "TOL_TRACE_IOP_RPC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 559,
+     "name": "TOL_TRACE_IOP_RPC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 769,
+     "name": "TOL_TRACE_IOP_RPC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 815,
+     "name": "TOL_TRACE_IOP_RPC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 1816,
+     "name": "TOL_TRACE_IOP_RPC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 1831,
+     "name": "TOL_TRACE_IOP_RPC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_SEMA": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 1447,
+     "name": "TOL_TRACE_IOP_SEMA",
+     "sense": "opt-out"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 1573,
+     "name": "TOL_TRACE_IOP_SEMA",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_THREADS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 1217,
+     "name": "TOL_TRACE_IOP_THREADS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/kernel.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 1262,
+     "name": "TOL_TRACE_IOP_THREADS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IOP_WRITES": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 104,
+     "name": "TOL_TRACE_IOP_WRITES",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IPU": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::writeIORegister",
+     "hoisted": true,
+     "line": 1416,
+     "name": "TOL_TRACE_IPU",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::readIORegister",
+     "hoisted": true,
+     "line": 2701,
+     "name": "TOL_TRACE_IPU",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IPU_DMA": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::writeIORegister",
+     "hoisted": false,
+     "line": 1591,
+     "name": "TOL_TRACE_IPU_DMA",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_IXAUDIO": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 892,
+     "name": "TOL_TRACE_IXAUDIO",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_JOBTABLE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 9008,
+     "name": "TOL_TRACE_JOBTABLE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 9035,
+     "name": "TOL_TRACE_JOBTABLE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_KORG_TIME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 894,
+     "name": "TOL_TRACE_KORG_TIME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_LOAD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2076,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 2274,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 2341,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 2406,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 2449,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 2500,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9181,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 9239,
+     "name": "TOL_TRACE_LOAD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_MEMSET": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": false,
+     "line": 3445,
+     "name": "TOL_TRACE_MEMSET",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_MOVIE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7201,
+     "name": "TOL_TRACE_MOVIE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7617,
+     "name": "TOL_TRACE_MOVIE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8246,
+     "name": "TOL_TRACE_MOVIE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8257,
+     "name": "TOL_TRACE_MOVIE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8263,
+     "name": "TOL_TRACE_MOVIE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_ORDER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2536,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2592,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2809,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2956,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3067,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3100,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3331,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3364,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3399,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5744,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6623,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6830,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6874,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6919,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8337,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8377,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8441,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8466,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8522,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8581,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8761,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8784,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8819,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8841,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8860,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8892,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8946,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 12289,
+     "name": "TOL_TRACE_ORDER",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_OSEQ": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1359,
+     "name": "TOL_TRACE_OSEQ",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1366,
+     "name": "TOL_TRACE_OSEQ",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1366,
+     "name": "TOL_TRACE_OSEQ",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::processGIFPacket",
+     "hoisted": false,
+     "line": 1004,
+     "name": "TOL_TRACE_OSEQ",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_PAD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_pad.cpp",
+     "function": "PSPadBackend::readState",
+     "hoisted": true,
+     "line": 443,
+     "name": "TOL_TRACE_PAD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_PARK": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 11093,
+     "name": "TOL_TRACE_PARK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1731,
+     "name": "TOL_TRACE_PARK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 1982,
+     "name": "TOL_TRACE_PARK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::eeCheckpointDue",
+     "hoisted": true,
+     "line": 3173,
+     "name": "TOL_TRACE_PARK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::run",
+     "hoisted": true,
+     "line": 839,
+     "name": "TOL_TRACE_PARK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::run",
+     "hoisted": true,
+     "line": 884,
+     "name": "TOL_TRACE_PARK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::run",
+     "hoisted": false,
+     "line": 908,
+     "name": "TOL_TRACE_PARK",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_PC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "docs/session-65-handover.md",
+    "docs/session-67-handover.md",
+    "tools/env_audit.py",
+    ".opencode/skills/ps2-recomp/resources/12-pcsx2-mcp-playbook.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 1157,
+     "name": "TOL_TRACE_PC",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_PENDCALL": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::runPendingGuestCall",
+     "hoisted": true,
+     "line": 3256,
+     "name": "TOL_TRACE_PENDCALL",
+     "sense": "opt-out"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::runPendingGuestCall",
+     "hoisted": false,
+     "line": 3274,
+     "name": "TOL_TRACE_PENDCALL",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_PREEMPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": true,
+     "line": 1589,
+     "name": "TOL_TRACE_PREEMPT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_PREEMPT_DETAIL": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": true,
+     "line": 1605,
+     "name": "TOL_TRACE_PREEMPT_DETAIL",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_PRIM": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 1111,
+     "name": "TOL_TRACE_PRIM",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_PUMPPC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1685,
+     "name": "TOL_TRACE_PUMPPC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": false,
+     "line": 3465,
+     "name": "TOL_TRACE_PUMPPC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_QUEUE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3139,
+     "name": "TOL_TRACE_QUEUE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3160,
+     "name": "TOL_TRACE_QUEUE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_RA1": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 1060,
+     "name": "TOL_TRACE_RA1",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_READ_ADDR": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "?",
+     "hoisted": true,
+     "line": 42,
+     "name": "TOL_TRACE_READ_ADDR",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_TRACE_RESUME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::run",
+     "hoisted": false,
+     "line": 730,
+     "name": "TOL_TRACE_RESUME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_RING": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8181,
+     "name": "TOL_TRACE_RING",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_RPC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 687,
+     "name": "TOL_TRACE_RPC",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 12250,
+     "name": "TOL_TRACE_RPC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_RPC_STAGE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-67-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 356,
+     "name": "TOL_TRACE_RPC_STAGE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/iop_subsystem.cpp",
+     "function": "ps2x::iop::?",
+     "hoisted": false,
+     "line": 292,
+     "name": "TOL_TRACE_RPC_STAGE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SCENE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3437,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3450,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3474,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3573,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3588,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3620,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3638,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3647,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3675,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3793,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3854,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3860,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3905,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3950,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4011,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4047,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4082,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4103,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4129,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4168,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4201,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4217,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4233,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4265,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4286,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4305,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4324,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4366,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4385,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4405,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4434,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4455,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4473,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4504,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4528,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4545,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4611,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4728,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4767,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4806,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4878,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4920,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 4975,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5016,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5239,
+     "name": "TOL_TRACE_SCENE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SCRIPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 9119,
+     "name": "TOL_TRACE_SCRIPT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 9422,
+     "name": "TOL_TRACE_SCRIPT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1649,
+     "name": "TOL_TRACE_SCRIPT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SEMA": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 77,
+     "name": "TOL_TRACE_SEMA",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SIF": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 1190,
+     "name": "TOL_TRACE_SIF",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "?",
+     "hoisted": true,
+     "line": 28,
+     "name": "TOL_TRACE_SIF",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SLEEP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::sleepCurrent",
+     "hoisted": true,
+     "line": 2000,
+     "name": "TOL_TRACE_SLEEP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SOURCE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1587,
+     "name": "TOL_TRACE_SOURCE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SPIN": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-64-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::eeCheckpointDue",
+     "hoisted": false,
+     "line": 3152,
+     "name": "TOL_TRACE_SPIN",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SPRINJ": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::submitGifPacket",
+     "hoisted": false,
+     "line": 2339,
+     "name": "TOL_TRACE_SPRINJ",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::processGIFPacket",
+     "hoisted": false,
+     "line": 875,
+     "name": "TOL_TRACE_SPRINJ",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::processNativePackedGIFPacket",
+     "hoisted": false,
+     "line": 1089,
+     "name": "TOL_TRACE_SPRINJ",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp",
+     "function": "GifArbiter::drain",
+     "hoisted": false,
+     "line": 59,
+     "name": "TOL_TRACE_SPRINJ",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SPRVERT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::writeRegisterUnlocked",
+     "hoisted": false,
+     "line": 1650,
+     "name": "TOL_TRACE_SPRVERT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::vertexKick",
+     "hoisted": false,
+     "line": 1968,
+     "name": "TOL_TRACE_SPRVERT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SPU2": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-67-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 202,
+     "name": "TOL_TRACE_SPU2",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xIOP/src/lle/iop.cpp",
+     "function": "ps2x::iop::lle::?",
+     "hoisted": false,
+     "line": 240,
+     "name": "TOL_TRACE_SPU2",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SUSP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::suspendThread",
+     "hoisted": false,
+     "line": 1897,
+     "name": "TOL_TRACE_SUSP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::suspendThread",
+     "hoisted": true,
+     "line": 1901,
+     "name": "TOL_TRACE_SUSP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::resumeThread",
+     "hoisted": false,
+     "line": 1961,
+     "name": "TOL_TRACE_SUSP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SYSCALL": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-62-handover.md",
+    "docs/session-63-handover.md",
+    "docs/session-64-handover.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::handleSyscall",
+     "hoisted": false,
+     "line": 2133,
+     "name": "TOL_TRACE_SYSCALL",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_SYSCALL_CENSUS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::handleSyscall",
+     "hoisted": false,
+     "line": 2115,
+     "name": "TOL_TRACE_SYSCALL_CENSUS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_TASKS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": false,
+     "line": 3525,
+     "name": "TOL_TRACE_TASKS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_TASKSTEP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 10900,
+     "name": "TOL_TRACE_TASKSTEP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_TEX0W": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/gs/gs_frontend.cpp",
+     "function": "GS::writeRegisterUnlocked",
+     "hoisted": false,
+     "line": 1454,
+     "name": "TOL_TRACE_TEX0W",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_TEXBIND": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_backend.cpp",
+     "function": "tol::gfx::?",
+     "hoisted": false,
+     "line": 1265,
+     "name": "TOL_TRACE_TEXBIND",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_TEXUPD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/gfx/backends/sdlgpu/sdlgpu_textures.cpp",
+     "function": "tol::gfx::GsTextureCache::update",
+     "hoisted": false,
+     "line": 810,
+     "name": "TOL_TRACE_TEXUPD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_THREADS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 159,
+     "name": "TOL_TRACE_THREADS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 272,
+     "name": "TOL_TRACE_THREADS",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 308,
+     "name": "TOL_TRACE_THREADS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_TICK": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "docs/session-63-handover.md",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 1230,
+     "name": "TOL_TRACE_TICK",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_UNWIND": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": false,
+     "line": 1649,
+     "name": "TOL_TRACE_UNWIND",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_VIF0": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_memory.cpp",
+     "function": "PS2Memory::writeIORegister",
+     "hoisted": false,
+     "line": 1549,
+     "name": "TOL_TRACE_VIF0",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp",
+     "function": "PS2Memory::processVIF0Data",
+     "hoisted": false,
+     "line": 66,
+     "name": "TOL_TRACE_VIF0",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_VIFSTATUS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 642,
+     "name": "TOL_TRACE_VIFSTATUS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_VU0MEM": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 3273,
+     "name": "TOL_TRACE_VU0MEM",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_VU1_TIME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "ps2_stubs::PS2Runtime::syncCoreSubsystems",
+     "hoisted": true,
+     "line": 716,
+     "name": "TOL_TRACE_VU1_TIME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_VU_BOUNDS": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/vu_bounds.cpp",
+     "function": "tol::compare",
+     "hoisted": true,
+     "line": 57,
+     "name": "TOL_TRACE_VU_BOUNDS",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_WAIT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7745,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7768,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7777,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7827,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7838,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7846,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7880,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7906,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 7926,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8198,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8237,
+     "name": "TOL_TRACE_WAIT",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_TRACE_WAKE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 146,
+     "name": "TOL_TRACE_WAKE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_XFER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 11176,
+     "name": "TOL_TRACE_XFER",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRACE_YIELD": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5780,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5832,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5856,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 5926,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6070,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6105,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6152,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6197,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6213,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6234,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6279,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6358,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6379,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6400,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6422,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6443,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6505,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6523,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6557,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 6593,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6623,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6633,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6669,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6674,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6679,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6684,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 6769,
+     "name": "TOL_TRACE_YIELD",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_TRY_RESUME": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 8600,
+     "name": "TOL_TRY_RESUME",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_UI_SCRIPT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/ui/ui_script.cpp",
+     "function": "tol::ui::Overlay::loadScript",
+     "hoisted": false,
+     "line": 36,
+     "name": "TOL_UI_SCRIPT",
+     "sense": "value"
+    }
+   ]
+  },
+  "TOL_USE_GUEST_FINDADDR": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp",
+     "function": "ps2_syscalls::?",
+     "hoisted": false,
+     "line": 426,
+     "name": "TOL_USE_GUEST_FINDADDR",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_VBLANK_GAP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 3741,
+     "name": "TOL_VBLANK_GAP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_VBLANK_PACING_TRACE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::tolSampleGuestPc",
+     "hoisted": false,
+     "line": 204,
+     "name": "TOL_VBLANK_PACING_TRACE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_VBLANK_PUMP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processEvent",
+     "hoisted": true,
+     "line": 4321,
+     "name": "TOL_VBLANK_PUMP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_VIF_STATUS_REAL": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 13120,
+     "name": "TOL_VIF_STATUS_REAL",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_VIF_STATUS_STUB": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 13179,
+     "name": "TOL_VIF_STATUS_STUB",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_VIF_STATUS_WAIT": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 13120,
+     "name": "TOL_VIF_STATUS_WAIT",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_VT_FIX": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7866,
+     "name": "TOL_VT_FIX",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7917,
+     "name": "TOL_VT_FIX",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": false,
+     "line": 8211,
+     "name": "TOL_VT_FIX",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_VU0_SEED": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 12764,
+     "name": "TOL_VU0_SEED",
+     "sense": "other"
+    }
+   ]
+  },
+  "TOL_WAIT_DEBOUNCE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 7732,
+     "name": "TOL_WAIT_DEBOUNCE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_WAIT_MAP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::processDueDeadlines",
+     "hoisted": false,
+     "line": 4146,
+     "name": "TOL_WAIT_MAP",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::waitForEvent",
+     "hoisted": false,
+     "line": 4491,
+     "name": "TOL_WAIT_MAP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_WATCH_JOBTABLE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::Store8",
+     "hoisted": true,
+     "line": 2924,
+     "name": "TOL_WATCH_JOBTABLE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::Store16",
+     "hoisted": true,
+     "line": 2941,
+     "name": "TOL_WATCH_JOBTABLE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::Store32",
+     "hoisted": true,
+     "line": 2977,
+     "name": "TOL_WATCH_JOBTABLE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::Store64",
+     "hoisted": true,
+     "line": 3014,
+     "name": "TOL_WATCH_JOBTABLE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::Store128",
+     "hoisted": true,
+     "line": 3033,
+     "name": "TOL_WATCH_JOBTABLE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_WATCH_PC": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": true,
+     "line": 3593,
+     "name": "TOL_WATCH_PC",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_WATCH_SLEEPFLAG": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::run",
+     "hoisted": true,
+     "line": 3616,
+     "name": "TOL_WATCH_SLEEPFLAG",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_WATCH_TARGET": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1564,
+     "name": "TOL_WATCH_TARGET",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_WATCH_TASK": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1659,
+     "name": "TOL_WATCH_TASK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::dispatchGuestBranch",
+     "hoisted": true,
+     "line": 1719,
+     "name": "TOL_WATCH_TASK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 1075,
+     "name": "TOL_WATCH_TASK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::runPendingGuestCall",
+     "hoisted": true,
+     "line": 3359,
+     "name": "TOL_WATCH_TASK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": false,
+     "line": 3567,
+     "name": "TOL_WATCH_TASK",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::enterGuest",
+     "hoisted": false,
+     "line": 3643,
+     "name": "TOL_WATCH_TASK",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_WATCH_WRITE": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::Store32",
+     "hoisted": true,
+     "line": 2962,
+     "name": "TOL_WATCH_WRITE",
+     "sense": "opt-in"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::Store64",
+     "hoisted": true,
+     "line": 2998,
+     "name": "TOL_WATCH_WRITE",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_XFER_NO_TICK": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": true,
+     "line": 11623,
+     "name": "TOL_XFER_NO_TICK",
+     "sense": "opt-out"
+    }
+   ]
+  },
+  "TOL_XFER_WALLPUMP": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
+     "function": "tol_state::PS2Runtime::run",
+     "hoisted": true,
+     "line": 3585,
+     "name": "TOL_XFER_WALLPUMP",
+     "sense": "value"
+    },
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp",
+     "function": "tol_state::EeScheduler::checkpointDue",
+     "hoisted": true,
+     "line": 1479,
+     "name": "TOL_XFER_WALLPUMP",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_XGKICK_DEBUG": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "thirdparty/PS2Recomp/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp",
+     "function": "VU1Interpreter::progressXgkick",
+     "hoisted": false,
+     "line": 154,
+     "name": "TOL_XGKICK_DEBUG",
+     "sense": "opt-in"
+    }
+   ]
+  },
+  "TOL_YIELD_XFER": {
+   "referenced_elsewhere": [
+    "docs/env-vars-inventory.md",
+    "docs/env-vars.json",
+    "ps2_project_state.md"
+   ],
+   "sites": [
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2425,
+     "name": "TOL_YIELD_XFER",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol_state::?",
+     "hoisted": true,
+     "line": 2477,
+     "name": "TOL_YIELD_XFER",
+     "sense": "opt-out"
+    },
+    {
+     "file": "src/runtime/tol_overrides.cpp",
+     "function": "tol::?",
+     "hoisted": false,
+     "line": 13040,
+     "name": "TOL_YIELD_XFER",
+     "sense": "opt-in"
+    }
+   ]
+  }
+ }
+}

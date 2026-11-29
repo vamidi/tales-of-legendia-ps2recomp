@@ -1,0 +1,21 @@
+# Written by console-reverse state.py. Game data, and anything derived from it, stays on this machine.
+# Only your own patches, overrides, notes and art belong in a repository.
+disc/
+output/
+textures/
+audio/
+levels/
+saves/
+runs/
+dist/
+*.iso
+*.bin
+*.img
+*.mdf
+*.nrg
+*.chd
+*.cso
+*.elf
+*.irx
+SL??_*
+SC??_*

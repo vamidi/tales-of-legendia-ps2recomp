@@ -13,7 +13,7 @@ import sys
 import time
 
 HOST, PORT = "127.0.0.1", 21512
-TARGET = 0x00151C80
+TARGET = 0x001652E8
 
 
 class Dbg:

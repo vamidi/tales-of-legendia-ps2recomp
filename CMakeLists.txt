@@ -94,7 +94,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86)$")
 endif()
 # Generated memory accesses alias across widths and guest arithmetic wraps.
 # Its x86 intrinsics also require SSE4.1, independently of runtime target flags.
-set(TOL_GENERATED_OPTFLAGS "-O2 -g0 ${TOL_GENERATED_SIMD_FLAGS} -fno-strict-aliasing -fwrapv" CACHE STRING
+set(TOL_GENERATED_OPTFLAGS "-O2 -gcodeview ${TOL_GENERATED_SIMD_FLAGS} -fno-strict-aliasing -fwrapv" CACHE STRING
     "Space-separated corpus flags; retain aliasing, wraparound, and required SIMD flags.")
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # cl knows none of those flags but -O2, and warned about the others for
