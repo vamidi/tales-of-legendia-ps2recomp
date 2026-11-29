@@ -835,6 +835,29 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
         }
         const uint64_t visible = nonBlack * static_cast<uint64_t>(key.width) * key.height /
                                  std::max<uint64_t>(1u, static_cast<uint64_t>(region.width()) * region.height());
+        // `visible` expands from LOCAL MEMORY (m_vram), not from the GPU-side surface, so a low number cannot
+        // distinguish "the art never reached VRAM" from "the palette/expansion is wrong". Count the raw bytes
+        // in the page as well: if they are ~all zero, the page itself is empty and no amount of palette work
+        // can help; if they are non-zero, the art is there and the expansion is what loses it.
+        uint64_t pageNonZero = 0u, pageBytes = 0u;
+        {
+            const size_t pageBase = static_cast<size_t>(key.tbp0) * 256u;
+            size_t pageSize = 0u;
+            if (key.psm == GS_PSM_T4 || key.psm == GS_PSM_T4HL || key.psm == GS_PSM_T4HH)
+                pageSize = static_cast<size_t>(key.width) * key.height / 2u;
+            else if (key.psm == GS_PSM_T8 || key.psm == GS_PSM_T8H)
+                pageSize = static_cast<size_t>(key.width) * key.height;
+            else
+                pageSize = static_cast<size_t>(key.width) * key.height * 4u;
+            pageSize = std::min<size_t>(pageSize, 256u * 1024u);
+            if (pageBase + pageSize <= m_vram.size()) {
+                const uint8_t *page = m_vram.data() + pageBase;
+                for (size_t i = 0u; i < pageSize; ++i)
+                    if (page[i] != 0u)
+                        ++pageNonZero;
+                pageBytes = pageSize;
+            }
+        }
         const uint32_t probeKey = (key.tbp0 << 8u) ^ (key.psm << 4u) ^ (key.csa & 0xFu) ^ (key.cbp << 16u);
         SeenState *slot = nullptr;
         for (uint32_t i = 0u; i < sSeenCount; ++i)
@@ -852,12 +875,14 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
             std::fprintf(stderr,
                          "[texupd] %.2fs frame=%u tbp0=%u psm=%u cbp=%u csa=%u %ux%u region=[%u,%u..%u,%u] "
-                         "visible=%llu (total %llux%llu)\n",
+                         "visible=%llu (total %llux%llu) localmem=%llu/%llu bytes\n",
                          now, tol::gfx::watch::frameNumber(), key.tbp0, key.psm, key.cbp, key.csa, key.width, key.height,
                          region.x0, region.y0, region.x1, region.y1,
                          static_cast<unsigned long long>(visible),
                          static_cast<unsigned long long>(key.width),
-                         static_cast<unsigned long long>(key.height));
+                         static_cast<unsigned long long>(key.height),
+                         static_cast<unsigned long long>(pageNonZero),
+                         static_cast<unsigned long long>(pageBytes));
         }
     }
     // A whole-texture re-expand whose raw texels hash to what we already hold,

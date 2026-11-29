@@ -3118,87 +3118,66 @@ struct SdlGpuBackend::Impl {
             auto retarget = [&](GsDisplaySetup &c) {
                 if (!c.valid)
                     return;
-                // The retarget is now OPT-IN (TOL_DISPLAY_RETARGET=1). It existed to rescue a DISPFB that lags a
-                // frame, but its premise - "the scanout page has no content" - is false for this guest, and it
-                // only ever fired as a false negative: the page IS composed (the guest draws its frame into
-                // 224/280 and copies it into page 0 with sprite strips), while pageDrawn() cannot see it because
-                // the composed page has no colour surface of its own. Measured with it disabled: the same frame
-                // goes from 11.8% to 85.6% non-black and from a thin band to full height, which is the picture
-                // the guest actually drew. Leaving it on presented texture pages instead (the "PRESS BUTTON"
-                // prompt and a photo thumbnail in the movie window).
-                static const bool sRetarget = std::getenv("TOL_DISPLAY_RETARGET") != nullptr;
-                if (!sRetarget) {
-                    // Honour the guest exactly: its page, its PSM, its display origin. Only clamp a display
-                    // width the page's pitch cannot hold.
+                // Honour the guest whenever the scanout page is backed by a surface that actually holds pixels:
+                // its page, its PSM, its display origin. Note "a surface exists" is not enough - page 0 has one
+                // that is `undefined` (never drawn into) while local memory for it is empty too, which is the
+                // black-screen case this fallback exists for.
+                GsSurface *displaySurface = targets->findColorSurfaceAtBase(c.fbp << 5u);
+                if (displaySurface != nullptr && !displaySurface->undefined && displaySurface->ownsAnything()) {
                     if (c.fbw >= 1u && c.fbw * 64u < c.width)
                         c.width = c.fbw * 64u;
                     return;
                 }
-                const bool shownDrawn = pageDrawn(c.fbp, c.psm);
-                const bool shownIsDrawFrame = c.fbp == drawnA.fbp || c.fbp == drawnB.fbp;
-                if (shownDrawn || shownIsDrawFrame) {
-                    // Honour the guest. The CRTC cannot read a line wider than the page's pitch; clamp
-                    // when the display register disagrees with FBW (measured: DISPLAY2 asks for 640 from
-                    // a 512-wide page while the mode is still the runtime default).
-                    if (c.fbw >= 1u && c.fbw * 64u < c.width)
-                        c.width = c.fbw * 64u;
-                    return;
-                }
-                // Pick the drawn page that actually holds GPU-drawn pixels, preferring one whose line
-                // length matches the CRTC read width (measured: 224/FBW 8 early, 280/FBW 10 later).
+                // The scanout page has NO surface at all. Measured during the card phase: local memory for that
+                // page holds 0 of 262144 bytes, so the readback this presenter falls back to has nothing to
+                // show and the screen is black even though the frame was drawn on the GPU. This guest renders
+                // into page 224/280 and copies into page 0, and page 0 never gets a colour surface of its own,
+                // so present a draw frame that owns a full-size GPU surface instead and let the native path
+                // hand that texture straight to the swapchain.
                 const GSFrameReg *pick = nullptr;
-                bool pickDrawn = false;
-                int pickScore = -1;
                 for (const GSFrameReg &candidate : request.contextFrames) {
-                    // A page narrower than the CRTC read width cannot hold this frame. fbp364/fbw2 is a
-                    // 128-pixel stride: accepting it for a 512-pixel display produced a cropped, sheared
-                    // image rather than the frame, and it is a texture page in any case.
+                    // Too narrow for the CRTC read width: fbp364/fbw2 is a 128-pixel stride presented for a
+                    // 512-pixel display.
                     if (candidate.fbw == 0u || candidate.fbw * 64u < c.width)
                         continue;
                     if (!gsIsColorFramePsm(candidate.psm))
                         continue;
                     GsSurface *surface = targets->findColorSurface(candidate.fbp << 5u, candidate.psm);
-                    const bool drawn = surface != nullptr && !surface->undefined && surface->ownsAnything();
-                    const bool widthMatch = candidate.fbw * 64u == c.width;
-                    const int score = (drawn ? 2 : 0) + (widthMatch ? 1 : 0);
-                    // First best wins. The previous `>=` handed ties to the later context frame, which is
-                    // how a texture upload page ended up outscoring the real framebuffer.
-                    if (score > pickScore) {
-                        pick = &candidate;
-                        pickDrawn = drawn;
-                        pickScore = score;
-                    }
+                    if (surface == nullptr)
+                        surface = targets->findColorSurfaceAtBase(candidate.fbp << 5u);
+                    if (surface == nullptr || surface->undefined || !surface->ownsAnything())
+                        continue;
+                    // A texture page is a fraction of the frame's height; the frame the card is drawn into is
+                    // not. This is what keeps the fallback off the upload pages (measured 336..364) that used
+                    // to be presented here, showing a "PRESS BUTTON" prompt and a photo thumbnail.
+                    if (surface->height < c.height)
+                        continue;
+                    pick = &candidate;
+                    break;
                 }
-                if (pick == nullptr)
+                if (pick == nullptr) {
+                    if (c.fbw >= 1u && c.fbw * 64u < c.width)
+                        c.width = c.fbw * 64u;
                     return;
+                }
                 if (std::getenv("TOL_TRACE_GSPRESENT") != nullptr) {
-                    static uint32_t sRetargetLogs = 0u;
-                    static uint32_t sLastPick = 0xFFFFFFFFu;
-                    const bool changed = sLastPick != pick->fbp;
-                    ++sRetargetLogs;
-                    if (changed || (sRetargetLogs % 300u) == 0u) {
-                        sLastPick = pick->fbp;
+                    static uint32_t sPagePick = 0xFFFFFFFFu;
+                    if (sPagePick != pick->fbp) {
+                        sPagePick = pick->fbp;
                         std::fprintf(stderr,
-                                     "[gspresent] retarget#%u display fbp=%u fbw=%u (drawn=%d) -> fbp%u fbw%u "
-                                     "drawn=%d width=%u ctx=[%u/%u, %u/%u]\n",
-                                     sRetargetLogs, c.fbp, c.fbw, shownDrawn ? 1 : 0, pick->fbp, pick->fbw,
-                                     pickDrawn ? 1 : 0, c.width, drawnA.fbp, drawnA.fbw, drawnB.fbp, drawnB.fbw);
+                                     "[gspresent] page %u has no surface -> draw frame %u (fbw %u) holds it "
+                                     "(ctx=[%u, %u])\n",
+                                     c.fbp, pick->fbp, pick->fbw, drawnA.fbp, drawnB.fbp);
                     }
                 }
-                const bool samePage = pick->fbp == c.fbp;
                 c.fbp = pick->fbp;
                 if (pick->fbw != 0u)
                     c.fbw = pick->fbw;
                 if (gsIsColorFramePsm(pick->psm))
                     c.psm = pick->psm;
-                // Keep the guest's display origin when the page did not change: the origin is the DISPLAY
-                // window's DX/DY inside that page, and zeroing it shifted the whole image (this is the
-                // "logo slightly off screen" symptom). Only a page switch needs it dropped, because the
-                // offset belongs to the old page's geometry.
-                if (!samePage) {
-                    c.originX = 0u;
-                    c.originY = 0u;
-                }
+                // The offset belongs to the page we are leaving; the frame's own geometry starts at 0,0.
+                c.originX = 0u;
+                c.originY = 0u;
                 if (c.fbw >= 1u && c.fbw * 64u < c.width)
                     c.width = c.fbw * 64u;
             };
@@ -3234,8 +3213,31 @@ struct SdlGpuBackend::Impl {
         if (window != nullptr && !gsScreenshotEnabled() && circuit1.valid != circuit2.valid) {
             const GsDisplaySetup &only = circuit1.valid ? circuit1 : circuit2;
             GsSurface *surface = targets->findColorSurface(only.fbp << 5u, only.psm);
+            if (surface == nullptr)
+                // The page chosen above can carry a different colour format than DISPFB2 decodes to. Without
+                // this the native path silently fell back to reading local memory, which is empty for a page
+                // whose content exists only on the GPU (measured 0 of 262144 bytes at the card phase).
+                surface = targets->findColorSurfaceAtBase(only.fbp << 5u);
+            if (std::getenv("TOL_TRACE_GSPRESENT") != nullptr) {
+                static uint32_t sNativeSkip = 0u;
+                if ((sNativeSkip++ % 120u) == 0u)
+                    std::fprintf(stderr,
+                                 "[gspresent] native? surface=%d undefined=%d scale=%u/%u pendingUpload=%d "
+                                 "patches=%zu origin=%u,%u halfHeight=%d\n",
+                                 surface ? 1 : 0, (surface && !surface->undefined) ? 0 : 1,
+                                 surface ? surface->scale : 0u, factor,
+                                 (surface && !surface->needsUpload.empty()) ? 1 : 0,
+                                 surface ? surface->cpuPatches.size() : 0u, only.originX, only.originY,
+                                 halfHeightSource ? 1 : 0);
+            }
             if (surface != nullptr && !surface->undefined && surface->scale == factor &&
-                surface->needsUpload.empty() && surface->cpuPatches.empty() &&
+                // `needsUpload` is NOT disqualifying here. It means "local memory holds pixels the texture
+                // does not", and for a page that was drawn on the GPU but whose local-memory copy was never
+                // written back, the pending region is empty (measured: 0 of 262144 bytes) - uploading it would
+                // erase the frame. cpuPatches is the one that must be empty: those are real CPU-side edits that
+                // would be lost. Refusing on needsUpload is what sent this to the empty readback and left the
+                // card black.
+                surface->cpuPatches.empty() &&
                 only.originX == 0u && only.originY == 0u &&
                 !halfHeightSource) {
                 frame.width = only.width * factor;
