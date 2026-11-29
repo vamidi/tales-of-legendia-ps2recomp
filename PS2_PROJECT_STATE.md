@@ -15476,3 +15476,29 @@ Next three measurements, in order:
    to see what the guest expects the page to hold at that instant.
 3. Why the texture never re-expands after a texel-page write, although the art is re-uploaded every frame
    (`dirtyPages` / `regionForPages` / `update()` early-out at `region.empty()`).
+
+### 210.5 Correction and the actual fault line (measured after 210.4)
+
+**The port binds exactly the descriptor the reference binds.** The freeze's context-1 TEX0 in the Sofdec dump
+reads `20074E05E1413A80` = `tbp0=14976 tbw=4 psm=20 (PSMT8) tw=8 th=7 cbp=14960 cld=1` - byte-identical to the
+port's `[tex0w] #9`, and that constant is in the ELF image at vaddr `0x0038F140` (a precomputed descriptor
+table, so both sides read the same bytes). The "reference holds PSMT4 512x512" note above was my freeze
+decoder reading the wrong context offset; it is withdrawn.
+
+**The CLUT page is the fault line.** `TOL_DUMP_XFER` + `TOL_DUMP_VRAM_ONTEX0=14976` in one run:
+
+* right before the first card draw, `0x3A7000..0x3A8000` holds **61 non-zero bytes** (16 entries:
+  `00000080 0f0f0f80 7b7b7b80 ...`), i.e. only what the `dbp=14960 8x2` patch upload writes;
+* the full 256-entry palette (`dbp=14960 16x16`, 1024 B) was written earlier and verified in place at the time
+  of that transfer (`xv_xfer_dbp14960_16x16.bin`, 256/256 pixels byte-exact through the CT32 swizzle);
+* with 16 usable entries every texel index >= 16 resolves to palette[0] = `0x00000080`, which is exactly the
+  `[texture 1] non-black=1066 alpha>0=32768` signature.
+
+So something clears or recycles `0x3A6000..0x3A8000` between the 16x16 palette upload and the draw. That is the
+next measurement: watch page 467 (clut page of cbp=14960) across a frame, and name the writer that zeroes it
+(the `[gsdraw]` classes contain **no** `fbp=467`, so it is not a normal draw - suspect a target resolve/refresh
+or a covered-transfer settle).
+
+Second thread worth chasing: the card page is sampled by far more draws than the five sprite-class ones -
+`[gsdraw]` totals show `c5(224:1/6/14976)=5` **and** `c11(224:1/4/14976)=2660`, and c11 binds a different key
+(`tw=10 th=10`, 1024x1024 PSMT8, expanded all-white). Any fix must satisfy both classes.
