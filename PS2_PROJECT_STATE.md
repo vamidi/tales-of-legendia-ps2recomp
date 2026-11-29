@@ -16055,3 +16055,26 @@ The corpus should emit macro-mode `vlqi`/`vsqi` against VU0 data memory with the
 When that is fixed the three overrides become redundant (they are correct either way, but the general
 mapper/unpack paths still have the same defect).
 
+
+### 212.8 Movie follow-up: the copy geometry is complete, the half frame comes from the source/order, not the strips
+README refreshed to Session 212 (overview, build/run, status table) - commit `6ba69d2`.
+
+Reproduced the page-0 half frame and traced it:
+
+* `TOL_TRACE_GSPRESENT`: the guest double-buffers; `DISPFB2` stays page 0 (`0x1000` = FBP 0 / FBW 8 /
+  CT32) and the two draw contexts are `ctxFbp=[224,224]`. The presenter shows **224** when page 0 has no
+  surface (full frame) and **0** when it has one (bottom-half-only frame).
+* `TOL_TRACE_OSEQ`: the `COPY224TO0` burst is 9 vertical strips of `64x448`, covering
+  `x=0..512, y=0..448` - the copy geometry is complete and full-height. A *partial strip* copy would drop
+  the left/right edge, not the top half, so the top black half cannot be a mid-strip latch.
+* Therefore the leading explanation is the **source**: page 224 (or the movie compose into it) is
+  top-half-empty at the moment the 224→0 copy runs, i.e. the movie frame is composed in two halves and the
+  copy is triggered after only one. The white block in the user's screenshot is the matching stale page-0
+  content in the half that was not refreshed.
+* Experiment rejected: `TOL_PRESENT_DRAWFRAME=1` (present the draw page 224 directly, skipping page 0)
+  gives `displayFbp=224` for 397/400 shots but **black frames** in the composed screenshot path (the draw
+  surface is not resolved to local memory for `HostPixels`). The experiment was reverted; no code change.
+
+Next measurement: the write order of the movie into page 224 versus the 224→0 copy. Instrument the
+movie compose (uploads/draws into 224) and the first `COPY224TO0` of the frame with a shared frame stamp;
+the target is the point where only half of the frame has landed. This is the next session's first item.
