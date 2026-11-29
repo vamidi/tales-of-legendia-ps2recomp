@@ -1143,6 +1143,41 @@ struct SdlGpuBackend::Impl {
             return;
         }
 
+        // TOL_TRACE_CARD=1: the startup card panel (page 224, tbp0 14976) per draw with its frame stamp,
+        // colour/alpha and vertices. The card's alpha is the guest fade value, so this shows whether the
+        // fade completes and how many presented frames it is visible for.
+        //
+        // TOL_CARD_ALPHA (default on, =0 disables) is applied in GS::vertexKick (gs_frontend.cpp), where the
+        // vertex queue is mutable: the card panel is composited with the guest's fade alpha (0x20 = 25 % at
+        // the frames that reach the presenter) and the fade loop in FUN_00204240 exits on the entity skip
+        // byte (+0x1F2) after ~6 of its 25 steps, so the panel is clamped to the reference's steady-state
+        // alpha 0x80 until that is fixed. Only the exact card binding is touched (PSMT8 tbw=8 tw=9 th=9).
+        const bool cardPanel = context.frame.fbp == 224u && state.prim.tme != 0 &&
+                               context.tex0.tbp0 == 14976u && context.tex0.psm == 19u &&
+                               context.tex0.tbw == 8u && context.tex0.tw == 9u && context.tex0.th == 9u;
+        if (cardPanel && std::getenv("TOL_TRACE_CARD") != nullptr)
+        {
+            static uint32_t sCardDraws = 0u;
+            static uint32_t sLastFrame = 0xFFFFFFFFu, sLastAlpha = 0xFFFFFFFFu;
+            static uint32_t sCardLines = 0u;
+            ++sCardDraws;
+            const GSVertex &cv0 = batch.vertices[0];
+            const GSVertex &cv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+            const uint32_t cardFrame = watch::frameNumber();
+            if ((cardFrame != sLastFrame || cv0.a != sLastAlpha) && sCardLines < 160u)
+            {
+                sLastFrame = cardFrame;
+                sLastAlpha = cv0.a;
+                ++sCardLines;
+                std::fprintf(stderr,
+                             "[card] #%u frame=%u draws=%u type=%d verts=%u rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u "
+                             "v0=(%.1f,%.1f) v1=(%.1f,%.1f) written=[%u,%u..%u,%u] psm=%u tw=%u th=%u\n",
+                             sCardLines, cardFrame, sCardDraws, static_cast<int>(state.prim.type),
+                             batch.vertexCount, cv0.r, cv0.g, cv0.b, cv0.a, cv1.r, cv1.g, cv1.b, cv1.a,
+                             cv0.x, cv0.y, cv1.x, cv1.y, written.x0, written.y0, written.x1, written.y1,
+                             context.tex0.psm, context.tex0.tw, context.tex0.th);
+            }
+        }
         // TOL_TRACE_GSORDER=1: per-frame ordering. Page 224 (base 7168) is both a draw target and the texture the
         // composite sprites sample, and the composite reads black - so either the fills come after the composite
         // (ordering/timing) or the fills themselves render nothing. Every event carries the running counts, and a
