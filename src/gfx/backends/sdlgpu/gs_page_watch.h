@@ -98,6 +98,15 @@ inline uint32_t &writeCount() {
     return count;
 }
 
+// Presented-frame counter, incremented by the backend on every present whether
+// or not anything is watched. Probes stamp their lines with it, because one
+// frame of this game is worth thousands of draws and wall seconds drift by 3x
+// between runs - only the frame number orders an upload against a draw.
+inline uint32_t &frameNumber() {
+    static uint32_t frame = 0u;
+    return frame;
+}
+
 // `detail` is a caller-formatted one-liner; `suspicious` marks writes that
 // destroy data (a resolve over a page a transfer just wrote).
 inline void report(const char *writer, const GsPageSet &touched, bool suspicious,

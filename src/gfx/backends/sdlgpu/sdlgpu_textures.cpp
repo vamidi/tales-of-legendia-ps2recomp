@@ -1,5 +1,6 @@
 #include "gfx/backends/sdlgpu/sdlgpu_textures.h"
 
+#include "gfx/backends/sdlgpu/gs_page_watch.h"
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
 #include "gfx/backends/sdlgpu/sdlgpu_targets.h"
 #include "runtime/gs/ps2_gs_memory.h"
@@ -850,9 +851,9 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
             static const auto sStart = std::chrono::steady_clock::now();
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
             std::fprintf(stderr,
-                         "[texupd] %.2fs tbp0=%u psm=%u cbp=%u csa=%u %ux%u region=[%u,%u..%u,%u] "
+                         "[texupd] %.2fs frame=%u tbp0=%u psm=%u cbp=%u csa=%u %ux%u region=[%u,%u..%u,%u] "
                          "visible=%llu (total %llux%llu)\n",
-                         now, key.tbp0, key.psm, key.cbp, key.csa, key.width, key.height,
+                         now, tol::gfx::watch::frameNumber(), key.tbp0, key.psm, key.cbp, key.csa, key.width, key.height,
                          region.x0, region.y0, region.x1, region.y1,
                          static_cast<unsigned long long>(visible),
                          static_cast<unsigned long long>(key.width),

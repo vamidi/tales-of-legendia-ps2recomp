@@ -1284,9 +1284,9 @@ struct SdlGpuBackend::Impl {
                 sBinds[sBindCount] = {b0.tbp0, b0.psm, b0.cbp, b0.cpsm, b0.tbw, b0.tw, b0.th, bFbp, 1u};
                 ++sBindCount;
                 std::fprintf(stderr,
-                             "[texbind] #%u fbp=%u | tbp0=%u psm=%u tbw=%u tw=%u th=%u cbp=%u cpsm=%u "
+                             "[texbind] #%u frame=%u fbp=%u | tbp0=%u psm=%u tbw=%u tw=%u th=%u cbp=%u cpsm=%u "
                              "csa=%u tcc=%d tfx=%d | tme=%d type=%d\n",
-                             sBindCount, bFbp, b0.tbp0, b0.psm, b0.tbw, b0.tw, b0.th, b0.cbp, b0.cpsm,
+                             sBindCount, watch::frameNumber(), bFbp, b0.tbp0, b0.psm, b0.tbw, b0.tw, b0.th, b0.cbp, b0.cpsm,
                              b0.csa, b0.tcc, b0.tfx, state.prim.tme ? 1 : 0,
                              static_cast<int>(state.prim.type));
             }
@@ -1333,11 +1333,11 @@ struct SdlGpuBackend::Impl {
                 const GSVertex &dv0 = batch.vertices[0];
                 const GSVertex &dv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
                 std::fprintf(stderr,
-                             "[gsdraw] NEW cl=%u fbp=%u fbw=%u fpsm=%u | type=%d iip=%d tme=%u abe=%d "
+                             "[gsdraw] NEW cl=%u frame=%u fbp=%u fbw=%u fpsm=%u | type=%d iip=%d tme=%u abe=%d "
                              "| tex tbp0=%u tbw=%u psm=%u tcc=%d tfx=%d cbp=%u cpsm=%u csa=%u "
                              "| rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u | v0=(%.1f,%.1f) v1=(%.1f,%.1f) "
                              "| written=[%u,%u..%u,%u] verts=%u total=%u\n",
-                             sClassCount, dFbp, context.frame.fbw, context.frame.psm,
+                             sClassCount, watch::frameNumber(), dFbp, context.frame.fbw, context.frame.psm,
                              static_cast<int>(state.prim.type), state.prim.iip ? 1 : 0, dTme,
                              state.prim.abe ? 1 : 0, dt0.tbp0, dt0.tbw, dt0.psm, dt0.tcc, dt0.tfx,
                              dt0.cbp, dt0.cpsm, dt0.csa,
@@ -3690,9 +3690,9 @@ void SdlGpuBackend::BeginTransfer(const GSTransferCommand &command) {
             ++slot->hits;
             if (slot->hits <= 2u || (slot->hits % 64u) == 0u)
                 std::fprintf(stderr,
-                             "[xfer] dir=%u sbp=%u dbp=%u dbw=%u dpsm=%u rrw=%u rrh=%u "
+                             "[xfer] frame=%u dir=%u sbp=%u dbp=%u dbw=%u dpsm=%u rrw=%u rrh=%u "
                              "dsax=%u dsay=%u px=%u hit=%llu\n",
-                             dir, sbp, dbp, dbw, dpsm, rrw, rrh, dsax, dsay,
+                             watch::frameNumber(), dir, sbp, dbp, dbw, dpsm, rrw, rrh, dsax, dsay,
                              rrw * rrh, static_cast<unsigned long long>(slot->hits));
         }
     }
@@ -3829,9 +3829,9 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
                 for (uint8_t v : slot->bytes)
                     nz += v != 0u;
                 std::fprintf(stderr,
-                             "[xferdata] dbp=%u dpsm=%u rrw=%u rrh=%u bytes=%zu nonzero=%u fnv=%016llX "
+                             "[xferdata] frame=%u dbp=%u dpsm=%u rrw=%u rrh=%u bytes=%zu nonzero=%u fnv=%016llX "
                              "patched=%d covered_open=%d\n",
-                             dbp, dpsm, rrw, rrh, slot->bytes.size(), nz,
+                             watch::frameNumber(), dbp, dpsm, rrw, rrh, slot->bytes.size(), nz,
                              static_cast<unsigned long long>(slot->fnv),
                              m_impl->patchingHostWrite ? 1 : 0,
                              m_impl->coveredTransferOpen ? 1 : 0);
@@ -3922,8 +3922,8 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         m_impl->presentSourceHeight = slot.height;
         // TOL_WATCH_PAGE: a frame boundary, printed only when a watched page was
         // written since the previous one.
-        static uint32_t sFrame = 0u;
-        watch::frameBoundary(++sFrame);
+        const uint32_t frame = ++watch::frameNumber();
+        watch::frameBoundary(frame);
         m_impl->reportStats();
         m_impl->lastError.clear();
         m_impl->applyRequestedScale();

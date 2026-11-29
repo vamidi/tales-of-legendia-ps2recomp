@@ -15590,3 +15590,43 @@ path. BT3-Recomp (`..\BT3-Recomp`) was checked as the reference implementation f
 memory and every texture is read from local memory at draw time, so a host transfer can never be overwritten by
 a stale GPU copy. That is the property sdlgpu lacks and the reason a texture-cache/ownership bug is the only
 place the cards can still fail.
+
+### 210.10 Frame-stamped timeline: the card is drawn ONCE, at frame 12, with a 16-entry palette and half its art
+
+Every probe now stamps `frame=<n>` (a presented-frame counter in `gs_page_watch.h`), so uploads, binds, draws
+and texture expansions order against each other in a 55 s sdlgpu run:
+
+    frame 12  upload dbp=14960 8x2      (16 palette entries)   hit=1,2
+    frame 12  upload dbp=14976 128x32   (16 KiB of art)        hit=1,2
+    frame 12  [texbind] #4 tbp0=14976 psm=20 tw=8 th=7 cbp=14960
+    frame 12  [gsdraw] NEW cl=5 fbp=224 tme=1 tbp0=14976
+    frame 12  [texupd] tbp0=14976 256x128 visible=1066
+    frame 49  upload dbp=14976 32x16, 8x8 (patches)
+    frame 56  upload dbp=14976 256x256 (256 KiB)
+    frame 60  upload dbp=14976 256x256 (256 KiB)
+
+So the one and only card draw happens **before** the art and palette it needs, and is never repeated. In 55 s
+there is exactly one `texbind` for `tbp0=14976` and exactly one draw class for it (`c5` five times, all in that
+frame); the art that would have completed the page arrives 37 frames later and nothing samples it.
+
+**The palette size is the concrete divergence.** The port uploads `dbp=14960 8x2` = **16 entries**; the
+reference uploads `dbp=14960 16x16` = **256 entries** (both Sofdec dumps). Both palettes encode the same visual
+ramp at different precision, and both are baked into the ELF:
+
+| what | where | value |
+|---|---|---|
+| 16-entry palette data | `0x003894C0` (16 dwords) | `80000000 80111111 80222222 ... 80FFFFFF` |
+| its transfer template | `0x00389460` .. `0x00389490` | BITBLTBUF `dbp=14960 dbw=1 dpsm=0`, TRXPOS 0, TRXREG `8x2`, TRXDIR 0 |
+| the card's texture record | `0x0038F110` .. `0x0038F160` | A+D packet: reg 0x0E, TEXA(0x14)=0x60, **TEX0(0x06)=`20074E05E1413A80`**, CLUT(0x08), reg 0x3F = `00435AD0_0040C172` |
+
+With 16 entries, every texel whose index is >= 16 reads past the uploaded rows and gets 0, and palette[0] is
+`0x80000000` - exactly the `visible=1066 of 32768`, `alpha>0 = 32768` signature. A 256-entry palette makes the
+same art render.
+
+Next probe (one step, no guesswork): find the code that picks between the `8x2` template (`0x389460`) and the
+`16x16` twin and see what it tests - that value is what differs. The template pairs are reached through a table
+base, so Ghidra shows no xref to `0x389460` itself; search the loaded segment for `lui 0x0038 / addiu 0x94xx`
+and for pointers to `0x00389440`, then read the selector's input in both the reference (breakpoint) and the port
+(`TOL_TRACE_CALL`). Also worth checking, because it costs one read: `reg 0x3F = 00435AD00040C172` in the card
+record carries two RDRAM pointers; if those are the palette and art sources, the *data* address is recorded and
+can be diffed byte-for-byte between the two sides.
