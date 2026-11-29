@@ -15941,3 +15941,20 @@ geometry is the card's intro pose (`v0=(1619.5,1734.5)`, screen `(-172.5,-89.5)`
 final pose. `TOL_CARD_ALPHA` fixes the brightness; the placement needs the sprite packet re-baked per
 frame (find the sprite-list flush that bakes `scratchpad+0x1260` / the 0x90-byte block copied by
 `FUN_001534e0`), not a coordinate offset.
+
+### 211.10 The card sprite source block is static (confirmed) - next: re-bake it
+`TOL_DUMP_SPR=<addr>:<len>@<pc>` (new; scratchpad dump, 0x70000000..0x70004000) shows scratchpad+0x1260
+- the 0x90-byte block `FUN_00160040` copies through `FUN_001534e0` into the sprite packet - is
+**byte-identical at calls 207, 208, 209, 210, 211, 212** (354 dumps in 30 s):
+
+    10000007 00000000 00000000 50000007
+    00008006 10000000 0000000E 00000000
+    000800E0 00000000 0000004D 00000000
+    31000070 00000000 0000004F 00000000
+    00007000 00007200 00000019 00000000
+
+So the packet is not rebuilt per frame: the guest re-copies a frozen block, which is why the drawn alpha
+stays 0x20 and the geometry stays in the card's intro pose. The fix is to find the writer of
+scratchpad+0x1260 (the sprite submit path, 0x239D00 / the SPR buffer fill) and have it re-fill from the
+live sprite object each frame (opacity from `object+0x5C`, which is already 1.0 during the hold, and the
+final position/scale), instead of the one-shot bake.

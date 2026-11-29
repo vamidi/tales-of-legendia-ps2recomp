@@ -1167,6 +1167,37 @@ namespace
                 std::fprintf(stderr, "\n");
             }
         };
+        // TOL_DUMP_SPR=<addr>:<len>@<pc>  scratchpad dump (0x70000000..0x70004000); the sprite vertex block
+        // the card packet is copied from lives at scratchpad+0x1260.
+        if (const char *dumpSpr = std::getenv("TOL_DUMP_SPR"))
+        {
+            const char *at = std::strchr(dumpSpr, '@');
+            const unsigned long dumpPc = at != nullptr ? std::strtoul(at + 1, nullptr, 0) : 0ul;
+            if (at != nullptr && gPcProbeAddr[idx] == dumpPc && call <= 400u)
+            {
+                const unsigned long address = std::strtoul(dumpSpr, nullptr, 0);
+                const char *colon = std::strchr(dumpSpr, ':');
+                const uint32_t len =
+                    colon != nullptr ? static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 0)) : 0x90u;
+                const uint8_t *spr = ps2GetScratchpadHostPtr();
+                if (spr != nullptr && address >= 0x70000000u && address < 0x70004000u)
+                {
+                    const uint32_t base = address & 0x3FFFu;
+                    std::fprintf(stderr, "[spr] call=%u @0x%08X len=%u\n", call, address, len);
+                    for (uint32_t offset = 0; offset < len; offset += 16u)
+                    {
+                        std::fprintf(stderr, "  +%03X", offset);
+                        for (uint32_t k = 0; k < 16u && offset + k < len; k += 4u)
+                        {
+                            uint32_t word = 0u;
+                            std::memcpy(&word, spr + ((base + offset + k) & 0x3FFFu), 4u);
+                            std::fprintf(stderr, " %08X", word);
+                        }
+                        std::fprintf(stderr, "\n");
+                    }
+                }
+            }
+        }
         if (const char *dumpA0 = std::getenv("TOL_DUMP_A0"))
         {
             const unsigned long dumpPc = std::strtoul(dumpA0, nullptr, 0);
