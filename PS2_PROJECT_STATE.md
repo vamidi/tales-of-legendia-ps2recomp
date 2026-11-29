@@ -15922,3 +15922,22 @@ would be wrong because the scale differs too.
 ### 211.8 Tooling
 `TOL_TRACE_CARD=1` (card panel per frame/alpha), `TOL_CARD_ALPHA` (brightness workaround),
 `TOL_GFX_SCREENSHOT_EVERY=N` (composed-frame PNG cadence, default 60; the only reliable capture path).
+
+### 211.9 Fade thread measured: it is HEALTHY (no scheduling fix needed)
+`TOL_TRACE_FADEYIELD=1` (new; prints one line per `FUN_0015231c` yield whose `$ra` is inside
+`FUN_00204240`, with the vsync tick, wall ms and the live `sprite+0x5C` value). The probe had to be moved:
+`yieldTraceProbe` (0x15231C) is replaced by `orderYieldProbe`, which is installed later - the
+"two replaceFunction installs leave only the last active" trap again. `orderYieldProbe` now calls
+`fadeYieldSample` first.
+
+Result (40 s run): 27 fade steps, `alpha` 0.04 -> 1.000, ~14 ms each (380 ms total, the reference's time),
+then the 90-step hold loop at `alpha=1.000`. So the fade loop does complete; it is not starved and needs no
+scheduler change. My earlier "one step per 2-4 presents" reading was the *drawn* alpha, not `+0x5C`.
+
+**Therefore the 0x20 alpha is NOT the fade.** The card's sprite vertex packet is baked once, during the
+fade (alpha 0.25 and the early left-shifted geometry), and the same packet is re-submitted for the whole
+card. That is why the drawn alpha stays 0x20 at frames 52..62 while `+0x5C` is already 1.0, and why the
+geometry is the card's intro pose (`v0=(1619.5,1734.5)`, screen `(-172.5,-89.5)`) instead of the centred
+final pose. `TOL_CARD_ALPHA` fixes the brightness; the placement needs the sprite packet re-baked per
+frame (find the sprite-list flush that bakes `scratchpad+0x1260` / the 0x90-byte block copied by
+`FUN_001534e0`), not a coordinate offset.

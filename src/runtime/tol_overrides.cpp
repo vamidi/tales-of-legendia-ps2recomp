@@ -2965,8 +2965,14 @@ namespace
     // the port's yield/resume layer is the bug. If it is entered repeatedly, the thread is being resumed and the
     // failure is further in (stale &this+0x80 payload). "park" counts entries into FUN_00366090 for the same
     // reason, from the other end.
+    void fadeYieldSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx);
+
     void orderYieldProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        // The [fadeyield] card-fade sampler must ride the *effective* 0x15231C wrapper: this probe is
+        // installed after yieldTraceProbe and silently replaces it, so a sampler that is only called from
+        // there never runs (the "two replaceFunction installs" trap).
+        fadeYieldSample(runtime, rdram, ctx);
         // Deliberately NOT routed through orderEvent's tag-based suppression: this probe exists to prove whether
         // the call happens at all, and a filtered probe cannot distinguish "never called" from "suppressed".
         const uint32_t curBefore = runtime->Load32(rdram, ctx, 0x003DB198u);
@@ -5873,24 +5879,46 @@ namespace
     // point leaves the fade loop is visible. The running TCB is what the dispatcher stored in its slot.
     void fadeYieldSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr ||
+                                 std::getenv("TOL_TRACE_FADEYIELD") != nullptr;
         if (!sEnv)
             return;
         const uint32_t idx = runtime->Load32(rdram, ctx, 0x003DB1A0u);
         const uint32_t stride = runtime->Load32(rdram, ctx, 0x003DB1B0u);
         const uint32_t slot = 0x0048F750u + idx * stride;
         const uint32_t run = (slot + 4u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, slot) : 0u;
-        if (run != 0x004079A0u)
+        // Filter on the caller: any yield whose $ra is inside FUN_00204240 (the card entry, whose fade/hold
+        // loops are the only yields in that range). run names the TCB that is actually yielding.
+        const uint32_t ra = GPR_U32(ctx, 31);
+        if (ra < 0x00204240u || ra > 0x00204440u)
             return;
         static uint64_t sN = 0u;
+        static uint64_t sLastTick = 0u;
+        static auto sLastWall = std::chrono::steady_clock::now();
         ++sN;
-        if (sN <= 400u)
+        const auto now = std::chrono::steady_clock::now();
+        const double wallMs = std::chrono::duration<double, std::milli>(now - sLastWall).count();
+        sLastWall = now;
+        const uint64_t tick = runtime->eeScheduler().currentVSyncTick();
+        const uint64_t dTick = sN == 1u ? 0u : tick - sLastTick;
+        sLastTick = tick;
+        if (sN <= 800u)
         {
             std::fprintf(stderr,
-                         "[fadeyield] #%llu ra=0x%08X b4_old=0x%08X s0=%u status=%u sp=0x%08X\n",
-                         static_cast<unsigned long long>(sN), GPR_U32(ctx, 31),
-                         runtime->Load32(rdram, ctx, 0x004079A0u + 0x1B4u), GPR_U32(ctx, 16),
-                         runtime->Load8(rdram, ctx, 0x00407B92u), GPR_U32(ctx, 29));
+                         "[fadeyield] #%llu ra=0x%08X run=0x%08X status=%u sp=0x%08X tick=%llu dTick=%llu "
+                         "wall=%.1fms alpha=%.3f\n",
+                         static_cast<unsigned long long>(sN), ra, run,
+                         runtime->Load8(rdram, ctx, 0x00407B92u), GPR_U32(ctx, 29),
+                         static_cast<unsigned long long>(tick), static_cast<unsigned long long>(dTick), wallMs,
+                         [&] {
+                             const uint32_t sprite = runtime->Load32(rdram, ctx, 0x0063D890u + 0x20u);
+                             if (sprite < 0x00100000u || sprite + 0x60u >= PS2_RAM_SIZE)
+                                 return 0.0f;
+                             const uint32_t bits = runtime->Load32(rdram, ctx, sprite + 0x5Cu);
+                             float value = 0.0f;
+                             std::memcpy(&value, &bits, 4u);
+                             return value;
+                         }());
         }
     }
     void modeChangeSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx);
