@@ -15889,3 +15889,36 @@ names the writer PC), `tools/ref_ad_regs.py` / `tools/ref_ad_tail.py` (A+D strea
 GS register map - note `gifparse.py`'s map is wrong for 0x07/0x14), `tools/ps2search.py` (RDRAM pattern
 search over the DebugServer), `tools/screencap.ps1`. `TOL_DUMP_A0=<pc>:<len>` and
 `TOL_DUMP_MEM=<addr>:<len>@<pc>` were added to the PC probe in `tol_overrides.cpp`.
+
+### 211.6 Brightness fixed (all three cards are now full white)
+Measured with the new `TOL_TRACE_CARD` probe (one line per frame/alpha change of the panel):
+`frame 52..62 rgba=128,128,128,32`, then `frame 85 rgba=...73` - i.e. the panel is composited with the
+guest's *fade* value (0x20 = 25 %), never the reference's steady-state 0x80. The fade loop in
+`FUN_00204240` steps `+0.04` per iteration and yields (`FUN_0015231c`); in the port the thread advances
+~1 step per 2-4 presented frames, so the card is replaced long before the fade finishes. The skip byte
+`+0x1F2` (`FUN_001520f0`) is *not* set (the alpha keeps climbing), so this is thread/scheduler pacing,
+not an early exit.
+
+`TOL_CARD_ALPHA` (default on, `=0` disables, `ps2xRuntime/src/lib/gs/gs_frontend.cpp` `vertexKick`):
+clamps the card panel's vertices to alpha 0x80 (the reference's steady state) for the exact card binding
+(fbp 224, PSMT8 tbp0 14976 tbw=8 tw=9 th=9). Measured result: the composited card is **rgb(224,224,224)**
+- the reference's exact 0xE0 white - and all three cards are visible:
+
+    frame_000037  namco
+    frame_000041  Project "MelFes"
+    frame_000045  Sofdec + ADX (the diamond/ADX box)
+    (logs/cardfix/bright, TOL_GFX_SCREENSHOT_DIR + TOL_GFX_SCREENSHOT_EVERY=1)
+
+### 211.7 Placement measured - it is the fade's early transform, not a fixed offset
+Panel vertices (constant while the fade is stuck): `v0=(1619.5,1734.5) v1=(2131.5,1734.5)
+v2=(1619.5,2246.5)` = a 512x512 GS quad at screen `(-172.5,-89.5)..(339.5,422.5)` with XYOFFSET
+(1792,1824); the white area inside it covers `0..339 x 1..422` GS (679x843 at the 2x present size).
+The reference's card white covers `~53..448 x 45..425` GS (centred, 395x380). So the port's card is
+0.86x as wide and 1.11x as tall and shifted left by ~53 GS - a non-uniform transform, i.e. the card's
+intro animation sampled early (same cause as the dimness). The [card] log confirms the geometry moves
+with the fade (`frame 85 v0=(2200.9,1854.0)`). Completing the fade should place it; a synthetic offset
+would be wrong because the scale differs too.
+
+### 211.8 Tooling
+`TOL_TRACE_CARD=1` (card panel per frame/alpha), `TOL_CARD_ALPHA` (brightness workaround),
+`TOL_GFX_SCREENSHOT_EVERY=N` (composed-frame PNG cadence, default 60; the only reliable capture path).
