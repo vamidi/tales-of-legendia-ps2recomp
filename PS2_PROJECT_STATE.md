@@ -15527,3 +15527,20 @@ those pages and is resolved/refreshed back into VRAM, or the covered-transfer `s
 path when `canPatchHostWrite()` wrongly claims those pages. The device that settles it: a
 `TOL_WATCH_PAGE=<page>` probe logging the first VRAM write to a given 8 KB page each frame, with the caller
 (transfer settle / target refresh / draw), then bisect one frame at 0.3 fps.
+
+### 210.7 The vanishing transfers are exactly the "covered" ones
+
+`[xferdata]` now reports the patching flags for each first payload:
+
+    dbp=14976 128x32  (16384 B) patched=0 covered_open=1
+    dbp=14976 256x256(262144 B) patched=0 covered_open=1
+    dbp=14976 128x64  (32768 B) patched=0 covered_open=1   <- the card art
+    dbp=14960 16x16   ( 1024 B) patched=0 covered_open=0   <- the 256-entry palette
+    dbp=15744 16x16 psm=19      patched=0 covered_open=0
+
+Every transfer that later vanishes is one for which `gsMarkCoveredPages()` returned a non-empty set, so
+`GreatTransfer` set `coveredTransferOpen` and `settleFor(pages, /*covered*/ true, covered)` ran per fragment.
+The two that survive (the 8x2 patch and the small sprite uploads) are not covered transfers. That points the
+next session straight at `SdlGpuBackend::Impl::settleFor()` / `GsTargetCache` ownership for pages 467-500:
+a target that keeps owning a fully-covered page will resolve its stale GPU copy back over the fresh upload on
+the next flush (which happens every frame here).

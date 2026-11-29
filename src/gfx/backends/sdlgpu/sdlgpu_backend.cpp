@@ -3801,9 +3801,12 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
                 for (uint8_t v : slot->bytes)
                     nz += v != 0u;
                 std::fprintf(stderr,
-                             "[xferdata] dbp=%u dpsm=%u rrw=%u rrh=%u bytes=%zu nonzero=%u fnv=%016llX\n",
+                             "[xferdata] dbp=%u dpsm=%u rrw=%u rrh=%u bytes=%zu nonzero=%u fnv=%016llX "
+                             "patched=%d covered_open=%d\n",
                              dbp, dpsm, rrw, rrh, slot->bytes.size(), nz,
-                             static_cast<unsigned long long>(slot->fnv));
+                             static_cast<unsigned long long>(slot->fnv),
+                             m_impl->patchingHostWrite ? 1 : 0,
+                             m_impl->coveredTransferOpen ? 1 : 0);
                 char name[512];
                 std::snprintf(name, sizeof(name), "%s/xfer_dbp%u_%ux%u.bin", dumpDir, dbp, rrw, rrh);
                 if (std::FILE *fp = std::fopen(name, "wb")) {
