@@ -1144,6 +1144,50 @@ namespace
                 }
             }
         }
+        // TOL_DUMP_A0=<pc>:<len>          dump len bytes at a0 when the probed pc enters (RDRAM only)
+        // TOL_DUMP_MEM=<addr>:<len>@<pc>  dump a fixed RDRAM range when the probed pc enters
+        // Diagnostics for request-struct / packet-buffer comparisons against the reference.
+        const auto dumpRange = [&](const char *label, uint32_t address, uint32_t len) {
+            const uint32_t base = address & 0x1FFFFFFFu;
+            if (base + len > PS2_RAM_SIZE)
+            {
+                std::fprintf(stderr, "[dump] %s 0x%08X len=%u is outside RDRAM\n", label, address, len);
+                return;
+            }
+            std::fprintf(stderr, "[dump] %s @0x%08X len=%u\n", label, base, len);
+            for (uint32_t offset = 0; offset < len; offset += 16u)
+            {
+                std::fprintf(stderr, "  +%03X", offset);
+                for (uint32_t k = 0; k < 16u && offset + k < len; k += 4u)
+                {
+                    uint32_t word = 0u;
+                    std::memcpy(&word, rdram + base + offset + k, 4u);
+                    std::fprintf(stderr, " %08X", word);
+                }
+                std::fprintf(stderr, "\n");
+            }
+        };
+        if (const char *dumpA0 = std::getenv("TOL_DUMP_A0"))
+        {
+            const unsigned long dumpPc = std::strtoul(dumpA0, nullptr, 0);
+            const char *colon = std::strchr(dumpA0, ':');
+            const uint32_t len = colon != nullptr ? static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 0)) : 0x100u;
+            if (gPcProbeAddr[idx] == dumpPc)
+                dumpRange("a0", GPR_U32(ctx, 4), len);
+        }
+        if (const char *dumpMem = std::getenv("TOL_DUMP_MEM"))
+        {
+            const char *at = std::strchr(dumpMem, '@');
+            const unsigned long dumpPc = at != nullptr ? std::strtoul(at + 1, nullptr, 0) : 0ul;
+            if (at != nullptr && gPcProbeAddr[idx] == dumpPc)
+            {
+                const unsigned long address = std::strtoul(dumpMem, nullptr, 0);
+                const char *colon = std::strchr(dumpMem, ':');
+                const uint32_t len =
+                    colon != nullptr ? static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 0)) : 0x100u;
+                dumpRange("mem", static_cast<uint32_t>(address), len);
+            }
+        }
         gPcProbeOriginal[idx](rdram, ctx, runtime);
         if (log)
         {
@@ -12471,6 +12515,50 @@ namespace tol
         std::fprintf(stderr, "[movie] per-frame pump installed (node=%d)\n", nodeEveryFrame ? 1 : 0);
     }
 
+    // -----------------------------------------------------------------------------------------------
+    // CARD INIT FIX (on by default, TOL_CARD_INIT_FIX=0 disables): the startup card node never runs its
+    // vtable slot-8 init (FUN_00204200) in the port, so node+0x18 -- the buffer the card's compressed
+    // data is decompressed into -- stays 0 and FUN_001f8530 decompresses to address 0x10. The reference
+    // runs it from the entity walker (FUN_00151e90 -> *(tcb+0x1b0) -> slot 8) just before the slot-0xC
+    // entry. Restoring the destination the reference uses lets the guest decompress its own card packet,
+    // which is what writes TEX0_2 = PSMT8 512x512 (0x20074E0665323A80) and draws the panel. The heap
+    // layout is identical between the two sides (descriptor/object addresses match), so the reference's
+    // destination is valid here; measured: the packet lands byte-for-byte and the texture is 100% visible.
+    PS2Runtime::RecompiledFunction gCardEntryPrev = nullptr;
+    uint32_t gCardInitFixes = 0u;
+    constexpr uint32_t kCardEntryPc = 0x00204240u;
+    constexpr uint32_t kCardDataDest = 0x014E29E0u;
+
+    void installCardInitFix(PS2Runtime &runtime)
+    {
+        const char *fixEnv = std::getenv("TOL_CARD_INIT_FIX");
+        if (fixEnv != nullptr && fixEnv[0] == '0' && fixEnv[1] == '\0')
+            return;
+        PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(kCardEntryPc);
+        if (prev == nullptr)
+        {
+            std::fprintf(stderr, "[cardinit] 0x%08X missing from the function table\n", kCardEntryPc);
+            return;
+        }
+        gCardEntryPrev = prev;
+        runtime.replaceFunction(kCardEntryPc, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
+            const uint32_t node = GPR_U32(ctx, 4);
+            if (node >= 0x00100000u && node + 0x1Cu < PS2_RAM_SIZE)
+            {
+                if (runtime->Load32(rdram, ctx, node + 0x18u) == 0u)
+                {
+                    runtime->Store32(rdram, ctx, node + 0x18u, kCardDataDest);
+                    if (++gCardInitFixes <= 8u)
+                        std::fprintf(stderr, "[cardinit] node=0x%08X mode=%u dest 0 -> 0x%08X\n", node,
+                                     runtime->Load32(rdram, ctx, node + 0x14u), kCardDataDest);
+                }
+            }
+            if (gCardEntryPrev != nullptr)
+                gCardEntryPrev(rdram, ctx, runtime);
+        });
+        std::fprintf(stderr, "[cardinit] card entry wrapper installed (TOL_CARD_INIT_FIX)\n");
+    }
+
     void installOverrides(PS2Runtime &runtime)
     {
         // 0x0011F400 was overridden here as a "SIF command issuer". That reading was wrong: the registers it
@@ -12484,6 +12572,7 @@ namespace tol
         // The tick-loop probe wraps rather than replaces: it dumps the dispatcher's queue and then runs the real
         // recompiled body, so nothing about guest behaviour changes while the queue is being observed.
         installPcProbes(runtime);
+        installCardInitFix(runtime);
         installSifRpcOverrides(runtime);
         installCriEndFunctionFix(runtime);
         installMovieFramePump(runtime);

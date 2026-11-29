@@ -3490,7 +3490,11 @@ struct SdlGpuBackend::Impl {
                 // ToL adaptation, so TOL_GFX_SCREENSHOT_DIR only kept the pixels alive and produced no files.
                 static uint32_t sShotIndex = 0u;
                 ++sShotIndex;
-                constexpr uint32_t kShotEvery = 60u;
+                static const uint32_t kShotEvery = [] {
+                    const char *value = std::getenv("TOL_GFX_SCREENSHOT_EVERY");
+                    const unsigned long every = value != nullptr ? std::strtoul(value, nullptr, 0) : 60ul;
+                    return every == 0ul ? 1u : static_cast<uint32_t>(every);
+                }();
                 constexpr uint32_t kShotLimit = 400u;
                 const uint32_t shots = sShotIndex / kShotEvery;
                 if ((sShotIndex % kShotEvery) == 0u && shots <= kShotLimit && frame.width != 0u &&

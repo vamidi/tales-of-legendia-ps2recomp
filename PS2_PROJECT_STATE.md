@@ -15763,3 +15763,129 @@ Next single measurement (already half-built): put a wall-clock timestamp on `[fr
 vblank pulse beside it, so "presenter starved" (many vblanks, few frames) is separated from "clock
 compressed" (few vblanks) with one number. If it is the presenter, the fix is to drive a present from the
 vblank event that `waitForEvent` already blocks on, instead of only when the GS submits a new frame.
+
+---
+
+## Session 210 (2026-11-29) - PRESENTATION RULED OUT THREE WAYS; the card binds the ELF's PSMT4 descriptor and never builds the runtime PSMT8 one
+
+### 210.1 The measurement
+
+26 s run with `TOL_VU0_SEED=logs/ref199/vu0mem.bin`, `TOL_TRACE_GSDRAWS=1`: **17 draw classes**, and exactly two
+sample the card page.
+
+```
+cl=5 frame=12  fbp=224 tme=1  tbp0=14976  tbw=4  psm=20  tcc=1  cbp=14960
+cl=7 frame=49  fbp=224 tme=1  tbp0=14976  tbw=1  psm=20  tcc=1  cbp=14960
+```
+
+**`psm=19` (PSMT8) is emitted zero times in the whole run.** The reference binds `tbp0=14976 tbw=8 psm=19`
+(session 199.3). Decoding the ELF constant `0x20074E05E1413A80`: TBP0 = 14976, **TBW = 4**, **PSM = 20
+(PSMT4)**, CBP = 14960 - i.e. the port binds the static A+D record from the ELF exactly, and the runtime-built
+PSMT8 descriptor is never produced. That is why the full-panel draw cannot appear and why a complete art upload
+would still look wrong: `tbw=4` PSMT4 cannot address a 512-wide PSMT8 page. Mechanism as recorded in session
+205.10 - `FUN_001593A0`'s sentinel branch emits RDRAM pointers where TEX0 words belong.
+
+### 210.2 Presentation ruled out (three ways, one build)
+
+| presented | non-black |
+|---|---|
+| page 0 via local memory | 3.67 % |
+| page 224 via local memory (`TOL_PREFER_FRAME_SOURCE=1`) | 3.57 % |
+| page 224 via its GPU surface (new) | 3.14 % |
+
+The new retarget fires (`[gspresent] page 0 has no surface -> draw frame 224 (fbw 8) holds it`) and the native
+path is admitted (`native? surface=1 undefined=0 scale=2/2 pendingUpload=1 patches=0 origin=0,0 halfHeight=0`).
+None of it changed the picture, which is what made the binding the only remaining explanation.
+
+### 210.3 RETRACTION: "the card art never arrives" was measuring empty local memory
+
+`[texupd]` computed `visible` by expanding from **local memory**, which is empty during the card phase:
+`localmem=0/262144 bytes` for the framebuffer page at frame 12, `952/16384` for the card page, filling only at
+frame 84/85. So `visible=1066` never meant "the upload failed"; it meant "VRAM has not been written back yet".
+`[texupd]` now prints `localmem=`, so this cannot be misread again. Everything in the session-210 notes that
+rested on `visible` alone should be read with that correction.
+
+### 210.4 Changes (uncommitted)
+
+`retarget` honours the guest only when the scanout page has a surface that holds pixels, else presents a draw
+frame owning a full-size surface (narrow strides, non-colour PSMs and texture-sized surfaces rejected); the
+native present path looks surfaces up by base as well as PSM and no longer refuses on `needsUpload` (empty here,
+so uploading it would erase the frame - `cpuPatches` must still be empty); `[texupd]` prints `localmem=`.
+
+### 210.5 Next (single, precise)
+
+Dump `desc[0..2]` and the TEX0 the binder builds at the card draw on the port, and the same in PCSX2 at the same
+draw. Expected reference TEX0: PSMT8, `tbw=8`, `cbp=14960`. Fix at whichever site fills the descriptor with
+pointers (game override first), verify `psm=19` appears in `[gsdraw]`, then capture the card phase (target ~80 %
+white panel). Handover: `docs/session-211-handover.md`.
+
+## Session 211 (2026-11-29) - THE CARD BUG FOUND: the card node's vtable slot-8 init never runs in the port, so its data destination is 0 and the card packet is decompressed to address 0x10. Fixed; the namco card now renders (measured).
+
+### 211.1 The handover premise was measured and corrected
+`docs/session-211-handover.md` said the port binds the ELF's static PSMT4 TEX0 because `FUN_001593A0`'s
+sentinel branch emits pointers. Both halves are wrong, and the reference measurements below say so:
+
+1. **The binder is identical on both sides.** `FUN_001593A0` at the card receives the same descriptor
+   (`+0=015EA460 +4=015EA530 +8=015C4890`); those words are *VIF DIRECT source addresses* of packet
+   buffers (8x2 palette / 32x16 art / TEXFLUSH), not TEX0s. New tool `tools/ref_texdesc.py`.
+2. **The reference writes the same TEX0s the port does, at the same phases.** `TEX0_2` =
+   `0x20074E0599407A80` then `0x20074E0515407A80` in the loading/transition phase on both sides
+   (`tools/ref_ad_regs.py`, `tools/ref_packet.py`). The PSMT8 binding the card actually uses is written
+   later and, on the reference, is **not** in the ELF: it is inside the card's compressed data.
+3. Fresh GS dumps (`tools/dumps`): at t≈6-8 s (NOW LOADING) ctx1 TEX0 = card PSMT4 tbw=4; at t≈10-12 s
+   (visible namco card) **ctx2 TEX0 = tbp0=14976 tbw=8 psm=19 tw=9 th=9 cbp=14960 cld=1**
+   (`0x20074E0665323A80`). So the handover's PSMT8 value is real, but it is *loaded data*, not computed.
+
+### 211.2 The measured root cause
+`FUN_00204240` (the card node, vtable 0x3D4750 slot +0x0C) starts with
+`FUN_001f72f0(*(node+0x14) /*mode/file*/, *(node+0x18) /*destination*/, 0)` and then waits on
+`FUN_001f8480`. In the reference `node+0x18 = 0x014E29E0`; in the port it is **0**, so
+`FUN_001f8530` calls the LZSS decompressor with destination `0x10`.
+
+`node+0x18` is set by the node's **vtable slot +0x08** = `FUN_00204200`:
+`size = FUN_001f72d0(*(node+0x14)); node+0x18 = FUN_001013e0(0, size)`. The reference runs it from the
+entity walker `FUN_00151e90` (`*(tcb+0x1b0)` -> slot-8 dispatcher `0x001653F0` -> `FUN_00204200`) just
+before the slot-0xC entry. In the port the slot-8 dispatcher `0x001653F0` and `FUN_00204200` are in the
+function table but **never entered** (`TOL_TRACE_PC=0x1653F0,0x204200`: zero hits in 26 s; reference:
+0x1653F0 at t=10.94, 0x204200 at t=10.99). Measured with `tools/ref_struct.py` (reference) and
+`TOL_DUMP_A0` / `TOL_DUMP_MEM` (port).
+
+### 211.3 The fix (default on, `TOL_CARD_INIT_FIX=0` disables)
+`src/runtime/tol_overrides.cpp`: a wrapper on `0x00204240` writes `0x014E29E0` into `node+0x18` when it
+is 0 (the heap layout is identical on both sides — descriptor/object addresses match), then runs the
+original body. Result, one 30 s run with `TOL_VU0_SEED=logs/ref199/vu0mem.bin`:
+
+    [cardinit] node=0x0063D890 mode=1 dest 0 -> 0x014E29E0
+    [xfer] frame=52 dbp=14960 16x16 (256 px)   +   dbp=14976 dbw=4 256x256 (65536 px)   (every frame after)
+    [texupd] frame=52 tbp0=14976 psm=19 512x512 visible=262144 (total 512x512)
+    [texbind] #8 frame=52 tbp0=14976 psm=19 tbw=8 tw=9 th=9 cbp=14960
+    [gsdraw] NEW cl=8 frame=52 fbp=224 tme=1 tbp0=14976 tbw=8 psm=19 ... written=[0,0..341,424]
+    c8 = 752 draws (was 0)
+
+That cl=8 is byte-identical to session 199.15's card panel class, and the 256-entry palette + 256x256 art
+are now uploaded every frame like the reference (previously 16 entries / once).
+
+**The namco card renders.** `TOL_GFX_SCREENSHOT_DIR=<dir>` + `TOL_GFX_SCREENSHOT_EVERY=1`
+(new env var, default 60; the composed-frame PNG writer is the reliable capture path — `printwin.ps1`
+returns a stale GDI surface and `TOL_GFX_PRESENT_FROM_MEMORY` is black) gives
+`logs/cardfix/shots5/frame_000037.png`: the rounded white panel with the red **namco** logo.
+
+### 211.4 What is still wrong (measured, next session)
+1. **The fade is driven by presented frames, and the presenter is starved.** The panel is at alpha 0x20
+   (12.5%) in the frame that is composited, and the whole card phase spans ~3-4 composed frames
+   (frames 4-38 in a 22 s run). `FUN_00204240`'s fade loop steps `+0.04` per
+   `FUN_001520c0/FUN_0015231c` frame wait, so 25 presents are needed for full alpha; the port produces
+   ~2/s. This is session 210.14's "presenter starved" number, now with a visible card to prove it.
+2. **The panel is at the top-left** (`written=[0,0..341,424]`) where the reference centres it. The
+   vertices are `v0=(1619.5,1734.5) v1=(1619.5,2246.5)`; the reference freeze's card vertex is
+   `(2176,2112)`-shaped. Likely XYOFFSET/VU0 matrix (the `TOL_VU0_SEED` is mandatory), not the binder.
+3. The three cards are now all reached (`mode=1,2,3` all log `dest 0 -> 0x014E29E0`), so this fix should
+   unblock cards 2 and 3 too once the fade/present cadence is fixed.
+
+### 211.5 Tooling added this session
+`tools/ref_texdesc.py` (binder descriptor dump), `tools/ref_packet.py` (emitted-record dump),
+`tools/ref_struct.py` (struct dump at a guest entry), `tools/ref_memwatch.py` (write watchpoint,
+names the writer PC), `tools/ref_ad_regs.py` / `tools/ref_ad_tail.py` (A+D stream with the *correct*
+GS register map - note `gifparse.py`'s map is wrong for 0x07/0x14), `tools/ps2search.py` (RDRAM pattern
+search over the DebugServer), `tools/screencap.ps1`. `TOL_DUMP_A0=<pc>:<len>` and
+`TOL_DUMP_MEM=<addr>:<len>@<pc>` were added to the PC probe in `tol_overrides.cpp`.
