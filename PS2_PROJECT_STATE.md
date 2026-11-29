@@ -15696,3 +15696,39 @@ reference runs 90) and session 204 repaired at the thread-death boundary.
 
 Screenshots of the reference cards being drawn (PCSX2, taken while the trace above ran):
 `logs/ref/refcard_6.png` (namco, mode 1), `logs/ref/refcard_9.png` (MelFes, mode 3).
+
+### 210.13 "It drew before" - yes: the seed was missing from every run today, and the cards used to dwell
+
+Checked against the state file rather than from memory:
+
+* **199.15** (11/23): card geometry reached the rasteriser; classes `cl=7 fbp=224 type=4 tme=1 tbp0=14976
+  tbw=1 psm=20 cbp=14960 rgba=128,128,128,32 v1=(1875.5,1990.5) written=[82,133..117,168]` and
+  `cl=8 ... tbw=8 psm=19 ... written=[0,0..341,424]`. Card drawn, not yet reaching the visible page.
+* **200.4** (11/25): "the three cards (**now visible: namco at 25 % alpha**, matrix still the frozen
+  `TOL_VU0_SEED`)" - this is the state to get back to.
+* **205**: "the logos are drawn, but not recognisable".
+
+Reproduced today, with the one missing ingredient restored:
+
+    TOL_VU0_SEED=logs/ref199/vu0mem.bin   ->  [vu0seed] loaded 4096 bytes
+    [gsdraw] NEW cl=7 frame=49 fbp=224 type=4 iip=1 tme=1 tex tbp0=14976 tbw=1 psm=20 cbp=14960
+             rgba0=128,128,128,32 v0=(1875.5,1958.5) v1=(1875.5,1990.5) written=[82,133..117,168]
+
+That is **byte-for-byte the 199.15 `cl=7` draw** (same tbw/psm/rgba/vertices/written region). So the card
+draw path is intact; nothing in the renderer regressed.
+
+What changed is the *phase length*. 199.15 was measured when the boot ran at g/s 0.007 with ~2 s per
+green-thread turn, so the card phase spanned hundreds of presented frames and its later state (the
+fade-in, the panel-sized `psm=19` tristrip, `written=[0,0..341,424]`) had time to appear. The speed work
+(208/209, ~3x) plus the session-204 EE-thread fix took the card phase down to **one presented frame**
+(§210.12: three card entries inside frame 12, 5 card draws total), so only the earliest draw survives and
+the panel never appears.
+
+**Every run today was also missing `TOL_VU0_SEED`**, which 199.15/200.4 both name as required: the card's
+VU0 data memory has no live producer in the port (session 199.19: the kernel VIF0 upload through the
+`FindAddress` pointer is still unimplemented), so without the seed the sprite matrix is wrong. Any run
+taken to judge card rendering must set `TOL_VU0_SEED=logs/ref199/vu0mem.bin`.
+
+So "the card was drawing before" and it still draws - with the seed, identically. What is lost is the
+dwell that let the fade complete and the panel-sized tristrip appear, plus the still-missing VIF0 VU0
+upload (199.19) and the 4-bit palette upload.
