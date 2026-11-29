@@ -15502,3 +15502,28 @@ or a covered-transfer settle).
 Second thread worth chasing: the card page is sampled by far more draws than the five sprite-class ones -
 `[gsdraw]` totals show `c5(224:1/6/14976)=5` **and** `c11(224:1/4/14976)=2660`, and c11 binds a different key
 (`tw=10 th=10`, 1024x1024 PSMT8, expanded all-white). Any fix must satisfy both classes.
+
+### 210.6 The page is wiped between the transfer and the draw (measured at five draw indices)
+
+`TOL_DUMP_VRAM_DRAWS=600,1200,1800,2400,3000` in one run, inspecting `0x3A7000` (CLUT) and `0x3A8000`
+(art, first 16 KB):
+
+| draw | CLUT non-zero bytes | art non-zero words of 4096 |
+|---|---|---|
+| 600 | 0 | 0 |
+| 1200 | 61 | 408 |
+| 1800 | 61 | 408 |
+| 2400 | 61 | 408 |
+| 3000 | 61 | 408 |
+
+From draw 1200 on, the numbers are *frozen*: the 32 KB art and the 1 KB palette are re-uploaded every frame
+(`[xfer]` hits 64/128/192), verified in VRAM at the instant of the transfer (100.0 %), and are gone again by
+the next draw. The 408 surviving words are scattered runs 32-34 words long - i.e. only the small patch
+uploads (8x8, 16x8, 32x16) survive, never the 32 KB image.
+
+So the remaining bug is **a write that recycles `0x3A6000..0x3AC000` every frame**, not the upload path, not the
+TEX0, and not a missing function. Candidate writers, in order: a stale `GsTargetCache` target that overlaps
+those pages and is resolved/refreshed back into VRAM, or the covered-transfer `settleFor`/`patchHostWrite`
+path when `canPatchHostWrite()` wrongly claims those pages. The device that settles it: a
+`TOL_WATCH_PAGE=<page>` probe logging the first VRAM write to a given 8 KB page each frame, with the caller
+(transfer settle / target refresh / draw), then bisect one frame at 0.3 fps.
