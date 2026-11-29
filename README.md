@@ -4,30 +4,67 @@ A recompilation of the Tales of Legendia game on the PS2
 
 ### What is this project?
 
+A native PC port of *Tales of Legendia* (PS2, SLUS-212.01) built by **static recompilation**
+(PS2Recomp) of the game's Emotion Engine ELF into x86-64 C++, plus a hand-written runtime that
+implements the PS2 subsystems the game talks to (memory, GS/GIF, VU0/VU1, IPU, IOP, SIF/RPC, CD/DVCI,
+audio, pads). There is no emulator loop: the guest MIPS runs as recompiled native code.
 
+The port boots the retail disc, shows "NOW LOADING", plays the three startup logo cards
+(namco, Project "MelFes", Sofdec + ADX) with the correct centred geometry and fade, and enters the
+opening movie. Getting the movie presentation fully correct is the current milestone. Progress,
+measurements and the next step are in [`PS2_PROJECT_STATE.md`](PS2_PROJECT_STATE.md).
 
 ### Requirements
 
-
+* Windows 10/11 x64 (MSVC 2022/2026 + CMake 3.16+ + Ninja; Conan for the dependencies)
+* Your own lawfully obtained copy of the PS2 disc, with the main ELF at `data/CD/SLUS_212.01`
+  (the repository never ships game data)
+* A locally captured PS2 reference for the VU0 transform seed (see *How to use it*)
 
 ### How to use it
 
+Configure and build incrementally (never clean the build tree):
 
+```powershell
+cmake -S . -B build/tol2 -G Ninja
+ninja -C build/tol2 tol
+```
 
+Run the port with the SDL GPU backend and the VU0 reference seed:
 
-Do not publish `data`, `out` or `tools\\.build`. They may contain user inputs,
+```powershell
+$env:TOL_VU0_SEED="logs/ref199/vu0mem.bin"   # locally captured 4 KiB VU0 data memory
+build\tol2\src\runtime\tol.exe data\CD\SLUS_212.01 --gs=sdlgpu
+```
+
+`TOL_VU0_SEED` supplies VU0 data memory, which this build does not load itself (see
+`PS2_PROJECT_STATE.md` §199.15). It is a local reference capture, not a shipped file.
+
+The only trustworthy screenshot path is the composed frame writer:
+
+```powershell
+$env:TOL_GFX_SCREENSHOT_DIR="logs\shots"
+$env:TOL_GFX_SCREENSHOT_EVERY="1"
+```
+
+Diagnostics (`TOL_TRACE_CARD`, `TOL_TRACE_CARDSPR`, `TOL_TRACE_IPU`, `TOL_TRACE_FADEYIELD`, …) and
+the reference PCSX2 probes under `tools/` are documented in `PS2_PROJECT_STATE.md`.
+
+Do not publish `data`, `out` or `tools\.build`. They may contain user inputs,
 extracted game files or generated derivatives.
 
 
-*Status as of **Session 51** (2026-10-30). If `PS2_PROJECT_STATE.md` has a higher session number, this table is stale.*
+*Status as of **Session 212** (2026-11-30). If `PS2_PROJECT_STATE.md` has a higher session number, this table is stale.*
 
 | Milestone | Status | Note |
 |-----------|--------|------|
 | Boot chain — SIF/RPC, IOP modules, all six MBS archives mount | ✅ Working | Syscalls and stubs implemented; no I/O stall |
 | First rendered frame ("NOW LOADING") | ✅ Verified | Confirmed from a framebuffer dump, not just a counter |
-| ADXF asset streaming | ⚠️ Flaky | ~10% of runs still deadlock in `ADXF_GetPtStat`; residual cause unknown |
-| Scene rendering after the load transition | ❌ Blocked | Geometry is submitted but degenerate at the GIF level (zero-height sprites) → black screen |
-| Build speed | ⚠️ Slow | Tree is an MSVC **Debug** build; `clang-cl + Ninja + Release` is far faster |
+| Startup logo cards (namco / MelFes / Sofdec+ADX) | ✅ Verified | Centred at screen `0..511 x 0..447`, guest fade `0x00 → 0x80`; session 212 fixed the macro-mode `vlqi`/`vsqi` VU0-data-memory defect |
+| Movie decode | ✅ Working | `MOVIE.AFS` is read and the software MPEG decoder runs; frames advance |
+| Movie presentation | ⚠️ Defective | The presenter alternates to a half-filled page-0 buffer (black top half) and a white texture artifact appears; next milestone |
+| Title screen / menu | ❌ Not reached | Blocked on correct movie presentation and the CRI stream loop |
+| Build speed | ⚠️ Slow | Incremental Ninja builds are fast; a full rebuild is very long |
 | Overall | 🚧 In progress | Evidence, history and next steps: [`PS2_PROJECT_STATE.md`](PS2_PROJECT_STATE.md) |
 
 ### Legal notice
@@ -112,4 +149,3 @@ Tools under [MIT](LICENSE). Documentation and reports under
 *Tales of Legendia* is a trademark of BANDAI NAMCO Entertainment. This project is
 unaffiliated with and unendorsed by Bandai Namco, Namco Tales Studio, CRI
 Middleware, KORG or Sony Interactive Entertainment.
-
