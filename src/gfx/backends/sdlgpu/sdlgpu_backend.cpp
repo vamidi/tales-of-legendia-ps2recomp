@@ -3770,6 +3770,33 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
         }
     }
     m_impl->transfer->upload(data, sizeBytes);
+    // TOL_PALETTE_EXPAND16=1 (TEMPORARY DIAGNOSTIC): the card palette arrives as an
+    // 8x2 upload (16 entries) while the texture is bound PSMT8, so every index >= 16
+    // reads past the written rows and gets 0. The reference uploads the 16x16
+    // (256-entry) twin instead. This synthesises the 256-entry grey ramp at the same
+    // destination, in CSM1 storage order, so "the palette size is the whole story"
+    // can be measured instead of argued.
+    {
+        static const bool sExpand16 = std::getenv("TOL_PALETTE_EXPAND16") != nullptr;
+        if (sExpand16 && command.direction == 0u &&
+            command.bitbltbuf.dpsm == GS_PSM_CT32 && command.trxreg.rrw == 8u &&
+            command.trxreg.rrh == 2u) {
+            const auto swap34 = [](uint32_t i) {
+                return (i & ~0x18u) | ((i & 0x08u) << 1u) | ((i & 0x10u) >> 1u);
+            };
+            for (uint32_t j = 0u; j < 256u; ++j) {
+                const uint32_t s = swap34(j);
+                m_impl->vram.write(GS_PSM_CT32, command.bitbltbuf.dbp, 1u, s & 0xFu, s >> 4u,
+                                   0x80000000u | (j * 0x00010101u));
+            }
+            GsPageSet palPages;
+            gsMarkPages(palPages, command.bitbltbuf.dbp, 1u, GS_PSM_CT32, 16u, 16u);
+            m_impl->invalidatePages(palPages);
+            static uint32_t sRamps = 0u;
+            std::fprintf(stderr, "[palexpand] #%u dbp=%u 256-entry ramp synthesised\n", ++sRamps,
+                         command.bitbltbuf.dbp);
+        }
+    }
     // TOL_WATCH_PAGE: name every upload that lands in a watched page, with the
     // shape that wrote it, so a later overwrite can be attributed by order.
     if (watch::active()) {

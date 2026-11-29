@@ -15630,3 +15630,29 @@ and for pointers to `0x00389440`, then read the selector's input in both the ref
 (`TOL_TRACE_CALL`). Also worth checking, because it costs one read: `reg 0x3F = 00435AD00040C172` in the card
 record carries two RDRAM pointers; if those are the palette and art sources, the *data* address is recorded and
 can be diffed byte-for-byte between the two sides.
+
+### 210.11 The palette is not the only gap: the card phase is ~2 frames long
+
+`TOL_PALETTE_EXPAND16=1` synthesises the 256-entry grey ramp at the palette page whenever the 8x2 upload
+arrives (CSM1 storage order, so entry j reads back as grey j). Result: `[texupd] tbp0=14976 ... visible=1066`
+**unchanged**. So the palette size alone does not explain it - at the only card draw the *art* is incomplete too
+(frame 12 carries 128x32 = 16 KiB of a 32 KiB page, and the rest arrives at frames 49-60).
+
+The root fact is the phase length: `[gsdraw]` counts every card-class draw in the whole boot -
+`c5(224:1/6/14976)=5` - and all five are in frame 12. A 55 s run presents ~98 frames, i.e. ~2 frames/s, so the
+**entire startup-card phase lasts about two presented frames**. In the reference it lasts 19.6 s (about 1200
+frames at 60 Hz), which is why every frame there finds a complete palette and a complete page.
+
+That makes this a scheduling problem, not a renderer one: the guest must remain on the cards long enough for
+(a) its own uploads to complete and (b) a frame to be presented after they do. The machinery is the fade wait
+that session 202 measured (the port's wait loop stops after 64 clean iterations where the reference runs 90) and
+session 204 repaired at the thread-death boundary; the *dwell* is still compressed by roughly 600x in frames.
+
+Order to work in next:
+1. `TOL_TRACE_CALL=0x00204240` (the card entry) with the frame stamp: how many frames does the port spend between
+   the first and last card entry? If it is 1-2, confirm and fix the wait, not the renderer.
+2. With the dwell restored, re-run `TOL_TRACE_TEXUPD` and `TOL_PALETTE_EXPAND16=0`: the page should reach tens
+   of thousands of visible texels *and* the 16x16 palette upload should appear (it is a per-frame upload in the
+   reference).
+3. Only then judge the palette-size question (§210.10); if the 256-entry upload still never runs, the selector is
+   the remaining bug and the templates are already located (`0x389460` / `0x3894C0`).
