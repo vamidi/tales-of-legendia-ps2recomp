@@ -15732,3 +15732,34 @@ taken to judge card rendering must set `TOL_VU0_SEED=logs/ref199/vu0mem.bin`.
 So "the card was drawing before" and it still draws - with the seed, identically. What is lost is the
 dwell that let the fade complete and the panel-sized tristrip appear, plus the still-missing VIF0 VU0
 upload (199.19) and the 4-bit palette upload.
+
+### 210.14 Correction: the cards are 3-4 presented frames apart, not one. The dwell compression is ~90x, and it is the presenter, not the guest clock
+
+`[frame]` + `[source]` in the same log (run 18:28) give the frame of every card dispatch:
+
+    #1 -> 0x00204690  frame 49      #5 -> 0x00204240  frame 58
+    #2 -> 0x00366090  frame 49      #6 -> 0x00206310  frame 63
+    #3 -> 0x00204240  frame 51      #7 -> 0x002055B0  frame 77
+    #4 -> 0x00204240  frame 54      94 frames in 45 s (~2 fps)
+
+So each card gets **3-4 presented frames**, against ~310 in the reference (5.2 s at 60 Hz). My
+"all three inside frame 12" in 210.12 was wrong - frame 12 is only where the *first* draw class is created.
+
+The guest is **not** running unpaced through the cards: `TOL_WAIT_MAP=1` during the same window shows
+
+    [waitmap] host waits for VBlankStart (wait=12124us) eeCycle=4915304  deadlines=1 events=0
+    [waitmap] host waits for VBlankStart (wait= 4371us) eeCycle=231019056
+    [waitmap] host waits for VBlankStart (wait= 7440us) eeCycle=393223933
+
+i.e. one vblank deadline at a time, host-paced, exactly as a real console. The wait loop is healthy. What
+is missing is **frames out**: ~2 presented frames per wall second while the guest is paced at ~60 vblanks
+per guest second. The presenter is starved relative to the vblank stream, so a 5.2 s card produces 3-4
+pictures instead of ~310.
+
+That also explains the missing `psm=19` panel draw: it is not a different code path being skipped, it is a
+draw class that in session 199.15 appeared after the fade had advanced across hundreds of frames.
+
+Next single measurement (already half-built): put a wall-clock timestamp on `[frame]` and print the
+vblank pulse beside it, so "presenter starved" (many vblanks, few frames) is separated from "clock
+compressed" (few vblanks) with one number. If it is the presenter, the fix is to drive a present from the
+vblank event that `waitForEvent` already blocks on, instead of only when the GS submits a new frame.
