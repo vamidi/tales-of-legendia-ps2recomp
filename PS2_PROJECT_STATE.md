@@ -15958,3 +15958,21 @@ stays 0x20 and the geometry stays in the card's intro pose. The fix is to find t
 scratchpad+0x1260 (the sprite submit path, 0x239D00 / the SPR buffer fill) and have it re-fill from the
 live sprite object each frame (opacity from `object+0x5C`, which is already 1.0 during the hold, and the
 final position/scale), instead of the one-shot bake.
+
+### 211.11 CORRECTION: scratchpad+0x1260 is a STATIC TEMPLATE, not the geometry
+`FUN_001533b0(ctx+0x1260)` (called from `FUN_0015f740`, the per-sprite reset) copies a fixed 0x80-byte
+block from the ELF at `0x003890c0..0x00389140` into `+0x1260`. That block is the sprite packet's A+D
+header/register template (tag `10000007`, `0x00008006`, `0x000800e0`, `0x31000070`, XYOFFSET words ...),
+not vertex data - so §211.10's "frozen packet" reading was only about the header and is withdrawn as the
+geometry explanation.
+
+`FUN_0015f740` also resets `+0x12f0..+0x1310` (clip/uv bounds) and `FUN_00159320(+0x12e0)` (texture
+descriptor). The dynamic pieces - the vertex positions the card is drawn at (`v0=(1619.5,1734.5)`) and the
+per-vertex alpha (0x20 while `object+0x5C` is 1.0) - are therefore written by *setters* into this block or
+carried by the VU1-side buffer at `0x21d00000` (RDRAM 0x01d00000), not by this template copy.
+
+Next, in order: (1) break on the setters that write `+0x1260+` offsets other than 0..0x7f (the template
+window) during the card, i.e. find where the vertex/colour words land; (2) compare the card's sprite
+object fields (+0x50/0x54/0x58 scale, +0x5C opacity, +0x40.. position) against the values baked into the
+drawn vertices - if the drawn alpha/position never follow them, the setter is not re-run per frame and the
+re-bake is to call that setter (or copy the live fields) right before the packet build.
