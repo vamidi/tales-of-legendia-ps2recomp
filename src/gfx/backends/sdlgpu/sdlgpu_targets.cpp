@@ -1,5 +1,6 @@
 #include "gfx/backends/sdlgpu/sdlgpu_targets.h"
 
+#include "gfx/backends/sdlgpu/gs_page_watch.h"
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
 #include "runtime/gs/gs_types.h"
 #include "runtime/gs/ps2_gs_memory.h"
@@ -771,6 +772,19 @@ void GsTargetCache::writeResolved(GsSurface &surface, GsRegion region,
     GsPageSet resolvedPages;
     gsMarkPages(resolvedPages, surface.base, surface.bufferWidth, surface.psm,
                 region.width(), region.height(), region.x0, region.y0);
+    // TOL_WATCH_PAGE: a resolve writes a GPU texture back over local memory. If
+    // that page was just written by a transfer, this is the overwrite.
+    if (watch::active()) {
+        char detail[224];
+        std::snprintf(detail, sizeof(detail),
+                      "base=%u fbw=%u psm=%u region=[%u,%u..%u,%u] owned=%zu gpuDirty=[%u,%u..%u,%u] "
+                      "dirtyEmpty=%d",
+                      surface.base, surface.bufferWidth, surface.psm, region.x0, region.y0, region.x1,
+                      region.y1, static_cast<size_t>(surface.ownedPages.count()), surface.gpuDirty.x0,
+                      surface.gpuDirty.y0, surface.gpuDirty.x1, surface.gpuDirty.y1,
+                      surface.gpuDirty.empty() ? 1 : 0);
+        watch::report("resolve", resolvedPages, true, detail);
+    }
     if (surface.psm == GS_PSM_CT32 && (resolvedPages & ~surface.ownedPages).none()) {
         GSMem::WriteRunCT32(m_vram.data(), surface.base, surface.bufferWidth,
                             region.x0, region.x1, region.x0, region.y0,

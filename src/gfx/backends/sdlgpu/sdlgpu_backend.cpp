@@ -1,5 +1,6 @@
 #include "gfx/backends/sdlgpu/sdlgpu_backend.h"
 
+#include "gfx/backends/sdlgpu/gs_page_watch.h"
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
 #include "gfx/backends/sdlgpu/sdlgpu_input.h"
 #include "gfx/backends/sdlgpu/sdlgpu_targets.h"
@@ -3726,6 +3727,18 @@ void SdlGpuBackend::BeginTransfer(const GSTransferCommand &command) {
     }
     m_impl->transferCommand = command;
     m_impl->transfer->begin(command);
+    if (watch::active() && (command.direction == 2u || command.direction == 1u)) {
+        GsPageSet touched;
+        gsMarkPages(touched, command.bitbltbuf.dbp, std::max<uint32_t>(command.bitbltbuf.dbw, 1u),
+                    command.bitbltbuf.dpsm, command.trxreg.rrw, command.trxreg.rrh,
+                    command.trxpos.dsax, command.trxpos.dsay);
+        char detail[192];
+        std::snprintf(detail, sizeof(detail), "dir=%u sbp=%u dbp=%u dpsm=%u rrw=%u rrh=%u dsax=%u dsay=%u",
+                      command.direction, command.bitbltbuf.sbp, command.bitbltbuf.dbp,
+                      command.bitbltbuf.dpsm, command.trxreg.rrw, command.trxreg.rrh,
+                      command.trxpos.dsax, command.trxpos.dsay);
+        watch::report(command.direction == 2u ? "localcopy" : "tolocal", touched, true, detail);
+    }
 }
 
 void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
@@ -3757,6 +3770,21 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
         }
     }
     m_impl->transfer->upload(data, sizeBytes);
+    // TOL_WATCH_PAGE: name every upload that lands in a watched page, with the
+    // shape that wrote it, so a later overwrite can be attributed by order.
+    if (watch::active()) {
+        GsPageSet watched;
+        gsMarkPages(watched, command.bitbltbuf.dbp, std::max<uint32_t>(command.bitbltbuf.dbw, 1u),
+                    command.bitbltbuf.dpsm, command.trxreg.rrw, command.trxreg.rrh,
+                    command.trxpos.dsax, command.trxpos.dsay);
+        char detail[192];
+        std::snprintf(detail, sizeof(detail),
+                      "dbp=%u dbw=%u dpsm=%u rrw=%u rrh=%u dsax=%u dsay=%u bytes=%u patched=%d",
+                      command.bitbltbuf.dbp, command.bitbltbuf.dbw, command.bitbltbuf.dpsm,
+                      command.trxreg.rrw, command.trxreg.rrh, command.trxpos.dsax, command.trxpos.dsay,
+                      sizeBytes, m_impl->patchingHostWrite ? 1 : 0);
+        watch::report("upload", watched, false, detail);
+    }
     // TOL_DUMP_XFER=<dir>: save the first full payload of each transfer shape and
     // print a hash of it, so an upload's bytes can be diffed against the same
     // transfer decoded out of a PCSX2 .gs dump.
@@ -3892,6 +3920,10 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         m_impl->presentSource = slot.texture;
         m_impl->presentSourceWidth = slot.width;
         m_impl->presentSourceHeight = slot.height;
+        // TOL_WATCH_PAGE: a frame boundary, printed only when a watched page was
+        // written since the previous one.
+        static uint32_t sFrame = 0u;
+        watch::frameBoundary(++sFrame);
         m_impl->reportStats();
         m_impl->lastError.clear();
         m_impl->applyRequestedScale();
@@ -3992,6 +4024,12 @@ void SdlGpuBackend::WriteVram(uint32_t psm, uint32_t base, uint32_t bw,
     m_impl->settleFor(pages, true);
     m_impl->vram.write(psm, base, bw, x, y, value);
     m_impl->invalidatePages(pages);
+    if (watch::active()) {
+        char detail[160];
+        std::snprintf(detail, sizeof(detail), "psm=%u base=%u bw=%u x=%u y=%u value=0x%08X",
+                      psm, base, bw, x, y, value);
+        watch::report("cpuwrite", pages, false, detail);
+    }
 }
 
 void SdlGpuBackend::SnapshotVram(std::vector<uint8_t> &out) const {

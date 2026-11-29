@@ -15544,3 +15544,49 @@ The two that survive (the 8x2 patch and the small sprite uploads) are not covere
 next session straight at `SdlGpuBackend::Impl::settleFor()` / `GsTargetCache` ownership for pages 467-500:
 a target that keeps owning a fully-covered page will resolve its stale GPU copy back over the fresh upload on
 the next flush (which happens every frame here).
+
+### 210.8 TOL_WATCH_PAGE (new) and what it proved: nothing overwrites the card pages
+
+`TOL_WATCH_PAGE=<page[,page...]>` (with `TOL_WATCH_UPLOADS=1` to also print uploads; default is one line
+per frame with per-writer counts) reports every writer that lands in a watched 8 KiB GS page:
+`upload`, `resolve` (target writeback), `cpuwrite` (guest local-memory write), `localcopy`/`tolocal`
+(TRANSFER family). It is inert unless the variable is set.
+
+Watching pages 467-500 for a 50 s boot:
+
+    [watch] === frame 13: upload=10 resolve=0 cpuwrite=0 localcopy=0 tolocal=0 peakPages=2 ===
+    [watch] === frame 50: upload=6  resolve=0 cpuwrite=0 localcopy=0 tolocal=0 peakPages=2 ===
+    [watch] === frame 57: upload=2  resolve=0 cpuwrite=0 localcopy=0 tolocal=0 peakPages=1 ===
+    [watch] === frame 61: upload=2  resolve=0 cpuwrite=0 localcopy=0 tolocal=0 peakPages=1 ===
+
+Only four frames in the whole run write those pages at all, and **every write is an upload** - no resolve, no
+target writeback, no local copy, no CPU write. §210.6 ("the page is wiped every frame") is therefore
+**withdrawn**: the "frozen 408 words" was measured at draws 1200-3000, i.e. *before* the art uploads happen
+(frames 50-61). A late draw shows the art present:
+
+| draw | art non-zero words (of 4096 in the first 16 KB page) | palette non-zero bytes |
+|---|---|---|
+| 20 000 | 879 | 64 |
+| 60 000 | 4096 | 64 |
+| 120 000 | 4081 | 64 |
+
+So the art **does** survive once uploaded. What does not survive/match is the palette: the page holds 64 bytes
+(16 entries), i.e. only the `8x2` patch, never the 256-entry `16x16` upload - and the `16x16` upload is not
+present in every run (it was captured in one, absent in two others). In the reference the 256-entry palette is
+uploaded *every* frame (both Sofdec dumps carry it) and is the identity grey ramp `00,01,02,...`.
+
+### 210.9 The software backend renders correctly, so the guest and VRAM are not the problem
+
+`--gs=sw` (the CPU rasteriser, BT3-Recomp's architecture: rasterise into local memory, no target/ownership
+cache) draws the game's text and the movie frame correctly:
+
+* t=1-18 s: the "NOW LOADING" screen, text crisp and correctly sized (`logs/ref/swb_001.png`);
+* t=50-60 s: a full-screen textured frame, 1280x896, real texture sampling (`logs/ref/sws_50.png`);
+* the cards are not visible in sw either, but sw is slower and sits on "NOW LOADING"/black from 3 s to 45 s.
+
+sdlgpu reaches "NOW LOADING" too, so both backends run the guest; the difference is only in the sampled-texture
+path. BT3-Recomp (`..\BT3-Recomp`) was checked as the reference implementation for settle/target/draw: it has
+**no render-target cache at all** - `ps2xRuntime/src/lib/ps2_gs_rasterizer.cpp` rasterises into the 4 MiB local
+memory and every texture is read from local memory at draw time, so a host transfer can never be overwritten by
+a stale GPU copy. That is the property sdlgpu lacks and the reason a texture-cache/ownership bug is the only
+place the cards can still fail.
