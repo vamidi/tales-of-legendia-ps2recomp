@@ -15976,3 +15976,82 @@ window) during the card, i.e. find where the vertex/colour words land; (2) compa
 object fields (+0x50/0x54/0x58 scale, +0x5C opacity, +0x40.. position) against the values baked into the
 drawn vertices - if the drawn alpha/position never follow them, the setter is not re-run per frame and the
 re-bake is to call that setter (or copy the live fields) right before the packet build.
+
+---
+
+## Session 212 (2026-11-30) - ROOT CAUSE OF THE CARD DEFECT: recompiled macro-mode `vlqi`/`vsqi` address EE memory, not VU0 data memory. Live matrix + opacity now reach the transform; all three cards centre and fade, the movie decodes and advances.
+
+### 212.1 What the card draw actually reads (measured, `TOL_TRACE_CARDSPR=1`)
+New diagnostic in `tol_overrides.cpp` wraps `0x00239D00` (the sprite quad builder) and `0x001EC150` (entity draw).
+For the card:
+
+    sprite 0x0063D910 (node 0x0063D890 +0x24): xywh = (-256,224,512,512), rgba = 128,128,128,128
+    entity 0x0063D970 (node +0x20): pos=(0,0,0,1) scale=(1,1,1) opacity 0.04 -> 1.0 over 25 draws
+    gfx ctx 0x70000000: loader = 0x0015CB70, transform = 0x0015CCB0
+    VU0 data memory q0..q3 and q8 were constant at the seed values for the whole card:
+      q0/q1 = (1/2048,0,0,0),(0,1/2048,0,0)  q3 = (-0.0840,0.0435,1,1)
+      q8 = (1,1,1,0.25)  -> drawn alpha 0x20
+
+So the sprite setters are fine: the sprite and entity fields are live and change. The stale values were the
+*VU0 transform inputs*. The matrix q0..q3 and the colour tint q8 never changed across 120 draws.
+
+### 212.2 Root cause (static + measured)
+`FUN_0015C740` / `FUN_0015C760` / `FUN_0015BF60` implement the sprite matrix/tint handoff with macro-mode
+`vlqi`/`vsqi`. The dense corpus emits those as `READ128/WRITE128(((vi & 0x3FF) << 4))` - an **EE address** -
+while the hardware accesses **VU0 data memory** (`0x11004000`, `PS2Memory::getVU0Data()`, 256 qwords). The
+generated `vsqi` also swaps the source/base fields (`vsqi vf2, vi1` becomes `vi[2]` + `vu0_vf[1]`; verified in
+`data/output_dense/FUN_0015bf60_0x15bf60.cpp`). Net effect:
+
+* `FUN_0015BF60` uploads the entity matrix to low EE RAM, never to VU0 memory: the transform at `0x15CCB0`
+  keeps using the seed matrix (the captured reference moment: alpha 0x20 and the left/up pose).
+* `FUN_001EC150`'s `FUN_0015C760/VF9 <- entity+0x50..0x5C` round-trip is a no-op: the live fade
+  (`FUN_00204240` writes `entity+0x5C`) never reaches the transform, so the panel stays at 0x20.
+
+`TOL_VU0_SEED` made this deterministic and hid it: it is a snapshot of the reference at one flush, so the
+port drew that exact stale frame for the whole card.
+
+### 212.3 Fix (default on; `TOL_VU0_LOCAL=0` disables)
+`src/runtime/tol_overrides.cpp` now overrides the three routines with the hardware semantics:
+
+* `0x15C740` : `VU0[qword a1] = *(vec128*)a2`
+* `0x15C760` : `*(vec128*)a2 = VU0[qword a1]`
+* `0x15BF60` : read the pending clip vectors from q27..q30, store the live matrix to q31..q34 (vi1 advances
+  past the four loads), compose `vf10..vf13 = vf5..vf8 weighted by each matrix column`, store to q0..q3.
+
+Combined with the existing `spriteVu0Load11` (0x15CB70), every transform input is now live.
+
+### 212.4 Result (measured)
+`TOL_TRACE_CARD=1`, default env (no clamp), `logs/verify3`:
+
+    [card] frame=48..58, v0=(1791.5,1823.5) v1=(1791.5,2335.5), written=[0,0..512,448],
+           alpha 0 -> 5 -> ... -> 128 -> ... -> 0 (all 25 fade steps)
+
+Quad = screen 0..511 x 0..447 (GS), i.e. the reference framing. Captures:
+
+    frame_000038.png  namco (centred, bright)
+    frame_000041.png  Project "MelFes" (centred)
+    frame_000045.png  Sofdec + ADX (centred)
+
+`TOL_CARD_ALPHA` is no longer needed; it is now opt-in (`=1`) and only kept for A/B. Default off, so the
+guest fade is preserved instead of being flattened to 0x80.
+
+### 212.5 Movie (tested after the cards)
+The fix also unblocked the flow past the cards: the IPU decodes `MOVIE.AFS` and the movie frames advance.
+`logs/movie1` (90 s) and `logs/movie2` (150 s): frame content changes every few presented frames (mean diff
+3-5), the movie node runs naturally without `TOL_MOVIE_*` pumps, and the decode entry is reached.
+
+Open presentation issue (not the card): when the display source flips between page 0 and page 224, the
+composited frame alternates between a full movie frame and a bottom-half-only image (top black), e.g.
+`logs/movie2/frame_000148.png` (full) vs `frame_000156.png` (bottom half). That is a framebuffer
+presentation/ownership question for the next session; the movie itself is decoding and moving.
+
+### 212.6 Tooling
+`TOL_TRACE_CARDSPR=1` (new): at `0x239D00`, for the card sprite (node+0x24), prints sprite xywh/rgba/uv,
+entity pos/scale/opacity, the gfx ctx loader/transform pointers, and VU0 q0/q3/q7/q8. Use with
+`TOL_VU0_LOCAL=0` to see the old behaviour.
+
+### 212.7 Still to fix upstream (recompiler, not the runtime)
+The corpus should emit macro-mode `vlqi`/`vsqi` against VU0 data memory with the correct vt/base fields.
+When that is fixed the three overrides become redundant (they are correct either way, but the general
+mapper/unpack paths still have the same defect).
+

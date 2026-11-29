@@ -1147,11 +1147,10 @@ struct SdlGpuBackend::Impl {
         // colour/alpha and vertices. The card's alpha is the guest fade value, so this shows whether the
         // fade completes and how many presented frames it is visible for.
         //
-        // TOL_CARD_ALPHA (default on, =0 disables) is applied in GS::vertexKick (gs_frontend.cpp), where the
-        // vertex queue is mutable: the card panel is composited with the guest's fade alpha (0x20 = 25 % at
-        // the frames that reach the presenter) and the fade loop in FUN_00204240 exits on the entity skip
-        // byte (+0x1F2) after ~6 of its 25 steps, so the panel is clamped to the reference's steady-state
-        // alpha 0x80 until that is fixed. Only the exact card binding is touched (PSMT8 tbw=8 tw=9 th=9).
+        // TOL_CARD_ALPHA=1 is a diagnostic clamp applied in GS::vertexKick (gs_frontend.cpp), where the
+        // vertex queue is mutable. It is default-off: the stale card alpha was a symptom of the macro-mode
+        // vlqi/vsqi EE-address bug (fixed in tol_overrides.cpp), and the guest fade now reaches 0x80 on
+        // its own. Only the exact card binding is touched (PSMT8 tbw=8 tw=9 th=9).
         const bool cardPanel = context.frame.fbp == 224u && state.prim.tme != 0 &&
                                context.tex0.tbp0 == 14976u && context.tex0.psm == 19u &&
                                context.tex0.tbw == 8u && context.tex0.tw == 9u && context.tex0.th == 9u;

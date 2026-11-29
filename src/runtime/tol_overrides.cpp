@@ -3372,12 +3372,124 @@ namespace
         }
     }
 
+    // 0x15C740 / 0x15C760 / 0x15BF60 are the other macro-mode `vlqi`/`vsqi` users in the sprite path.
+    // The corpus emits those opcodes as READ128/WRITE128 at (vi & 0x3FF) << 4, i.e. an EE address, but the
+    // hardware address is VU0 data memory (0x11004000 = PS2Memory::getVU0Data(), 256 qwords). The funnelled
+    // effect: FUN_001EC150 multiplies VF9's slot by the live entity scale/opacity through FUN_0015C740/
+    // FUN_0015C760 and FUN_0015BF60 composes the entity matrix through 0x1B/0x00, but every one of those
+    // writes lands in low EE RAM instead of VU0 memory. The transform at 0x15CCB0 therefore keeps using the
+    // VU0 data-memory seed captured at one reference flush: a frozen matrix and opacity (the startup card's
+    // stale position and alpha 0x20). These three overrides perform the hardware access.
+    //
+    //   FUN_0015C740(a1 = index, a2 = src)  : VU0[qword a1] = *(vec128*)src
+    //   FUN_0015C760(a1 = index, a2 = dst)  : *(vec128*)dst = VU0[qword a1]
+    //   FUN_0015BF60(a1 = matrix ptr)       : compose the entity matrix with the pending clip vectors
+    //
+    // TOL_VU0_LOCAL=0 disables them for an A/B run.
+    constexpr uint32_t kVu0DataBytes = 4096u; // 0x11004000 .. 0x11004FFF
+
+    uint32_t vu0DataByteOffset(uint32_t index)
+    {
+        return (index & 0xFFu) * 16u; // VU0 data memory is 256 qwords; hardware wraps at 8 bits
+    }
+
+    void spriteVu0WriteIndexed(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        uint8_t *mem = runtime->memory().getVU0Data();
+        const uint32_t offset = vu0DataByteOffset(GPR_U32(ctx, 5));
+        const uint32_t source = GPR_U32(ctx, 6);
+        if (mem != nullptr && offset + 16u <= kVu0DataBytes)
+        {
+            const __m128i value = runtime->Load128(rdram, ctx, source);
+            std::memcpy(mem + offset, &value, 16u);
+        }
+        ctx->pc = GPR_U32(ctx, 31);
+    }
+
+    void spriteVu0ReadIndexed(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint8_t *mem = runtime->memory().getVU0Data();
+        const uint32_t offset = vu0DataByteOffset(GPR_U32(ctx, 5));
+        const uint32_t destination = GPR_U32(ctx, 6);
+        if (mem != nullptr && offset + 16u <= kVu0DataBytes)
+        {
+            __m128i value{};
+            std::memcpy(&value, mem + offset, 16u);
+            runtime->Store128(rdram, ctx, destination, value);
+        }
+        ctx->pc = GPR_U32(ctx, 31);
+    }
+
+    void spriteVu0Matrix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        uint8_t *mem = runtime->memory().getVU0Data();
+        if (mem == nullptr)
+        {
+            ctx->pc = GPR_U32(ctx, 31);
+            return;
+        }
+        const uint32_t matrixAddress = GPR_U32(ctx, 5);
+        const __m128 m1 = _mm_castsi128_ps(runtime->Load128(rdram, ctx, matrixAddress + 0x00u));
+        const __m128 m2 = _mm_castsi128_ps(runtime->Load128(rdram, ctx, matrixAddress + 0x10u));
+        const __m128 m3 = _mm_castsi128_ps(runtime->Load128(rdram, ctx, matrixAddress + 0x20u));
+        const __m128 m4 = _mm_castsi128_ps(runtime->Load128(rdram, ctx, matrixAddress + 0x30u));
+        // vlqi vf5..vf8, vi1 (vi1 = 0x1B) - the pending clip vectors, read before the matrix is stored.
+        __m128 v5{}, v6{}, v7{}, v8{};
+        std::memcpy(&v5, mem + vu0DataByteOffset(0x1Bu) + 0x00u, 16u);
+        std::memcpy(&v6, mem + vu0DataByteOffset(0x1Cu) + 0x00u, 16u);
+        std::memcpy(&v7, mem + vu0DataByteOffset(0x1Du) + 0x00u, 16u);
+        std::memcpy(&v8, mem + vu0DataByteOffset(0x1Eu) + 0x00u, 16u);
+        // vsqi vf1..vf4, (vi1++) - vi1 advanced past the four loads (0x1B..0x1E), so these go to 0x1F..0x22.
+        std::memcpy(mem + vu0DataByteOffset(0x1Fu) + 0x00u, &m1, 16u);
+        std::memcpy(mem + vu0DataByteOffset(0x20u) + 0x00u, &m2, 16u);
+        std::memcpy(mem + vu0DataByteOffset(0x21u) + 0x00u, &m3, 16u);
+        std::memcpy(mem + vu0DataByteOffset(0x22u) + 0x00u, &m4, 16u);
+        // vf10..vf13 = vf5*m.x + vf6*m.y + vf7*m.z + vf8*m.w for each matrix column; stored at 0x00..0x03.
+        const auto transform = [](const __m128 &a, const __m128 &b, const __m128 &c, const __m128 &d,
+                                  const __m128 &column) {
+            __m128 acc = _mm_mul_ps(a, _mm_shuffle_ps(column, column, _MM_SHUFFLE(0, 0, 0, 0)));
+            acc = _mm_add_ps(acc, _mm_mul_ps(b, _mm_shuffle_ps(column, column, _MM_SHUFFLE(1, 1, 1, 1))));
+            acc = _mm_add_ps(acc, _mm_mul_ps(c, _mm_shuffle_ps(column, column, _MM_SHUFFLE(2, 2, 2, 2))));
+            return _mm_add_ps(acc, _mm_mul_ps(d, _mm_shuffle_ps(column, column, _MM_SHUFFLE(3, 3, 3, 3))));
+        };
+        const __m128 r1 = transform(v5, v6, v7, v8, m1);
+        const __m128 r2 = transform(v5, v6, v7, v8, m2);
+        const __m128 r3 = transform(v5, v6, v7, v8, m3);
+        const __m128 r4 = transform(v5, v6, v7, v8, m4);
+        std::memcpy(mem + vu0DataByteOffset(0x00u), &r1, 16u);
+        std::memcpy(mem + vu0DataByteOffset(0x01u), &r2, 16u);
+        std::memcpy(mem + vu0DataByteOffset(0x02u), &r3, 16u);
+        std::memcpy(mem + vu0DataByteOffset(0x03u), &r4, 16u);
+        ctx->pc = GPR_U32(ctx, 31);
+    }
+
     void installSpriteVu0Loaders(PS2Runtime &runtime)
     {
         if (runtime.lookupFunction(0x0015CB70u) != nullptr)
         {
             runtime.replaceFunction(0x0015CB70u, &spriteVu0Load11);
         }
+        const char *local = std::getenv("TOL_VU0_LOCAL");
+        if (local != nullptr && local[0] == '0' && local[1] == '\0')
+            return;
+        struct Entry
+        {
+            uint32_t pc;
+            PS2Runtime::RecompiledFunction replacement;
+        };
+        const Entry entries[] = {
+            {0x0015C740u, &spriteVu0WriteIndexed},
+            {0x0015C760u, &spriteVu0ReadIndexed},
+            {0x0015BF60u, &spriteVu0Matrix},
+        };
+        for (const Entry &entry : entries)
+        {
+            if (runtime.lookupFunction(entry.pc) != nullptr)
+                runtime.replaceFunction(entry.pc, entry.replacement);
+            else
+                std::fprintf(stderr, "[vu0local] 0x%08X missing from the function table\n", entry.pc);
+        }
+        std::fprintf(stderr, "[vu0local] VU0 data-memory overrides installed (15C740/15C760/15BF60)\n");
     }
 
     void installQueueProbes(PS2Runtime &runtime)
@@ -12618,6 +12730,149 @@ namespace tol
         std::fprintf(stderr, "[cardinit] card entry wrapper installed (TOL_CARD_INIT_FIX)\n");
     }
 
+    // -----------------------------------------------------------------------------------------------
+    // CARD SPRITE SOURCE PROBE (TOL_TRACE_CARDSPR=1) - diagnostic only.
+    //
+    // The startup panel is drawn by the sprite quad routine FUN_00239d00 (sprite vtable [0x3d4ca0]+0x14),
+    // which builds its packet from the *sprite* object: +0x14/+0x16 (top-left), +0x18/+0x1a (size),
+    // +0x1c..+0x1f (RGBA) and +0x20 (texture object). The card node is 0x0063D890: +0x20 is the entity
+    // (opacity at +0x5C, scale at +0x50..+0x5C) and +0x24 is the sprite. FUN_001ec150 (entity draw) reads
+    // the VU0 macro colour register VF8, multiplies it by entity+0x50..+0x5C, calls the sprite draw, then
+    // restores VF8 - so the drawn alpha is sprite_rgba.a * VF8.a. This probe prints both sides at the
+    // draw, which says whether the stale 0x20/left pose is baked in the sprite fields or arrives in VF8.
+    PS2Runtime::RecompiledFunction gCardSprPrev = nullptr;
+    PS2Runtime::RecompiledFunction gCardEntDrawPrev = nullptr;
+    uint32_t gCardSprLogs = 0u;
+    uint32_t gCardEntDrawLogs = 0u;
+
+    void cardSpriteProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool sEnv = std::getenv("TOL_TRACE_CARDSPR") != nullptr;
+        if (sEnv && gCardSprLogs < 120u)
+        {
+            const uint32_t sprite = GPR_U32(ctx, 4);
+            const uint32_t nodeSprite = runtime->Load32(rdram, ctx, 0x0063D890u + 0x24u);
+            if (sprite == nodeSprite)
+            {
+                ++gCardSprLogs;
+                const auto readF32 = [&](uint32_t address) {
+                    const uint32_t bits = runtime->Load32(rdram, ctx, address);
+                    float value = 0.0f;
+                    std::memcpy(&value, &bits, 4u);
+                    return value;
+                };
+                const uint32_t entity = runtime->Load32(rdram, ctx, 0x0063D890u + 0x20u);
+                alignas(16) float vf8[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                std::memcpy(vf8, &ctx->vu0_vf[8], 16u);
+                const uint32_t gfxCtx = runtime->Load32(rdram, ctx, GPR_U32(ctx, 28) + 0xFFFF85FCu);
+                const uint32_t loader = gfxCtx >= 0x70000000u && gfxCtx < 0x70004000u
+                                            ? runtime->Load32(rdram, ctx, gfxCtx + 0x1248u)
+                                            : 0u;
+                const uint32_t transform = gfxCtx >= 0x70000000u && gfxCtx < 0x70004000u
+                                               ? runtime->Load32(rdram, ctx, gfxCtx + 0x124Cu)
+                                               : 0u;
+                const uint8_t *vu0 = runtime->memory().getVU0Data();
+                uint32_t q0[4] = {}, q3[4] = {}, q7[4] = {}, q8[4] = {};
+                if (vu0 != nullptr)
+                {
+                    std::memcpy(q0, vu0 + 0x00u, 16u);
+                    std::memcpy(q3, vu0 + 0x30u, 16u);
+                    std::memcpy(q7, vu0 + 0x70u, 16u);
+                    std::memcpy(q8, vu0 + 0x80u, 16u);
+                }
+                std::fprintf(stderr,
+                             "[cardspr] #%u spr=0x%08X xywh=%d,%d,%d,%d rgba=%u,%u,%u,%u tex=0x%08X "
+                             "u=%u,%u,%u,%u | ent=0x%08X pos=(%.2f,%.2f,%.2f,%.2f) "
+                             "scale=(%.3f,%.3f,%.3f) op=%.3f | gfx=0x%08X loader=0x%08X xform=0x%08X | "
+                             "q0=%08X,%08X,%08X,%08X q3=%08X,%08X,%08X,%08X q7=%08X,%08X,%08X,%08X "
+                             "q8=%08X,%08X,%08X,%08X\n",
+                             gCardSprLogs, sprite,
+                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x14u)),
+                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x16u)),
+                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x18u)),
+                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x1au)),
+                             runtime->Load8(rdram, ctx, sprite + 0x1cu), runtime->Load8(rdram, ctx, sprite + 0x1du),
+                             runtime->Load8(rdram, ctx, sprite + 0x1eu), runtime->Load8(rdram, ctx, sprite + 0x1fu),
+                             runtime->Load32(rdram, ctx, sprite + 0x20u),
+                             runtime->Load32(rdram, ctx, sprite + 0x24u), runtime->Load32(rdram, ctx, sprite + 0x28u),
+                             runtime->Load32(rdram, ctx, sprite + 0x2cu), runtime->Load32(rdram, ctx, sprite + 0x30u),
+                             entity,
+                             readF32(entity + 0x40u), readF32(entity + 0x44u), readF32(entity + 0x48u),
+                             readF32(entity + 0x4cu), readF32(entity + 0x50u), readF32(entity + 0x54u),
+                             readF32(entity + 0x58u), readF32(entity + 0x5cu),
+                             gfxCtx, loader, transform,
+                             q0[0], q0[1], q0[2], q0[3], q3[0], q3[1], q3[2], q3[3],
+                             q7[0], q7[1], q7[2], q7[3], q8[0], q8[1], q8[2], q8[3]);
+                (void)vf8;
+            }
+        }
+        if (gCardSprPrev != nullptr)
+            gCardSprPrev(rdram, ctx, runtime);
+    }
+
+    void cardEntityDrawProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool sEnv = std::getenv("TOL_TRACE_CARDSPR") != nullptr;
+        if (sEnv && gCardEntDrawLogs < 120u)
+        {
+            const uint32_t entity = GPR_U32(ctx, 4);
+            const uint32_t nodeEntity = runtime->Load32(rdram, ctx, 0x0063D890u + 0x20u);
+            if (entity == nodeEntity)
+            {
+                ++gCardEntDrawLogs;
+                const auto readF32 = [&](uint32_t address) {
+                    const uint32_t bits = runtime->Load32(rdram, ctx, address);
+                    float value = 0.0f;
+                    std::memcpy(&value, &bits, 4u);
+                    return value;
+                };
+                alignas(16) float vf8[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                std::memcpy(vf8, &ctx->vu0_vf[8], 16u);
+                std::fprintf(stderr,
+                             "[cardent] #%u ent=0x%08X pos=(%.2f,%.2f,%.2f,%.2f) scale=(%.3f,%.3f,%.3f) "
+                             "op=%.3f flags=0x%04X | vf8=(%.3f,%.3f,%.3f,%.3f) sprite=0x%08X\n",
+                             gCardEntDrawLogs, entity, readF32(entity + 0x40u), readF32(entity + 0x44u),
+                             readF32(entity + 0x48u), readF32(entity + 0x4cu), readF32(entity + 0x50u),
+                             readF32(entity + 0x54u), readF32(entity + 0x58u), readF32(entity + 0x5cu),
+                             runtime->Load16(rdram, ctx, entity + 0x6eu),
+                             vf8[0], vf8[1], vf8[2], vf8[3],
+                             runtime->Load32(rdram, ctx, entity + 0x68u));
+                if ((gCardEntDrawLogs <= 4u) || (gCardEntDrawLogs % 10u) == 0u)
+                {
+                    std::fprintf(stderr, "[cardmtx] #%u", gCardEntDrawLogs);
+                    for (uint32_t offset = 0x10u; offset < 0x50u; offset += 4u)
+                        std::fprintf(stderr, " %g", readF32(entity + offset));
+                    std::fprintf(stderr, " | node:");
+                    for (uint32_t offset = 0x00u; offset < 0x40u; offset += 4u)
+                        std::fprintf(stderr, " %08X", runtime->Load32(rdram, ctx, 0x0063D890u + offset));
+                    std::fprintf(stderr, "\n");
+                }
+            }
+        }
+        if (gCardEntDrawPrev != nullptr)
+            gCardEntDrawPrev(rdram, ctx, runtime);
+    }
+
+    void installCardSpriteProbe(PS2Runtime &runtime)
+    {
+        if (std::getenv("TOL_TRACE_CARDSPR") == nullptr)
+            return;
+        PS2Runtime::RecompiledFunction spr = runtime.lookupFunction(0x00239D00u);
+        if (spr != nullptr)
+        {
+            gCardSprPrev = spr;
+            runtime.replaceFunction(0x00239D00u, &cardSpriteProbe);
+            std::fprintf(stderr, "[cardspr] probe installed on 0x00239D00\n");
+        }
+        PS2Runtime::RecompiledFunction ent = runtime.lookupFunction(0x001EC150u);
+        if (ent != nullptr)
+        {
+            gCardEntDrawPrev = ent;
+            runtime.replaceFunction(0x001EC150u, &cardEntityDrawProbe);
+            std::fprintf(stderr, "[cardspr] probe installed on 0x001EC150\n");
+        }
+    }
+
     void installOverrides(PS2Runtime &runtime)
     {
         // 0x0011F400 was overridden here as a "SIF command issuer". That reading was wrong: the registers it
@@ -12632,6 +12887,7 @@ namespace tol
         // recompiled body, so nothing about guest behaviour changes while the queue is being observed.
         installPcProbes(runtime);
         installCardInitFix(runtime);
+        installCardSpriteProbe(runtime);
         installSifRpcOverrides(runtime);
         installCriEndFunctionFix(runtime);
         installMovieFramePump(runtime);
