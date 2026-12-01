@@ -16187,3 +16187,64 @@ So the port is not missing a texture page: it never runs the movie renderer at a
 
 Once step 2 passes, the VDEC/IPU_FROM chain runs and a picture exists to upload; then the texture
 comparison from 212.10 becomes meaningful.
+
+### 212.12 Assignments 1-2 progress: the per-frame app dispatch chain in the port, and the three gates in front of the movie update
+
+Reference chain (breakpoints, live):
+
+```
+FUN_002598E8 (vblank app step, task+4==1)
+  FUN_002684C0 -> FUN_00268570(app)
+    FUN_00268688 -> FUN_002686B0
+      FUN_0026DD48(app,2)            (9-subsystem dispatcher)
+        FUN_00261C10 (movie subsystem)
+          FUN_00262060 -> FUN_00262870
+            FUN_00264AE8 -> FUN_00267CA0 -> FUN_0012CB78 -> FUN_0012C2D8
+              -> FUN_0012C8B8/12C748 -> FUN_0012CFF8 -> FUN_001281C8
+                -> FUN_00128408 -> FUN_00128D00  (VDEC + IPU_FROM)
+```
+
+Measured in the port:
+
+1. **`FUN_00259AD8` returns 1** (global `0x3B9A24`); the reference has 0. `FUN_00259A98` mirrors a task field
+   (`task+0x60`) into it; `FUN_00259B20` / `FUN_00258F20` set 1 around a transition and back to 0. In the port
+   it stays 1, so `FUN_00259848` skips every app step (`FUN_00268570` never runs).
+2. **App state `*(0xB64A40+0x48) == 1`**; the reference runs the subsystem dispatch for states 2..4. The port
+   never advances past state 1.
+3. **The app array at `0x3BB28C` is empty** (reference: `0xB64A40`). Registration is
+   `FUN_00269480 -> FUN_00269578 -> FUN_00269958 -> FUN_0026DD48(app,3)`; in the port the init dispatch is
+   interrupted and `FUN_00269578` never writes the app into the array. `FUN_00268458` then returns 1 and the
+   registered vblank app loop stops after two passes.
+
+Diagnostics added (all env-gated, inert by default, `src/runtime/tol_overrides.cpp`):
+
+* `TOL_APP_UNLOCK=1` - `0x259AD8` forced to 0 (gate 1).
+* `TOL_APP_FORCE_STATE=1` - at `0x268570`, register the live app at `0x3BB28C` (gate 3) and promote app
+  state 1 -> 2 (gate 2).
+
+Result with both: the chain runs for the first time in the port -
+
+```
+[appstate] app=0x00B64A40 state 1 -> 2 (pending=1)
+[pc] enter 0x00268688 a0=0x00B64A40
+[pc] enter 0x002686B0 a0=0x00B64A40
+[pc] enter 0x00261C10 a0=0x00B64A40     <-- movie subsystem
+```
+
+It runs for two frames, then the movie subsystem still skips its update: `FUN_0026B6E8(app,5)` reads
+`*(app+0x9B4)` and that is 0 in the port. That is the movie resource/stream readiness flag, and behind it is
+`FUN_00261D18`/`FUN_00262060`.
+
+Also: the app loop callback (`0x259480`/`0x259500`, registered via `FUN_001B7378(5/6,...)`) only fires twice.
+The reference's main thread leaves the post-card hold loop (`FUN_002055B0`) when the stream-close handler
+`FUN_001BA1F0` sets the TCB status byte to 1; the port never closes the stream, so the hold loop runs its full
+901 iterations (~270 s guest) and the app/vblank step is starved.
+
+Next, in order:
+1. make the movie resource flag `*(app+0x9B4)` (FUN_0026B6E8(app,5)) become non-zero - it is set by the CRI
+   stream setup that the reference runs from `0x265688/0x267580`;
+2. then the picture-slot gate from 212.11 (`FUN_00264D68` / `FUN_00266540`);
+3. the stream-close path (`FUN_001BA1F0`) is the likely reason both are not reached naturally.
+
+Note: `TOL_WATCH_WRITE` only sees `PS2Runtime::Store32/64/128`; the normal generated path uses
+`FAST_WRITE32` directly, so it does not catch ordinary guest stores.

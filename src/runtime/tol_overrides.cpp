@@ -12873,6 +12873,84 @@ namespace tol
         }
     }
 
+    // TOL_APP_UNLOCK=1 (diagnostic): FUN_00259AD8 returns the global app transition state at 0x3B9A24.
+    // FUN_00259A98 mirrors a task field into it around a transition; in the port it is still 1 after the
+    // cards, so FUN_00259848 skips every app step (`FUN_00268570` is never entered) and the movie node
+    // never runs. Forcing the getter to 0 lets the per-frame app loop proceed so the downstream chain
+    // (FUN_00268570 -> FUN_0026DD48(2) -> 0x261C10 -> movie decode) can be observed.
+    PS2Runtime::RecompiledFunction gAppStatePrev = nullptr;
+    void appStateUnlockProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (gAppStatePrev != nullptr)
+            gAppStatePrev(rdram, ctx, runtime);
+        if (std::getenv("TOL_APP_UNLOCK") != nullptr)
+            SET_GPR_U32(ctx, 2, 0u);
+    }
+    void installAppUnlock(PS2Runtime &runtime)
+    {
+        if (std::getenv("TOL_APP_UNLOCK") == nullptr)
+            return;
+        PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00259AD8u);
+        if (prev == nullptr)
+        {
+            std::fprintf(stderr, "[appunlock] 0x00259AD8 missing from the function table\n");
+            return;
+        }
+        gAppStatePrev = prev;
+        runtime.replaceFunction(0x00259AD8u, &appStateUnlockProbe);
+        std::fprintf(stderr, "[appunlock] 0x00259AD8 forced to 0 (TOL_APP_UNLOCK)\n");
+    }
+
+    // TOL_APP_FORCE_STATE=1 (diagnostic, needs TOL_APP_UNLOCK): FUN_00268570 dispatches the per-frame
+    // subsystems (FUN_00268688 -> FUN_002686B0 -> FUN_0026DD48(app,2), which is the movie update) only for
+    // app state 2..4 (`*(app+0x48)`). The port sits in state 1, so the movie subsystem is never stepped.
+    PS2Runtime::RecompiledFunction gAppFramePrev = nullptr;
+    void appFrameStateProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (std::getenv("TOL_APP_FORCE_STATE") != nullptr)
+        {
+            const uint32_t app = GPR_U32(ctx, 4);
+            if (app >= 0x00100000u && app + 0x4Cu < PS2_RAM_SIZE)
+            {
+                // The failed init leaves 0x3BB28C empty; FUN_00268458 then returns 1 and the registered
+                // vblank app loop (0x259480) stops after two passes. Register the live app so the loop
+                // continues and the movie subsystem is stepped every frame.
+                if (runtime->Load32(rdram, ctx, 0x003BB28Cu) == 0u)
+                {
+                    runtime->Store32(rdram, ctx, 0x003BB28Cu, app);
+                    static uint32_t sRegistered = 0u;
+                    if (++sRegistered <= 8u)
+                        std::fprintf(stderr, "[appstate] registered app=0x%08X at 0x3BB28C\n", app);
+                }
+                const uint32_t state = runtime->Load32(rdram, ctx, app + 0x48u);
+                if (state == 1u)
+                {
+                    runtime->Store32(rdram, ctx, app + 0x48u, 2u);
+                    static uint32_t sForced = 0u;
+                    if (++sForced <= 8u)
+                        std::fprintf(stderr, "[appstate] app=0x%08X state 1 -> 2 (pending=%u)\n", app,
+                                     runtime->Load32(rdram, ctx, app + 0x44u));
+                }
+            }
+        }
+        if (gAppFramePrev != nullptr)
+            gAppFramePrev(rdram, ctx, runtime);
+    }
+    void installAppFrameState(PS2Runtime &runtime)
+    {
+        if (std::getenv("TOL_APP_FORCE_STATE") == nullptr)
+            return;
+        PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00268570u);
+        if (prev == nullptr)
+        {
+            std::fprintf(stderr, "[appstate] 0x00268570 missing from the function table\n");
+            return;
+        }
+        gAppFramePrev = prev;
+        runtime.replaceFunction(0x00268570u, &appFrameStateProbe);
+        std::fprintf(stderr, "[appstate] 0x00268570 state-1 promotion installed\n");
+    }
+
     void installOverrides(PS2Runtime &runtime)
     {
         // 0x0011F400 was overridden here as a "SIF command issuer". That reading was wrong: the registers it
@@ -12888,6 +12966,8 @@ namespace tol
         installPcProbes(runtime);
         installCardInitFix(runtime);
         installCardSpriteProbe(runtime);
+        installAppUnlock(runtime);
+        installAppFrameState(runtime);
         installSifRpcOverrides(runtime);
         installCriEndFunctionFix(runtime);
         installMovieFramePump(runtime);
