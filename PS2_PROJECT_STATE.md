@@ -16142,3 +16142,48 @@ scan). The port therefore falls back to the last textured page it has (the card 
 Next: make the guest CRI/MPEG parser reach the picture decode (`0x128408`) or serve the picture output from the
 host IPU stream, so a frame is written; then the upload/binding comparison can proceed. The texture side is
 already unambiguous: nothing is uploading a picture now.
+
+### 212.11 WHO RENDERS THE MOVIE - measured chain, and the port's exact gate
+
+Reference (PCSX2, live, breakpoints + IPU_FROM memcheck):
+
+```
+FUN_00264AE8  (movie update, a0=0xB64A40 app object)
+  FUN_00264D68  (picture slot: state+0x160 / FUN_00266540)
+  FUN_00267CA0  (movie player; called at 0x264B94)
+    FUN_0012CB78 (sets up the CRI stream frame; called at 0x267D84)
+      FUN_0012C2D8 (start-code parse / state machine; called at 0x12CBB4)
+        FUN_0012CE60 (dispatch; called at 0x12C3F0/0x12C414/0x12C438)
+          FUN_0012C748 / FUN_0012C8B8
+            FUN_0012CFF8 (called at 0x12D094)
+              FUN_001281C8 (called at 0x12D09C)
+                FUN_00128408 (called at 0x12822C; a0=0x764800, a1=0x320, a2=0x180)
+                  FUN_00128D00  <-- picture decode core
+                    REG_IPU_CMD = 0x34000000        (VDEC)
+                    FUN_0012A9E8(picture, 0x300)    (IPU_FROM DMA to RDRAM)
+                    REG_IPU_CMD = 0x20000000|...    (BDEC continuation)
+```
+
+Measured at the IPU_FROM channel (`memcheck 0x1000B000..0x1000B040`): writer PC `0x0012AA44`
+(RA `0x0012AA04`), ~20 frames/s, destinations `0x20926100` / `0x20A3E140`. The display then submits
+through VIF1 (`FUN_00139190` kicks `DMAC_1_VIF1_*`, CHCR=0x145) as usual. So the movie is rendered by the
+**IPU hardware decode chain above**, not by a sprite/2D node; the decoded picture lands in RDRAM and the
+normal GS path displays it.
+
+Port (measured):
+
+* Natural run, `TOL_TRACE_PC=0x264AE8,0x267CA0,0x12CB78,0x12C2D8,0x128408`: **zero entries** in 60 s - the
+  movie node is never dispatched after the cards.
+* With `TOL_MOVIE_PUMP_FRAME=1 TOL_MOVIE_NODE_FRAME=1`: `FUN_00264AE8` is entered (a0=0xB64A40) but
+  `FUN_00267CA0` and downstream are never reached. `FUN_00264D68` fails at its first gate:
+  `state+0x160 == 0` and `FUN_00266540` returns 0 because every slot in the `state+0x16c` picture array is
+  still marked used (`count = state+0x168`). That is the picture-slot recycle blocker named in session 207.
+* `TOL_TRACE_FDEC` (new, env-gated in `ps2_ipu.cpp`) logs **no FDEC** in 55-90 s; the IPU only sees the
+  one-time SETIQ/SETVQ/SETTH setup (`0x5... 0x6... 0x9...`), never VDEC/IPU_FROM.
+
+So the port is not missing a texture page: it never runs the movie renderer at all. The fix order is:
+1. Dispatch `0x206310`/`0x264AE8` from the game's own post-card scene flow (not the pump), and
+2. make `FUN_00266540` find a free picture slot (initialise/recycle `state+0x16c`) so `FUN_00264D68` returns 0.
+
+Once step 2 passes, the VDEC/IPU_FROM chain runs and a picture exists to upload; then the texture
+comparison from 212.10 becomes meaningful.
