@@ -16078,3 +16078,30 @@ Reproduced the page-0 half frame and traced it:
 Next measurement: the write order of the movie into page 224 versus the 224→0 copy. Instrument the
 movie compose (uploads/draws into 224) and the first `COPY224TO0` of the frame with a shared frame stamp;
 the target is the point where only half of the frame has landed. This is the next session's first item.
+
+### 212.9 Movie/title scene: the copy is complete; the scene itself only draws fragments, and the card-art page is bound there
+Added an ordered trace (env-gated, inert by default): `TOL_TRACE_MOVIECOPY=1` (in `tol_overrides`' sibling
+frontend path) logs, on the GS submission thread:
+- `[mcopy] IMG` for every GIF IMAGE upload, with `dbp/dbw/dpsm/bytes`;
+- `[mcopy] DRAW` for every textured draw into the scene pages 224/280;
+- `[mcopy] COPY` for every scene->0 display strip.
+Log order is the guest's real submission order (same thread), which is the shared frame stamp the previous
+note asked for.
+
+Measured (100 s run, `logs`/console run `20261201T212000Z`):
+
+* The 224->0 copy is 9 vertical `64x448` strips and is submitted **after** the scene draws. Its geometry is
+  complete, so the half-frame is not a partial strip copy.
+* In the movie/title phase the display copy samples `tbp0=7168` (page 224). The page-224 scene draws in that
+  phase bind **`tbp0=14976` with `psm=20`** - the startup card's art page - at small rects
+  (`[114,165..397,282]`, `[82,279..117,314]`, ...). IMAGE uploads in the same window go to `dbp=16372`
+  (small 16..1152-byte pieces) and to the card pages `14960/14976`.
+* So the title/movie scene is drawing fragments of the **card art** page, not a fresh full-frame texture.
+  That is the white block with the Sofdec/ADX icons seen in the user's screenshot, and the missing
+  feathers/title art are the rest of the scene that never gets drawn/uploaded.
+
+This is a texture-binding/upload defect in the post-card scene, not the presenter and not the VU0 transform.
+Next measurement: for the first post-card scene frame, log every `[mcopy] DRAW`'s `tbp0` plus the IMAGE
+uploads that target the same page, and compare with the reference's TEX0/upload for the same frame. The
+question is whether the title art is uploaded to a different page and the draw binds the stale card page,
+or the title art upload is missing entirely.

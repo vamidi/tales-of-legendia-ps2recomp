@@ -1099,6 +1099,31 @@ struct SdlGpuBackend::Impl {
             return;
 
         const GsRegion written = primitiveBounds(batch);
+        // TOL_TRACE_MOVIECOPY=1: the display half of the ordering trace (see gs_frontend's IMAGE hook).
+        // Logs the scene-page draws (224/280) and the scene->0 copy strips so the interleaving of
+        // IMG (movie texture), DRAW (movie quad into the scene page) and COPY is visible in log order.
+        if (std::getenv("TOL_TRACE_MOVIECOPY") != nullptr)
+        {
+            const bool copyStrip = context.frame.fbp == 0u && state.prim.tme != 0u &&
+                                   (context.tex0.tbp0 == 8960u || context.tex0.tbp0 == 7168u);
+            const bool sceneDraw = (context.frame.fbp == 224u || context.frame.fbp == 280u) &&
+                                   state.prim.tme != 0u;
+            if (copyStrip || sceneDraw)
+            {
+                static uint32_t sMovieCopyDraws = 0u;
+                if (sMovieCopyDraws < 20000u)
+                {
+                    ++sMovieCopyDraws;
+                    const GSVertex &mv0 = batch.vertices[0];
+                    std::fprintf(stderr,
+                                 "[mcopy] %s #%u fbp=%u tbp0=%u psm=%u type=%d written=[%u,%u..%u,%u] "
+                                 "v0=(%.1f,%.1f)\n",
+                                 copyStrip ? "COPY" : "DRAW", sMovieCopyDraws, context.frame.fbp,
+                                 context.tex0.tbp0, context.tex0.psm, static_cast<int>(state.prim.type),
+                                 written.x0, written.y0, written.x1, written.y1, mv0.x, mv0.y);
+                }
+            }
+        }
         if (written.empty())
         {
             // TOL_TRACE_GSPRIM_EMPTY=1: a batch reaching this point is dropped silently, which hides real
