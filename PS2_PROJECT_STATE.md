@@ -16105,3 +16105,40 @@ Next measurement: for the first post-card scene frame, log every `[mcopy] DRAW`'
 uploads that target the same page, and compare with the reference's TEX0/upload for the same frame. The
 question is whether the title art is uploaded to a different page and the draw binds the stale card page,
 or the title art upload is missing entirely.
+
+### 212.10 Texture comparison, first post-card frame: the port has no movie-frame upload at all; the reference is already in the anime opening
+Side-by-side of the first post-card frame:
+
+**Port** (run `20261201T211439Z`, `TOL_TRACE_TEXBIND/TEXUPD`; run `20261201T211242Z`,
+`TOL_TRACE_GSDRAWS`; run `20261201T212000Z`, `TOL_TRACE_MOVIECOPY`):
+
+| evidence | value |
+|---|---|
+| `[texbind] #9 frame=64 fbp=0` | `tbp0=8960` (page 280 -> 0 copy strip) |
+| `[texbind] #10 frame=64 fbp=280` | `tbp0=8960 psm=0` (tiled clear only) |
+| `[gsdraw] NEW cl=12 frame=67 fbp=280` | `type=6 tme=0 abe=1, written=[0,0..640,448]` - a black fill |
+| IMAGE uploads | only `dbp=16372` (16..1152 B pieces) and `14960/14976` (card art); **no IMAGE to `dbp=8960` (page 280) and none of a 512x448 frame** |
+| `[texbind]` at frame 86 | textured draws into `fbp=224` bind **`tbp0=14976 psm=20`** - the startup card art page - at small rects (`[114,165..397,282]`, `[82,279..117,314]`, ...) |
+| `[mcopy] COPY` | 9 x `64x448` strips, complete, submitted after the scene draws |
+
+So the scene page 280 receives clears/black fills and no textured frame; the only textured binding left in the
+post-card scene is the stale card-art page, which is the white block with the Sofdec/ADX icons. The copy itself
+is complete.
+
+**Reference** (PCSX2, live):
+
+* At the same post-card phase the reference is showing the **anime opening movie** (captured to
+  `logs/ref_movie_now.png`; the title screen is `logs/ref/now.png`, blue with white feathers).
+* The sprite packet builder `0x00160094` is **not called during the movie** (`ref_postcard.py`: 0 hits in 30 s),
+  so the movie is not a sprite path; it is a decoded full-frame upload/scanout path, not a `tbp0` sprite bind.
+* `logs/ref_now.png`/`now.png` show the title art the port only renders as fragments.
+
+**Conclusion (measured):** the missing imagery is not a wrong page binding on the copy. There is **no movie
+frame upload and no movie TEX0 at all** in the port. The frame never exists upstream: the port's IPU log shows
+only FDEC bit-window commands (`0x5...`, `0x6...`, `0x9...`), never VDEC `0x30000000`, IDEC, BDEC or IPU_FROM,
+and the guest decode entry `0x00128408` is never reached (`0x12C2D8` stays in the `FUN_0012BA38` start-code
+scan). The port therefore falls back to the last textured page it has (the card art), which is the white block.
+
+Next: make the guest CRI/MPEG parser reach the picture decode (`0x128408`) or serve the picture output from the
+host IPU stream, so a frame is written; then the upload/binding comparison can proceed. The texture side is
+already unambiguous: nothing is uploading a picture now.
