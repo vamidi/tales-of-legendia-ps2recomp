@@ -12618,21 +12618,51 @@ namespace tol
     // which is what the reference scene loop does.
     void installMovieFramePump(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_MOVIE_PUMP_FRAME") == nullptr)
+        const bool moviePump = std::getenv("TOL_MOVIE_PUMP_FRAME") != nullptr;
+        const bool appPump = std::getenv("TOL_APP_PUMP_FRAME") != nullptr;
+        if (!moviePump && !appPump)
             return;
         const bool nodeEveryFrame = std::getenv("TOL_MOVIE_NODE_FRAME") != nullptr;
         static uint32_t sNodeFrame = 0u;
         static uint32_t sNodeCalls = 0u;
-        runtime.eeScheduler().setHostFrameCallback([&runtime, nodeEveryFrame]() {
+        static uint32_t sAppFrames = 0u;
+        runtime.eeScheduler().setHostFrameCallback([&runtime, nodeEveryFrame, moviePump, appPump]() {
             uint8_t *rdram = runtime.memory().getRDRAM();
             R5900Context *ctx = &runtime.cpu();
-            moviePumpBootstrap(runtime, rdram, ctx);
+            if (moviePump)
+                moviePumpBootstrap(runtime, rdram, ctx);
             const uint32_t pc = ctx->pc;
             const bool guestBusy = (pc >= 0x0012A000u && pc < 0x00134000u) ||
                                    (pc >= 0x001B0000u && pc < 0x001C0000u) ||
                                    (pc >= 0x0024C000u && pc < 0x00280000u) ||
                                    (pc >= 0x00300000u && pc < 0x00310000u);
             if (guestBusy)
+                return;
+            // TOL_APP_PUMP_FRAME: the guest's vblank event stubs (types 5/6 -> 0x1B7870/0x1B7888 ->
+            // FUN_00259780) only fire twice in the port, so the app task loop (and with it the movie
+            // subsystem update) stops. Queue the same entry the event would call, every 4th VBlank, and
+            // never while the app code itself is on the PC.
+            if (appPump)
+            {
+                const bool inApp = (pc >= 0x00259000u && pc < 0x0025A000u) ||
+                                   (pc >= 0x00268000u && pc < 0x00269000u);
+                if (!inApp && (++sAppFrames % 4u) == 0u)
+                {
+                    GuestInvocation app{};
+                    app.kind = GuestInvocationKind::Interrupt;
+                    app.context = *ctx;
+                    app.context.pc = 0x00259780u;
+                    SET_GPR_U32(&app.context, 4, 0x00B64A40u);
+                    SET_GPR_U32(&app.context, 29, 0u);
+                    SET_GPR_U32(&app.context, 31, 0u);
+                    runtime.eeScheduler().queueInvocation(std::move(app));
+                    static uint32_t sAppCalls = 0u;
+                    if ((++sAppCalls % 50u) == 0u)
+                        std::fprintf(stderr, "[appstate] app-loop pump #%u (pc=0x%08X)\n", sAppCalls, pc);
+                    return;
+                }
+            }
+            if (!moviePump)
                 return;
             // Do not stack another update while the decoder is making progress: 0x12C2D8 runs a deep
             // call and each queued invocation adds a frame to the EE invocation stack. Only refill after

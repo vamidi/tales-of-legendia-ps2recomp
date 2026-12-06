@@ -16301,3 +16301,41 @@ returns a data pointer where the caller expects 0.
 The app loop still stops after two passes after registration, so `FUN_00268458`'s return is not the last gate;
 the registered vblank callback (`0x259480`/`0x259500`, registered via `FUN_001B7378(5/6)`) itself only fires
 twice. That is the next thing to trace.
+
+### 212.14 Which init slot returns 0x39BC10, and the app vblank pump
+
+The nine app slots are at `app+0x1BE0 + i*0x44`, and `+0xC` holds a **vtable pointer** (not a function
+pointer). `FUN_0026DD48(app,3)` calls `vtable[3]` for each slot. Dumped from the port at `0x269958`:
+
+| slot | vtable | method 3 | return in port |
+|---|---|---|---|
+| 0 | 0x003C97D0 | FUN_0025F678 | 0 |
+| 1 | 0x003C9808 | FUN_00260FD0 | 0 |
+| 2 | 0x003C9850 | FUN_00265688 (movie init) | 0 |
+| 3 | 0x003C9598 | **FUN_0025AF10** | **0x39BC10** (diverges at 0x19BD20, ra=0x19FF64) |
+| 6 | 0x003C9D38 | FUN_0026F0D8 | 0 |
+| 7 | 0x003C95F0 | FUN_0025BCA8 | 0 |
+| 8 | 0x003C9D00 | FUN_0026ED80 | 0 |
+
+Slots 4/5 have no vtable. So **slot 3, `FUN_0025AF10`** is the only init that returns the RAM pointer
+0x39BC10; it reaches `FUN_001A0470` -> `FUN_00193E00`/`FUN_001A0598` and the `0x19xxxx` init path that yields at
+`0x19BD20` (inside `FUN_0019FC80`, called from 0x19FF64). Every other init returns 0.
+
+**App vblank persistence fixed with a pump.** The guest event stubs for types 5/6
+(`FUN_001B7870`/`FUN_001B7888` -> `FUN_001B7688` -> `FUN_00259780`) only fire twice in the port. New env
+`TOL_APP_PUMP_FRAME=1` (inside `installMovieFramePump`) queues `FUN_00259780` (the same app-loop entry the event
+calls) every 4th VBlank, skipping while the PC is in 0x259xxx/0x268xxx. Measured, with
+`TOL_APP_UNLOCK=1 TOL_APP_INIT_OK=1 TOL_APP_FORCE_STATE=1 TOL_APP_PUMP_FRAME=1`:
+
+```
+[pstate] app-loop pump ...              (continues for the run)
+FUN_00259848 (task loop)  43 calls       (was 16 = 2 passes)
+FUN_00268570 (app frame)   6 calls       (was 2)
+FUN_00261C10 (movie)       5 calls       (was 0)
+FUN_00262060 (movie update) 5 calls
+```
+
+So the app loop now persists and the movie subsystem is stepped repeatedly. The remaining gate is inside the
+movie subsystem: its command queue/CRI parser (`FUN_002620D8` -> `FUN_0012C2D8`) produces no picture, so
+`FUN_00128408`/VDEC/FDEC still do not run. That is the decoder-entry problem from 212.11, now reached from a
+persistent app loop instead of a one-shot init.
