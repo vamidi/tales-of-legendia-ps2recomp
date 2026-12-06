@@ -16563,3 +16563,33 @@ B. **Implement the IOP-side CRI/ADXF member read.** Wire a host-backed `sceCdRea
 
 Recommendation: **A**, staged behind an env flag first (e.g. `TOL_HOST_MOVIE`) so the default path is
 unchanged, then promoted once the opening movie and title are verified. B is the long-term correctness goal.
+
+### 212.19 Option B tried first: DVCI/ADXF already exists, but the movie stream is never created
+
+The recomp project already has the IOP/CD + CRI layer B needs: `ps2xIOP/.../imports/iop_cdvd.cpp`
+(`sceCdRead`/`readSectors`, `sceCdSeek`, `sceCdSearchFile`, streaming, ISO9660 PVD), and
+`src/runtime/tol_overrides.cpp` installs the game's own IOP file server (sid `0x80000597`) and the
+DVCI/ADXF pump (`FUN_00197940`) unconditionally on the yield path. It streams the other AFS archives
+(SYS_REG, FIELD, MAP, SND, BATTLE) correctly.
+
+Measured with `TOL_MOVIE_PUMP_FRAME=1 TOL_MOVIE_NODE_FRAME=1 TOL_TRACE_DVCI=1 TOL_TRACE_FILEIO=1`
+(`console/runs/20261206T235350Z.log`):
+
+- DVCI opens all six archives; `MOVIE.AFS` at base sector `0x700000`, 893,874,176 bytes.
+- The game reads `MOVIE.MBS` (88 bytes, fd 10 -> `0x01ABAAE0`) and the `MOVIE.AFS` header
+  (`gamefile read sector 0x700000 ... 2048/2048 bytes at 0x00391140`).
+- **No member read follows at any layer**: no `gamefile read` at sector `>= 0x700001`, no `[cri] gameread`
+  for a `0x70xxxx` handle, and no `[adxf]` step ever sees a `MOVIE.AFS` path. The only ADXF stream ever
+  stepped is `0x0039EE48`, and it is used only for `SYS_REG.AFS`/`MAP.AFS` (40 steps, 80 reads).
+- So the movie's CRI/Sofdec stream is never created/armed, which is why the app-side `FUN_0025FA60` state
+  gate (212.17) never becomes ready and `FUN_00260600` never runs.
+
+The forced node-frame path that reaches the movie stage is also unstable: it takes bad indirect calls into
+low data — `FUN_00254AA8` on object `0x003CB3C` (null vtable; `0x3CB3C = base 0x3C890 + 0x2AC` via
+`FUN_00254D00`), and a later jump to `0x003A001C` ("Unhandled SPECIAL 0xE") that crashes the run. Both are
+artifacts of the synthetic node dispatch passing a bad object, not the CRI read path itself.
+
+Conclusion for B: the file layer is present, but the movie's CRI/Sofdec stream object is never created, and
+the forced path that would create it is unstable. There is no small fix in the existing DVCI/ADXF code; the
+remaining work is the CRI/Sofdec stream state machine plus fixing the synthetic dispatch's object. Per the
+agreed order (B first, then A if no major progress), pivoting to **A (native host-side movie playback)**.
