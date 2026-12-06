@@ -16593,3 +16593,21 @@ Conclusion for B: the file layer is present, but the movie's CRI/Sofdec stream o
 the forced path that would create it is unstable. There is no small fix in the existing DVCI/ADXF code; the
 remaining work is the CRI/Sofdec stream state machine plus fixing the synthetic dispatch's object. Per the
 agreed order (B first, then A if no major progress), pivoting to **A (native host-side movie playback)**.
+
+### 212.20 Option A decode proven with the bundled FFmpeg
+
+`build/tol2/ThirdParty/ffmpeg-prefix/src/ffmpeg_external/bin/ffmpeg.exe` (the same FFmpeg the runtime
+links into `tol.exe`; `avcodec/avformat/avutil/swscale` are on the tol link line) decodes the real movie:
+
+- `MOVIE.AFS` member 0 = offset `0x800`, size `60,403,712`, MPEG-PS (`00 00 01 BA ...`).
+- Extracted 16 MiB and decoded `-ss 3` and `-ss 8` to PNG (`logs/host_movie/frame_t3.png`, `frame_t8.png`).
+- `frame_t8.png` shows the genuine opening movie (two silhouetted figures reaching toward a bright light in a
+  teal field). So the native decode path for A is confirmed end to end; only in-game **presentation** remains.
+
+Plan for the remaining A work:
+1. Trigger: `TOL_HOST_MOVIE=1` starts the host movie when the game enters the movie stage (e.g. once
+   `MOVIE.MBS` has been read / the movie object `0xB66A80` is valid), at the SFD's frame rate.
+2. Pump: one decode per VBlank from the FFmpeg decoder into an RGBA frame buffer.
+3. Present: substitute the RGBA frame into the GS presentation path (`PreparedFrame`/`presentUpload` in
+   `src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`) while the movie is active, so the window shows the film
+   regardless of the broken guest Sofdec/VDEC path. Default off; the normal GS path stays unchanged.
