@@ -16516,3 +16516,50 @@ open/advance that produces `flags & 0x40000` (the VDEC/IPU + AFS feed), which is
 
 New diagnostic retained: `TOL_SLOT5=1` (read-only, env-gated) logs state writes for indexes 2/5/6, the first
 `app+0x9A0..0x9C0` block, and every index-5 read with its caller.
+
+### 212.18 Impact of the diagnostics, and the real Sofdec blocker + solution
+
+**What the 212.15-212.17 changes affected: nothing in gameplay.** Every change was a read-only, env-gated
+probe (`TOL_MOVIE_FLAGS`, `TOL_SLOT5`) plus `PS2_PROJECT_STATE.md`; `tol_overrides.cpp` grew by diagnostics
+only. Verified on a clean run (no diagnostic envs): the boot/logo cards still animate and render at their
+alpha, `[cardinit]` modes 1/2/3 run, frames differ frame-to-frame. Nothing regressed.
+
+**The real blocker is unchanged and is the CRI/Sofdec stream feed.** Measured state of the art:
+
+- The runtime already ships a complete **IPU MPEG-2 model** (`thirdparty/.../hw/ps2_ipu.cpp`, adapted from the
+  Grandia port) with `host_stream_open()` — an explicit hook to feed a real movie file into IPU_TO when the
+  IOP-side CRI reader does not exist.
+- The runtime also ships a working **FFmpeg MPEG-2 decoder** in `Kernel/Stubs/MPEG.cpp`
+  (`MpegFfmpegDecoder` -> `MpegDecodedFrame` RGBA, `writeDecodedFrameToGuest`), used by the `sceMpeg*` stubs.
+- Prior sessions (207.12-207.14) proved `TOL_IPU_HOST_STREAM` makes the guest consume **real MOVIE.AFS
+  bytes** (1.6-1.65M IPU FDEC commands), but the guest's Sofdec parser stalls before the picture decode
+  `0x128408` and nothing is presented (screen goes black). Re-verified today: with
+  `TOL_MOVIE_PUMP_FRAME=1 TOL_MOVIE_NODE_FRAME=1 TOL_IPU_HOST_STREAM=1` the screen is fully black.
+- The forced node-frame dispatch now also takes a bad indirect call: `FUN_00254AA8` dereferences object
+  `0x003CB3C`, whose vtable word is 0, so `jalr` lands on `0x40`. The same word is 0 in the reference, so this
+  is an artifact of the synthetic node dispatch's register state, not a missing init; it is on the forced
+  path only.
+- Under the *natural* app path the game's own read never starts: `FUN_0025FA60` waits on the Sofdec stream
+  state from `FUN_0024A548` (`flags & 0x20000`, `== 0x80000`, `& 0x40000`) and it is never ready, because the
+  CRI member read that fills the ring (`0x926100` / stream buffer `0x764800`) is IOP-side and not implemented
+  (DVCI opens `\AFS\MOVIE.AFS` but reads only the AFS header sector; `sceCdRead` never runs for a member).
+
+So the earliest missing transition is the **CRI/ADXF member read** (IOP side). `app+0x9B4` is not involved.
+
+**Solution options**
+
+A. **Native host-side movie playback (recommended).** When the port enters the movie state, decode
+   `data/CD/AFS/MOVIE.AFS` member 0 on the host and present the frames, bypassing the guest Sofdec/VDEC path
+   entirely. The decoder already exists (`MpegFfmpegDecoder`); the work is (1) a movie-state trigger, (2) a
+   host frame pump that decodes one RGBA frame per VBlank at the SFD's frame rate, (3) a presentation hook in
+   `sdlgpu_backend.cpp`/`gs_frontend.cpp` that blits the decoded frame over the GS image instead of the guest
+   framebuffer while the movie is active. Robust: independent of the broken CRI read and the guest's fragile
+   software decoder. Smallest blast radius on the *game* (no guest code touched); largest host feature.
+
+B. **Implement the IOP-side CRI/ADXF member read.** Wire a host-backed `sceCdRead`/ADXF for the
+   `\AFS\MOVIE.AFS` member (offset/size from the game's stream config at `0x4E8848..0x4E88B0`) so the game's
+   own Sofdec decoder completes and drives the IPU. Correct emulation and would also fix any other AFS
+   streaming asset, but is a larger IOP file-server + DMA-timing effort and keeps the fragile guest decoder.
+
+Recommendation: **A**, staged behind an env flag first (e.g. `TOL_HOST_MOVIE`) so the default path is
+unchanged, then promoted once the opening movie and title are verified. B is the long-term correctness goal.
