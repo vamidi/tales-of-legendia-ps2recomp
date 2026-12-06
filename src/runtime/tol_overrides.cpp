@@ -7550,6 +7550,60 @@ namespace
         }
     }
 
+    // Diagnostics for the app subsystem-state table at app+0x9A0 (slot 5 == app+0x9B4, the stream-readiness
+    // word). FUN_0026B520(app, index, value) is the setter; FUN_0026B6E8(app, index) the getter.
+    PS2Runtime::RecompiledFunction gSlotSetPrev = nullptr;
+    PS2Runtime::RecompiledFunction gSlotGetPrev = nullptr;
+    bool slot5Trace()
+    {
+        static const bool on = std::getenv("TOL_SLOT5") != nullptr;
+        return on;
+    }
+    void slotSetProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t app = GPR_U32(ctx, 4);
+        const uint32_t idx = GPR_U32(ctx, 5);
+        const uint32_t val = GPR_U32(ctx, 6);
+        const uint32_t ra = GPR_U32(ctx, 31);
+        static uint32_t sSetCalls = 0u;
+        if (slot5Trace())
+        {
+            ++sSetCalls;
+            if (idx == 5u || idx == 2u || idx == 6u || sSetCalls <= 40u)
+            {
+                std::fprintf(stderr, "[slot5] set #%u idx=%u val=%u ra=0x%08X\n", sSetCalls, idx, val, ra);
+            }
+        }
+        if (gSlotSetPrev != nullptr)
+        {
+            gSlotSetPrev(rdram, ctx, runtime);
+        }
+    }
+    void slotGetProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t app = GPR_U32(ctx, 4);
+        const uint32_t idx = GPR_U32(ctx, 5);
+        static bool sDumped = false;
+        if (slot5Trace() && idx == 5u && !sDumped && app >= 0x00100000u && app + 0x9C4u <= PS2_RAM_SIZE)
+        {
+            sDumped = true;
+            std::fprintf(stderr, "[slot5] block app+0x9A0:");
+            for (uint32_t i = 0u; i < 9u; ++i)
+            {
+                std::fprintf(stderr, " [%u]=%u", i, runtime->Load32(rdram, ctx, app + 0x9A0u + i * 4u));
+            }
+            std::fprintf(stderr, " (ra=0x%08X)\n", GPR_U32(ctx, 31));
+        }
+        if (gSlotGetPrev != nullptr)
+        {
+            gSlotGetPrev(rdram, ctx, runtime);
+        }
+        if (slot5Trace() && idx == 5u)
+        {
+            std::fprintf(stderr, "[slot5] get idx=5 -> %u ra=0x%08X\n", GPR_U32(ctx, 2), GPR_U32(ctx, 31));
+        }
+    }
+
     extern uint32_t gMovieObj; // defined with the 0x268570 probe below
 
     void movieFrameProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -8551,6 +8605,21 @@ namespace
                 runtime.replaceFunction(0x00262870u, &movieFrameUpdateProbe);
                 std::fprintf(stderr, "[mflags] probe installed on 0x00262870\n");
             }
+        }
+        if (std::getenv("TOL_SLOT5") != nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction s = runtime.lookupFunction(0x0026B520u))
+            {
+                gSlotSetPrev = s;
+                runtime.replaceFunction(0x0026B520u, &slotSetProbe);
+            }
+            if (PS2Runtime::RecompiledFunction g = runtime.lookupFunction(0x0026B6E8u))
+            {
+                gSlotGetPrev = g;
+                runtime.replaceFunction(0x0026B6E8u, &slotGetProbe);
+            }
+            std::fprintf(stderr, "[slot5] probes installed (set=%s get=%s)\n",
+                         gSlotSetPrev != nullptr ? "ok" : "NULL", gSlotGetPrev != nullptr ? "ok" : "NULL");
         }
         if (std::getenv("TOL_TRACE_MOVIE") != nullptr)
         {

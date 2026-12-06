@@ -16470,3 +16470,49 @@ port, so the read branch (and thus the whole `.SFD` feed) is skipped.
 Next target: the flag tested at `0x25FB70` / `0x25FB74` (`*(sp+4) & 0x40000`) and the `FUN_00260838` /
 `FUN_0024A548` early-outs at the top of `FUN_0025FA60` — whichever is 0 in the port is the last app-side gate
 before the movie data is read.
+
+### 212.17 `app+0x9B4` is not missing: the state block already matches; the real gate is the Sofdec stream-state word
+
+Tracing the `app+0x9A0` subsystem-state array (index 5 == `app+0x9B4`, the "stream readiness" word):
+
+- getter `FUN_0026B6E8(app,index)` = `*(app + 0x9A0 + index*4)`.
+- setter `FUN_0026B520(app,index,value)` stores only when `FUN_0026B5C0(app,index,value)` returns nonzero.
+  For index 5 / value 1 that guard is `FUN_26DE90(app,2) != 0`, i.e. **slot 2 (the movie subsystem) must be
+  registered** (`slot_i.vtable` at `app+0x1BEC+i*0x44`).
+- bulk `FUN_0026B3F8 -> FUN_0026B4B0 -> FUN_0026B520` for every app in the object list.
+
+New `TOL_SLOT5=1` probe (wraps `FUN_0026B520`/`FUN_0026B6E8`) measured the array `app+0x9A0 .. +0x9C0`:
+
+| index | 0 | 1 | 2 | 3 | 4 | **5** | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|---|
+| reference (PCSX2) | 0 | 1 | 1 | 1 | 1 | **1** | 1 | 1 | 0 |
+| port | 0 | 1 | 1 | 1 | 1 | **1** | 1 | 1 | 0 |
+
+So **`app+0x9B4 == 1` in the port too**, both with and without the `TOL_APP_*` forced envs (it is set naturally
+by the bulk init after slot 2 registers). The "reference=1, port=0" note in 212.13 is stale — do not set it; a
+write would be a no-op and forcing it would not change anything.
+
+`FUN_00261C10` (movie update) reads index 5 at `0x261C44` and the port returns 1, so that gate is open.
+
+**The surviving gate is one level deeper**, in `FUN_0025FA60`: it calls
+`FUN_0024A548(a1, a2, out=sp, out2=sp+4)` and only reaches the read/decode step
+(`jal FUN_0025FDA8` at `0x25FBA8`, then `FUN_00260108 -> FUN_00260600`) when that stream-state word passes:
+
+```
+0x25fac4  beqz v0                  ; FUN_0024A548 returned 0 => skip
+0x25fae4  and  v0, flags, 0x20000  ; sub-state
+0x25fb08  bne  flags, 0x80000      ; sub-state
+0x25fb4c  bnez flags               ; must be nonzero
+0x25fb70  and  v0, flags, 0x40000  ; bit 0x40000 must be set
+0x25fb98  ... -> 0x25FBA8 jal FUN_0025FDA8   (read chunk)
+```
+
+In the port those tests fail, so `FUN_0025FDA8`/`FUN_00260108`/`FUN_00260600` are never called and no `.SFD`
+bytes are read — exactly the 212.16 observation. `flags` is the Sofdec/CRI stream state derived from the decoder
+object, which stays idle because its stream was never opened/fed (decoder `+0x0C..+0x18` still zero).
+
+Conclusion: there is no missing transition at `app+0x9B4`; the earliest missing transition is the Sofdec stream
+open/advance that produces `flags & 0x40000` (the VDEC/IPU + AFS feed), which is the same root cause as 212.16.
+
+New diagnostic retained: `TOL_SLOT5=1` (read-only, env-gated) logs state writes for indexes 2/5/6, the first
+`app+0x9A0..0x9C0` block, and every index-5 read with its caller.
