@@ -16290,3 +16290,14 @@ and the movie slot state are set by the game itself and no forced state is neede
 
 Also note: Ghidra was not running for part of this trace (no instance); the analysis above was done on the
 generated dense corpus (`data/output_dense/FUN_..._0x....cpp`), which carries the full MIPS comments.
+
+Follow-up: `TOL_APP_INIT_OK=1` overrides `0x269958` (FUN_00269958, the method-3 init dispatch) and forces its
+return to 0. Measured: the init's real return in the port is **0x0039BC10** (a RAM pointer), which
+`FUN_00269578` treats as failure (`lVar4 != 0`) and therefore never registers the app. Forcing 0 makes
+`0x3BB28C = 0xB64A40` (verified by the `TOL_DUMP_MEM` dump at `0x259848`). So the earliest missing transition is
+an **ABI/return-value defect**: a subsystem init reached through the `FUN_0026DD48(app,3)` indirect dispatch
+returns a data pointer where the caller expects 0.
+
+The app loop still stops after two passes after registration, so `FUN_00268458`'s return is not the last gate;
+the registered vblank callback (`0x259480`/`0x259500`, registered via `FUN_001B7378(5/6)`) itself only fires
+twice. That is the next thing to trace.

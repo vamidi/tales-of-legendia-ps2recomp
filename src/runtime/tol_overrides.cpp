@@ -12961,6 +12961,40 @@ namespace tol
         std::fprintf(stderr, "[appstate] 0x00268570 state-1 promotion installed\n");
     }
 
+    // TOL_APP_INIT_OK=1 (diagnostic): FUN_00269578 (app create) registers the app only when FUN_00269958
+    // (init dispatch, method 3) returns 0. One subsystem init returns nonzero in the port and the app is
+    // never registered (0x3BB28C stays 0, so FUN_00268458 stops the per-frame loop after two passes).
+    // This forces the init call to report success so the registration happens; the subsystems that did
+    // run keep their effects (including the CRI stream open).
+    PS2Runtime::RecompiledFunction gAppInitPrev = nullptr;
+    void appInitProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (gAppInitPrev != nullptr)
+            gAppInitPrev(rdram, ctx, runtime);
+        if (std::getenv("TOL_APP_INIT_OK") != nullptr)
+        {
+            static uint32_t sForced = 0u;
+            if (++sForced <= 8u)
+                std::fprintf(stderr, "[appinit] 0x269958 forced success (was v0=0x%08X)\n",
+                             GPR_U32(ctx, 2));
+            SET_GPR_U32(ctx, 2, 0u);
+        }
+    }
+    void installAppInitOk(PS2Runtime &runtime)
+    {
+        if (std::getenv("TOL_APP_INIT_OK") == nullptr)
+            return;
+        PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00269958u);
+        if (prev == nullptr)
+        {
+            std::fprintf(stderr, "[appinit] 0x00269958 missing from the function table\n");
+            return;
+        }
+        gAppInitPrev = prev;
+        runtime.replaceFunction(0x00269958u, &appInitProbe);
+        std::fprintf(stderr, "[appinit] 0x00269958 success-forcing installed\n");
+    }
+
     void installOverrides(PS2Runtime &runtime)
     {
         // 0x0011F400 was overridden here as a "SIF command issuer". That reading was wrong: the registers it
@@ -12978,6 +13012,7 @@ namespace tol
         installCardSpriteProbe(runtime);
         installAppUnlock(runtime);
         installAppFrameState(runtime);
+        installAppInitOk(runtime);
         installSifRpcOverrides(runtime);
         installCriEndFunctionFix(runtime);
         installMovieFramePump(runtime);
