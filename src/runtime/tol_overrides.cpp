@@ -7482,6 +7482,56 @@ namespace
     // first call measured null, which is why the entry-only dump is not enough).
     PS2Runtime::RecompiledFunction gMovieFramePrev = nullptr;
 
+    // Diagnostic: FUN_00262870(app, in0, flags, in3) only reaches the picture-slot setup (FUN_00263008) and the
+    // draw (FUN_00264AE8) when `flags & 0x4C` is non-zero. `flags` is FUN_002620D8's second out-word, the
+    // CRI/Sofdec decoder state. Probe the entry argument so the port's decoder state can be compared with the
+    // reference (which draws at flags=4).
+    PS2Runtime::RecompiledFunction gMovieFrameUpdatePrev = nullptr;
+    void movieFrameUpdateProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static uint32_t sN = 0u;
+        ++sN;
+        if (std::getenv("TOL_MOVIE_FLAGS") != nullptr)
+        {
+            const uint32_t app = GPR_U32(ctx, 4);
+            uint32_t idx = 0xFFFFFFFFu, entry = 0u, e4 = 0u, e14 = 0u;
+            if (app >= 0x00100000u && app + 0x1C80u <= PS2_RAM_SIZE)
+            {
+                idx = runtime->Load32(rdram, ctx, app + 0x1C78u);
+                if (idx < 32u)
+                {
+                    const uint32_t rec = app + 0x1280u + idx * 0x74u;
+                    if (rec + 0x18u <= PS2_RAM_SIZE)
+                    {
+                        entry = runtime->Load32(rdram, ctx, rec);
+                        e4 = runtime->Load32(rdram, ctx, rec + 4u);
+                        e14 = runtime->Load32(rdram, ctx, rec + 0x14u);
+                    }
+                }
+            }
+            std::fprintf(stderr,
+                         "[mflags] #%u app=0x%08X arg0=0x%08X flags=0x%08X arg3=0x%08X gate=%u idx=%u entry=0x%08X "
+                         "e4=0x%08X e14=0x%08X\n",
+                         sN, app, GPR_U32(ctx, 5), GPR_U32(ctx, 6), GPR_U32(ctx, 7),
+                         (GPR_U32(ctx, 6) & 0x4Cu) != 0u ? 1u : 0u, idx, entry, e4, e14);
+            // The decoder object the channel slot points at (reference: 0x003B1998). Dump its leading words
+            // once so the port's decoder state can be compared with the reference dump.
+            if (sN <= 2u && e14 >= 0x00100000u && e14 + 0x28u <= PS2_RAM_SIZE)
+            {
+                std::fprintf(stderr, "[mflags] dec 0x%08X:", e14);
+                for (uint32_t i = 0u; i < 10u; ++i)
+                {
+                    std::fprintf(stderr, " %08X", runtime->Load32(rdram, ctx, e14 + i * 4u));
+                }
+                std::fprintf(stderr, "\n");
+            }
+        }
+        if (gMovieFrameUpdatePrev != nullptr)
+        {
+            gMovieFrameUpdatePrev(rdram, ctx, runtime);
+        }
+    }
+
     extern uint32_t gMovieObj; // defined with the 0x268570 probe below
 
     void movieFrameProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -8474,6 +8524,15 @@ namespace
         {
             gMovieFramePrev = frame;
             runtime.replaceFunction(0x00204ED0u, &movieFrameProbe);
+        }
+        if (std::getenv("TOL_MOVIE_FLAGS") != nullptr)
+        {
+            if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00262870u))
+            {
+                gMovieFrameUpdatePrev = f;
+                runtime.replaceFunction(0x00262870u, &movieFrameUpdateProbe);
+                std::fprintf(stderr, "[mflags] probe installed on 0x00262870\n");
+            }
         }
         if (std::getenv("TOL_TRACE_MOVIE") != nullptr)
         {

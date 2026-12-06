@@ -16339,3 +16339,75 @@ So the app loop now persists and the movie subsystem is stepped repeatedly. The 
 movie subsystem: its command queue/CRI parser (`FUN_002620D8` -> `FUN_0012C2D8`) produces no picture, so
 `FUN_00128408`/VDEC/FDEC still do not run. That is the decoder-entry problem from 212.11, now reached from a
 persistent app loop instead of a one-shot init.
+
+### 212.15 The exact movie gate: `flags & 0x4C` in `FUN_00262870`, and the idle CRI decoder
+
+The "no picture" symptom is not a draw failure. The app-side movie update chain is stepped, but every frame
+returns before the picture-slot setup and the draw. The gate is one word:
+
+```
+FUN_00262060 (movie update)
+  out0 = FUN_002620D8(app, &out0, &flags, &out3)      // CRI decoder state
+  if (out0 != 0) return;                              // status error
+  FUN_00262870(app, out0, flags, out3)
+```
+
+Inside `FUN_00262870` (`0x262870`), the picture-slot setup `FUN_00263008` (and then the draw `FUN_00264AE8`)
+is reached only past `0x2629e8`:
+
+```
+0x2629d4  v0 = s1 & 0x4C          // s1 = flags (a2)
+0x2629e8  beqz v0 -> 0x262a38     // flags & 0x4C == 0  => skip setup + draw
+0x2629f0  FUN_00262AF8
+0x262a0c  FUN_00263008            // sets movie_state+0x168 slot count, fills +0x160/+0x16C
+...       FUN_00264AE8            // the draw -> FUN_00267CA0 -> VDEC/IPU_FROM
+```
+
+Measured with a new probe (`TOL_MOVIE_FLAGS=1`, installed on `0x00262870`):
+
+| | reference (PCSX2, drawing frame) | port |
+|---|---|---|
+| `flags` (a2) | `0x00000004` | `0x00000000` (every call) |
+| `flags & 0x4C` | nonzero -> draw | 0 -> skip |
+| non-draw frame flags | `0x00000003` | `0x00000000` |
+
+So the port never sets bit `0x04`, the "data ready / playing" bit. `FUN_00263008`/`FUN_00264AE8` are never
+entered (confirmed: `TOL_TRACE_PC` shows `0x002620D8` x5, `0x00262870` x5, and **zero**
+`0x00263008`, `0x00263FC0`, `0x00264248`, `0x00264AE8`, `0x00266540`).
+
+**Where `flags` comes from.** `FUN_002620D8` writes the CRI/Sofdec decoder status into its second out-word
+(`0x2621ac: sw $v1, 0x0($s2)`, `v1 = *(sp+4)`). `sp+4` is filled by `FUN_0025C788 -> FUN_0025C7A0 ->
+FUN_0025CA58`, which does a virtual call on the movie channel's decoder object. The channel record is inline at
+`app+0x1280 + idx*0x74`, and the decoder pointer is at `+0x14`:
+
+| field | reference | port |
+|---|---|---|
+| `*(app+0x1C78)` (idx) | 1 | 1 |
+| `rec+0x00` | 5 | 5 |
+| `rec+0x04` | 1 | 1 |
+| `rec+0x14` (decoder) | `0x003B1998` | `0x003B1998` |
+
+So the channel slot and decoder object pointer match exactly. The decoder object itself
+(`0x003B1998`, vtable `0x003B1960`) is allocated with the same buffer (`+0x1C = 0x0063E1A0`,
+`+0x20 = 0x00060000`, `+0x24 = 0x800`), but its stream fields are still zero:
+
+| decoder field | reference | port |
+|---|---|---|
+| `+0x0C` | `0x0005FA75` | `0x00000000` |
+| `+0x10` | `0x0000058B` | `0x00060000` |
+| `+0x14` | `0x00008A3C` | `0x00000000` |
+| `+0x18` | `0x00008FC7` | `0x00000000` |
+| `+0x1C` | `0x0063E1A0` | `0x0063E1A0` |
+
+Those four fields are written only by the decoder's frame-advance method `FUN_001B55C0` (vtable[7],
+`0x1B5644`/`0x1B5658`/`0x1B56D0`/`0x1B56E4`), which the port *does* call (~40x per run) together with the
+rest of the vtable (`FUN_001B5260` reset, `FUN_001B52F8` set-params, `FUN_001B52A8` status, `FUN_001B4AD0`
+lock helper). The method's inner decode is a chain of `jalr` calls into the Sofdec/VDEC layer that produce no
+frame, so the stream fields never advance and the status stays 0.
+
+`DVCI` does find the archive (`DVCI: "\AFS\MOVIE.AFS" found.`; `data/MOVIE.AFS` = 893 MB, plus a
+`MOVIE.MBS` index), so the file is registered. The gap is the decoder's own decode step (VDEC/IPU_FROM),
+matching 212.11: the low-level picture decode still does not run.
+
+New diagnostic: `TOL_MOVIE_FLAGS=1` installs a probe on `FUN_00262870` that prints the status word, the gate
+result, the channel record and (first two calls) the decoder object words. It is read-only and env-gated.
