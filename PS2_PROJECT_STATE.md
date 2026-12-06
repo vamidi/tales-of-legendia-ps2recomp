@@ -16411,3 +16411,62 @@ matching 212.11: the low-level picture decode still does not run.
 
 New diagnostic: `TOL_MOVIE_FLAGS=1` installs a probe on `FUN_00262870` that prints the status word, the gate
 result, the channel record and (first two calls) the decoder object words. It is read-only and env-gated.
+
+### 212.16 `FUN_001B55C0` is the clock, not the decode; the `.SFD` read chain and where it stalls
+
+**`FUN_001B55C0` is not the decoder.** The native disassembly shows it is the ring-buffer clock/event
+synchronizer for the Sofdec object (`0x3B1998`):
+
+- `+0x1C` = ring base (`0x0063E1A0`), `+0x20` = ring size (`0x00060000`)
+- `+0x0C`,`+0x10`,`+0x14`,`+0x18` = two stream positions (absolute byte clock + modulo remainder into the ring)
+- `+0x28`,`+0x30` = per-stream event callbacks, `+0x3C` = object handed to them
+- It returns immediately at `0x1B55E0` when `*(s1+4) <= 0` or `0x1B55EC` when `*(s1) == 0` (no new data), so the
+  clock only advances when the caller supplies frames.
+
+The **actual feed** is `vtable[8] = entry_001B5468` (`0x1B5468`): it `memcpy`s staged bytes into
+`ring + ((pos - ring) mod size)`. Reference watchpoint on `0x63E1A0` lands in `FUN_00108F50` (memcpy) at
+`0x108F84` with `dst=0x63E1A0`, `src=0x0069E1B0`, `size=0x540`, `ra=0x001B550C` (inside `entry_001B5468`).
+
+The staging buffer `0x69E1B0` is filled one level up: watchpoint lands in memcpy with
+`src=0x0071194B`, `size=0x674`, `ra=0x0026069C` -> `FUN_00260600`. At entry (from reference registers)
+`FUN_00260600(app=0xB64A40, 1, dst=0x711FDE, size=0x7E2, off=0xAD64E)`: it reads a `0x7E2`-byte chunk at
+file offset `0xAD64E` into the DVD buffer and appends it. So the full chain is:
+
+```
+FUN_0025F880  (slot dispatch via FUN_0026DD48, ra=0x26DDB4)
+  -> FUN_0025F908 -> FUN_0025FA60
+       -> FUN_0025FDA8   (decode step; jal from FUN_0025FA60 at 0x25FBA8)
+            -> FUN_00260108   (read-stream wrapper, indirect callback, ra=0x25FED4)
+                 -> FUN_00260600   (read chunk: DVD buffer <- MOVIE.AFS)
+                 -> FUN_00249FA8   (memcpy wrapper)
+                      -> FUN_00108F50 (memcpy) -> staging 0x69E1B0 -> ring 0x63E1A0 (entry_001B5468)
+```
+
+`.SFD` archive layout (`data/CD/AFS/MOVIE.AFS`, magic `AFS\0`, 22 entries): entry 0 at `0x800`, size
+`60403712`, starts with an MPEG-PS pack header `00 00 01 BA 21 00 01 00 ...`. `MOVIE.MBS` (`data/CD/MBS`) is
+`88` bytes; DVCI reports all AFS archives found, including `\AFS\MOVIE.AFS`.
+
+**Proof the payload reaches the decoder in the reference:** the reference ring head
+`282446e2 ad802383 86de1120 ae86e159` was found verbatim inside `MOVIE.AFS` at offset `0x100ABC6`. So the
+reference decoder's buffer holds real archive bytes.
+
+**Proof it does NOT reach it in the port:** the port ring head `5FCB5FB9 EF5FDD00 136F015F ...` occurs
+nowhere in `MOVIE.AFS` (exhaustive scan of all 893 MB) — it is stale RAM recycled from another subsystem.
+And `TOL_TRACE_PC` shows the port runs only the leaves:
+
+| function | port calls |
+|---|---|
+| `FUN_0025F880` / `FUN_0025F908` / `FUN_0025FA60` | 5 each |
+| `FUN_0025FDA8` (decode step) | **0** |
+| `FUN_00260108` (read wrapper) | **0** |
+| `FUN_00260600` (chunk reader) | **0** |
+| `0x1B52F8` (set params) / `0x1B5468` (ring append) / `0x1B55C0` (clock) | 42 / 40 / 41 |
+
+So the port steps the low-level decoder objects but never calls the file-read branch. The stall is inside
+`FUN_0025FA60`: the `jal FUN_0025FDA8` at `0x25FBA8` is only reached when `*(sp+4) & 0x40000 != 0` (and after
+the earlier `FUN_00260838`/`FUN_0024A548`/`FUN_0025D548` guards). That movie substate flag is not set in the
+port, so the read branch (and thus the whole `.SFD` feed) is skipped.
+
+Next target: the flag tested at `0x25FB70` / `0x25FB74` (`*(sp+4) & 0x40000`) and the `FUN_00260838` /
+`FUN_0024A548` early-outs at the top of `FUN_0025FA60` — whichever is 0 in the port is the last app-side gate
+before the movie data is read.

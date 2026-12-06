@@ -7524,6 +7524,24 @@ namespace
                     std::fprintf(stderr, " %08X", runtime->Load32(rdram, ctx, e14 + i * 4u));
                 }
                 std::fprintf(stderr, "\n");
+                // +0x1C is the bitstream input buffer (reference: 0x0063E1A0). Dump its head and a coarse
+                // non-zero count so "no .SFD payload reached the decoder" is a measured fact, not a guess.
+                const uint32_t buf = runtime->Load32(rdram, ctx, e14 + 0x1Cu);
+                if (buf >= 0x00100000u && buf + 0x1000u <= PS2_RAM_SIZE)
+                {
+                    uint32_t nz = 0u;
+                    for (uint32_t i = 0u; i < 0x400u; ++i)
+                    {
+                        if (runtime->Load32(rdram, ctx, buf + i * 4u) != 0u)
+                            ++nz;
+                    }
+                    std::fprintf(stderr, "[mflags] buf 0x%08X nz=%u/1024:", buf, nz);
+                    for (uint32_t i = 0u; i < 8u; ++i)
+                    {
+                        std::fprintf(stderr, " %08X", runtime->Load32(rdram, ctx, buf + i * 4u));
+                    }
+                    std::fprintf(stderr, "\n");
+                }
             }
         }
         if (gMovieFrameUpdatePrev != nullptr)
