@@ -12931,6 +12931,16 @@ namespace tol
                         std::fprintf(stderr, "[appstate] app=0x%08X state 1 -> 2 (pending=%u)\n", app,
                                      runtime->Load32(rdram, ctx, app + 0x44u));
                 }
+                // FUN_0026B6E8(app,5) gates the movie subsystem update (FUN_00261C10). The reference's
+                // stream setup leaves app+0x9B4 = 1; the port's init dispatch never runs, so it is 0.
+                if (std::getenv("TOL_APP_SET_READY") != nullptr &&
+                    runtime->Load32(rdram, ctx, app + 0x9B4u) == 0u)
+                {
+                    runtime->Store32(rdram, ctx, app + 0x9B4u, 1u);
+                    static uint32_t sReady = 0u;
+                    if (++sReady <= 8u)
+                        std::fprintf(stderr, "[appstate] app=0x%08X +0x9B4 0 -> 1\n", app);
+                }
             }
         }
         if (gAppFramePrev != nullptr)

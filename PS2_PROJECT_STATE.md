@@ -16248,3 +16248,45 @@ Next, in order:
 
 Note: `TOL_WATCH_WRITE` only sees `PS2Runtime::Store32/64/128`; the normal generated path uses
 `FAST_WRITE32` directly, so it does not catch ordinary guest stores.
+
+### 212.13 app+0x9B4 traced: it is subsystem-state slot 5 in the app table at +0x9A0
+
+The table is an array of 32-bit subsystem states at `app+0x9A0`, indexed by resource/subsystem id:
+
+* getter: `FUN_0026B6E8(app, id) = *(app + id*4 + 0x9A0)` (index 5 = `app+0x9B4`);
+* setter: `FUN_0026B520(app, id, value) = app[id] = value` (lock + `sw value, 0x9A0(app + id*4)`);
+* bulk wrapper: `FUN_0026B3F8(id, value)` -> `FUN_0026B4B0(id, value)` -> setter for every registered app,
+  plus the global copy at `0x3BB088 + id*4`;
+* clears of index 5 are in `FUN_0026D8E0` (0x26D978 / 0x26D9C4) and `FUN_0026AF20` (0x26AF8C), all value 0;
+  the value 1 is set during the app's subsystem init, not once per frame.
+
+Reference (PCSX2, savestate in the movie): `0x3BB28C = 0xB64A40`, and `0xB653F0..0xB653FC` are all 1, so
+`app+0x9B4 = 1`. The slot is written once at setup (no writes during the movie), so the transition is in the
+app init.
+
+Port: during init `FUN_00269480 -> FUN_00269578 -> FUN_00269958(method 3) -> FUN_0026DD48(app,3)` reaches the
+movie subsystem - with the diagnostics below, `FUN_00265688` (movie init), `FUN_00267580` and
+`FUN_0012BED8` (CRI stream open, buffer 0x764800 / 0x13D800) all run - but the init dispatch aborts (a
+subsystem init returns nonzero / the registration is not completed), so `0x3BB28C` stays empty and the table
+slot is left 0.
+
+Diagnostic added (`TOL_APP_SET_READY=1`, with `TOL_APP_UNLOCK` + `TOL_APP_FORCE_STATE`): sets `app+0x9B4` to 1
+at the frame callback. Measured effect:
+
+* `FUN_00261C10` now enters its update path: `FUN_00262060` runs (was skipped when the slot was 0);
+* `FUN_00265688` / `FUN_00267580` / `FUN_0012BED8` run (stream opens);
+* the per-frame pump (`TOL_MOVIE_PUMP_FRAME`) now calls `FUN_00264AE8` every other vblank instead of returning
+  immediately.
+
+Still blocking the picture: `FUN_00264D68`'s slot gate. `FUN_00266540` uses `movie_state+0x168` as the slot
+count and `movie_state+0x16C` as the first 0xDC-byte slot; in the port the count is 0, so it returns null and
+`FUN_00267CA0`/`0x128408`/VDEC never run. The reference's savestate shows the same count 0 between frames, so
+the count is set around the decode call; the port has to reach the code that fills it (the `0x265688` init path
+is still aborting before the slot setup).
+
+So the earliest missing stream-readiness transition is the **app init registration** (`FUN_00269578`'s
+`FUN_00269958` dispatch completing without a failing subsystem) - once it completes, `app+0x9B4`, the app array
+and the movie slot state are set by the game itself and no forced state is needed.
+
+Also note: Ghidra was not running for part of this trace (no instance); the analysis above was done on the
+generated dense corpus (`data/output_dense/FUN_..._0x....cpp`), which carries the full MIPS comments.
