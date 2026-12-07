@@ -12916,6 +12916,7 @@ namespace tol
             bool open = false;
             bool eof = false;
             bool started = false;
+            bool cleared = false;
         };
 
         static std::uint32_t hostMovieLe32(const std::uint8_t *p)
@@ -13124,6 +13125,13 @@ namespace tol
                 if (!hostMovieDecodeOne(s))
                     break;
                 ++s.framesDecoded;
+            }
+            // At end of film, stop overriding so the guest renderer (title/menu) shows again.
+            if (s.eof && !s.cleared)
+            {
+                s.cleared = true;
+                tol_host_movie::clear();
+                std::fprintf(stderr, "[hostmovie] end of movie; returning to the guest renderer\n");
             }
         }
     } // namespace
