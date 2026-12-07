@@ -47,6 +47,15 @@ $env:TOL_GFX_SCREENSHOT_DIR="logs\shots"
 $env:TOL_GFX_SCREENSHOT_EVERY="1"
 ```
 
+The opening movie can be decoded on the host and presented over the (non-working) guest CRI/VDEC path:
+
+```powershell
+$env:TOL_HOST_MOVIE="1"        # decode data\CD\AFS\MOVIE.AFS member 0 with the bundled FFmpeg, present it
+```
+
+It starts when the game opens `MOVIE.MBS`; `TOL_HOST_MOVIE_NOW=1` starts it immediately (presentation
+test), and `TOL_HOST_MOVIE_FILE` overrides the archive. Default off — the guest renderer is untouched.
+
 Diagnostics (`TOL_TRACE_CARD`, `TOL_TRACE_CARDSPR`, `TOL_TRACE_IPU`, `TOL_TRACE_FADEYIELD`, …) and
 the reference PCSX2 probes under `tools/` are documented in `PS2_PROJECT_STATE.md`.
 

@@ -65,6 +65,54 @@ extern std::atomic<uint32_t> g_mpegDemuxThreadId;
 extern std::atomic<uint32_t> g_mpegGetPictureThreadId;
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Host-side movie frames (TOL_HOST_MOVIE). The runtime decodes MOVIE.AFS with FFmpeg and publishes RGBA
+// frames here; the presenter shows the newest one instead of the GS image while a movie is active. This is
+// the cleanest place to carry the frame across the runtime/backend boundary without touching the generated
+// corpus or the runtime headers. Thread-safe (the decoder runs on the EE host thread, the presenter on the
+// producer thread).
+namespace tol_host_movie
+{
+namespace
+{
+std::mutex gMutex;
+std::vector<uint8_t> gPixels;
+uint32_t gWidth = 0u;
+uint32_t gHeight = 0u;
+bool gActive = false;
+} // namespace
+
+void publish(const uint8_t *rgba, uint32_t width, uint32_t height)
+{
+    if (rgba == nullptr || width == 0u || height == 0u)
+        return;
+    std::lock_guard lock(gMutex);
+    gWidth = width;
+    gHeight = height;
+    gPixels.assign(rgba, rgba + static_cast<size_t>(width) * height * 4u);
+    gActive = true;
+}
+
+void clear()
+{
+    std::lock_guard lock(gMutex);
+    gActive = false;
+    gPixels.clear();
+    gWidth = gHeight = 0u;
+}
+
+bool copyFrame(uint32_t &width, uint32_t &height, std::vector<uint8_t> &out)
+{
+    std::lock_guard lock(gMutex);
+    if (!gActive || gPixels.empty())
+        return false;
+    width = gWidth;
+    height = gHeight;
+    out.assign(gPixels.begin(), gPixels.end());
+    return true;
+}
+} // namespace tol_host_movie
+
 namespace tol::gfx {
 
 namespace {
@@ -4026,6 +4074,29 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         m_impl->lastError.clear();
         m_impl->applyRequestedScale();
         m_impl->acquirePresentation(request, stage);
+        // TOL_HOST_MOVIE: while the host decoder has a frame, present it instead of the guest GS image.
+        // finishPresentation() still does the alpha fix and the upload (showHostPixels), so the window shows
+        // the film regardless of the broken guest Sofdec/VDEC path.
+        {
+            uint32_t movieW = 0u;
+            uint32_t movieH = 0u;
+            std::vector<uint8_t> moviePixels;
+            if (tol_host_movie::copyFrame(movieW, movieH, moviePixels))
+            {
+                stage.frame.pixels = std::move(moviePixels);
+                stage.frame.width = movieW;
+                stage.frame.height = movieH;
+                stage.frame.rowPitchBytes = movieW * 4u;
+                stage.frame.displayFbp = 0u;
+                stage.frame.sourceFbp = 0u;
+                stage.frame.usedPreferred = false;
+                stage.frame.mode = GSPresentationMode::HostPixels;
+                stage.haveFrame = true;
+                stage.native = false;
+                stage.download = false;
+                stage.dualCircuit = false;
+            }
+        }
         m_impl->finishPresentation(stage);
         if (!m_impl->lastError.empty())
             throw std::runtime_error(m_impl->lastError);

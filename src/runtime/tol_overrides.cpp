@@ -18,6 +18,24 @@
 #include <thread>
 #include <vector>
 
+#ifdef TOL_HAS_SDLGPU
+// TOL_HOST_MOVIE: host-side decode of MOVIE.AFS with the same FFmpeg the runtime already links. Frames are
+// published to the SDL-GPU backend (tol_host_movie::publish, defined in sdlgpu_backend.cpp) and presented in
+// place of the guest GS image while the movie is active. Decode only; the guest path is untouched.
+#include <algorithm>
+#include <cstdint>
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
+
+namespace tol_host_movie
+{
+void publish(const std::uint8_t *rgba, std::uint32_t width, std::uint32_t height);
+void clear();
+} // namespace tol_host_movie
+#endif
+
 // Host-level scheduler counters, defined in EeScheduler.cpp at global scope. Reading them from a probe
 // distinguishes "the guest thread is still being entered" from "the executor loop stopped turning".
 extern std::atomic<uint64_t> g_eeRunLoopIterations;
@@ -68,6 +86,10 @@ extern std::atomic<uint64_t> g_tolMemsetBytes;
 
 namespace
 {
+    // TOL_HOST_MOVIE: set when the game opens its movie index (MOVIE.MBS). That is the reliable "the opening
+    // movie is starting" signal for the host decoder/presenter below (the guest's own CRI read never runs).
+    std::atomic<bool> gHostMovieRequested{false};
+
     // Shared timeline counters. Every probe stamps these, so submits, polls and frames sit on one axis.
     uint32_t gFrameTicks = 0u;
     // Cross-probe counters (see loaderStepProbe / fadeProbe / the [tcb4] sample in orderDispAProbe).
@@ -495,6 +517,8 @@ namespace
                     break;
                 guestPath.push_back(static_cast<char>(byte));
             }
+            if (guestPath.find("MOVIE.MBS") != std::string::npos)
+                gHostMovieRequested.store(true, std::memory_order_relaxed);
             const std::string hostPath = guestPath.empty() ? std::string() : translatePs2Path(guestPath.c_str());
             std::FILE *stream = hostPath.empty() ? nullptr : std::fopen(hostPath.c_str(), "rb");
             if (stream != nullptr)
@@ -12758,6 +12782,353 @@ namespace tol
         }
     }
 
+#ifdef TOL_HAS_SDLGPU
+    // TOL_HOST_MOVIE: decode the opening movie (MOVIE.AFS member 0) on the host and hand RGBA frames to the
+    // presenter (tol_host_movie::publish in sdlgpu_backend.cpp). The guest's CRI/Sofdec reader never runs in
+    // this port, so this is the reliable path. Decode only; the guest path is untouched.
+    namespace
+    {
+        // Dynamic FFmpeg. The prebuilt import libs do not resolve under lld-link in this target, so the player
+        // resolves the handful of av* entry points from the staged DLLs at runtime. The headers only provide
+        // types and constants; no FFmpeg symbol is referenced from this translation unit.
+        struct AvDyn
+        {
+            HMODULE avutil = nullptr;
+            HMODULE avcodec = nullptr;
+            HMODULE avformat = nullptr;
+            HMODULE swscale = nullptr;
+            decltype(&av_malloc) p_av_malloc = nullptr;
+            decltype(&av_frame_alloc) p_av_frame_alloc = nullptr;
+            decltype(&av_packet_alloc) p_av_packet_alloc = nullptr;
+            decltype(&av_packet_unref) p_av_packet_unref = nullptr;
+            decltype(&avformat_alloc_context) p_avformat_alloc_context = nullptr;
+            decltype(&avio_alloc_context) p_avio_alloc_context = nullptr;
+            decltype(&avformat_open_input) p_avformat_open_input = nullptr;
+            decltype(&avformat_find_stream_info) p_avformat_find_stream_info = nullptr;
+            decltype(&av_read_frame) p_av_read_frame = nullptr;
+            decltype(&avcodec_find_decoder) p_avcodec_find_decoder = nullptr;
+            decltype(&avcodec_alloc_context3) p_avcodec_alloc_context3 = nullptr;
+            decltype(&avcodec_parameters_to_context) p_avcodec_parameters_to_context = nullptr;
+            decltype(&avcodec_open2) p_avcodec_open2 = nullptr;
+            decltype(&avcodec_send_packet) p_avcodec_send_packet = nullptr;
+            decltype(&avcodec_receive_frame) p_avcodec_receive_frame = nullptr;
+            decltype(&sws_getContext) p_sws_getContext = nullptr;
+            decltype(&sws_scale) p_sws_scale = nullptr;
+            decltype(&sws_freeContext) p_sws_freeContext = nullptr;
+            bool ready = false;
+
+            bool load()
+            {
+                if (ready)
+                    return true;
+                // Load from the executable's own directory explicitly: tol is launched with a different
+                // working directory and the default search does not always include the app dir here.
+                char exePath[MAX_PATH] = {};
+                GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+                std::string exeDir(exePath);
+                const std::size_t slash = exeDir.find_last_of("\\/");
+                if (slash != std::string::npos)
+                    exeDir.resize(slash);
+                auto open = [&exeDir](const char *a, const char *b) -> HMODULE {
+                    const std::string pa = exeDir.empty() ? std::string(a) : exeDir + "\\" + a;
+                    HMODULE h = LoadLibraryA(pa.c_str());
+                    if (h == nullptr && b != nullptr)
+                    {
+                        const std::string pb = exeDir.empty() ? std::string(b) : exeDir + "\\" + b;
+                        h = LoadLibraryA(pb.c_str());
+                    }
+                    if (h == nullptr)
+                        std::fprintf(stderr, "[hostmovie] LoadLibrary %s failed err=%lu (exeDir '%s')\n", a,
+                                     static_cast<unsigned long>(GetLastError()), exeDir.c_str());
+                    return h;
+                };
+                avutil = open("avutil-59.dll", "avutil.dll");
+                avcodec = open("avcodec-61.dll", "avcodec.dll");
+                avformat = open("avformat-61.dll", "avformat.dll");
+                swscale = open("swscale-8.dll", "swscale.dll");
+                if (avutil == nullptr || avcodec == nullptr || avformat == nullptr || swscale == nullptr)
+                    return false;
+                auto get = [](HMODULE m, const char *n) -> void * {
+                    return m != nullptr ? reinterpret_cast<void *>(GetProcAddress(m, n)) : nullptr;
+                };
+                p_av_malloc = reinterpret_cast<decltype(p_av_malloc)>(get(avutil, "av_malloc"));
+                p_av_frame_alloc = reinterpret_cast<decltype(p_av_frame_alloc)>(get(avutil, "av_frame_alloc"));
+                p_av_packet_alloc = reinterpret_cast<decltype(p_av_packet_alloc)>(get(avcodec, "av_packet_alloc"));
+                p_av_packet_unref = reinterpret_cast<decltype(p_av_packet_unref)>(get(avcodec, "av_packet_unref"));
+                p_avformat_alloc_context = reinterpret_cast<decltype(p_avformat_alloc_context)>(
+                    get(avformat, "avformat_alloc_context"));
+                p_avio_alloc_context =
+                    reinterpret_cast<decltype(p_avio_alloc_context)>(get(avformat, "avio_alloc_context"));
+                p_avformat_open_input =
+                    reinterpret_cast<decltype(p_avformat_open_input)>(get(avformat, "avformat_open_input"));
+                p_avformat_find_stream_info = reinterpret_cast<decltype(p_avformat_find_stream_info)>(
+                    get(avformat, "avformat_find_stream_info"));
+                p_av_read_frame = reinterpret_cast<decltype(p_av_read_frame)>(get(avformat, "av_read_frame"));
+                p_avcodec_find_decoder =
+                    reinterpret_cast<decltype(p_avcodec_find_decoder)>(get(avcodec, "avcodec_find_decoder"));
+                p_avcodec_alloc_context3 = reinterpret_cast<decltype(p_avcodec_alloc_context3)>(
+                    get(avcodec, "avcodec_alloc_context3"));
+                p_avcodec_parameters_to_context = reinterpret_cast<decltype(p_avcodec_parameters_to_context)>(
+                    get(avcodec, "avcodec_parameters_to_context"));
+                p_avcodec_open2 = reinterpret_cast<decltype(p_avcodec_open2)>(get(avcodec, "avcodec_open2"));
+                p_avcodec_send_packet =
+                    reinterpret_cast<decltype(p_avcodec_send_packet)>(get(avcodec, "avcodec_send_packet"));
+                p_avcodec_receive_frame =
+                    reinterpret_cast<decltype(p_avcodec_receive_frame)>(get(avcodec, "avcodec_receive_frame"));
+                p_sws_getContext = reinterpret_cast<decltype(p_sws_getContext)>(get(swscale, "sws_getContext"));
+                p_sws_scale = reinterpret_cast<decltype(p_sws_scale)>(get(swscale, "sws_scale"));
+                p_sws_freeContext = reinterpret_cast<decltype(p_sws_freeContext)>(get(swscale, "sws_freeContext"));
+                ready = p_av_malloc && p_av_frame_alloc && p_av_packet_alloc && p_av_packet_unref &&
+                        p_avformat_alloc_context && p_avio_alloc_context && p_avformat_open_input &&
+                        p_avformat_find_stream_info && p_av_read_frame && p_avcodec_find_decoder &&
+                        p_avcodec_alloc_context3 && p_avcodec_parameters_to_context && p_avcodec_open2 &&
+                        p_avcodec_send_packet && p_avcodec_receive_frame && p_sws_getContext && p_sws_scale &&
+                        p_sws_freeContext;
+                if (!ready)
+                    std::fprintf(stderr,
+                                 "[hostmovie] proc load av_malloc=%d frame_alloc=%d open_input=%d "
+                                 "find_decoder=%d open2=%d sws_get=%d\n",
+                                 p_av_malloc != nullptr, p_av_frame_alloc != nullptr,
+                                 p_avformat_open_input != nullptr, p_avcodec_find_decoder != nullptr,
+                                 p_avcodec_open2 != nullptr, p_sws_getContext != nullptr);
+                return ready;
+            }
+        };
+        static AvDyn gAv;
+
+        struct HostMovieState
+        {
+            AVFormatContext *fmt = nullptr;
+            AVCodecContext *dec = nullptr;
+            SwsContext *sws = nullptr;
+            AVFrame *frame = nullptr;
+            AVPacket *packet = nullptr;
+            std::uint8_t *rgba = nullptr;
+            std::FILE *file = nullptr;
+            std::uint64_t base = 0u;
+            std::uint64_t size = 0u;
+            std::uint64_t pos = 0u;
+            int videoIndex = -1;
+            int rgbaW = 0;
+            int rgbaH = 0;
+            double fps = 30.0;
+            std::uint64_t framesDecoded = 0u;
+            bool open = false;
+            bool eof = false;
+            bool started = false;
+        };
+
+        static std::uint32_t hostMovieLe32(const std::uint8_t *p)
+        {
+            return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+                   (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+        }
+
+        static int hostMovieRead(void *opaque, std::uint8_t *buf, int bufSize)
+        {
+            auto *s = static_cast<HostMovieState *>(opaque);
+            if (s->pos >= s->size)
+                return AVERROR_EOF;
+            const int n = static_cast<int>(
+                std::min<std::uint64_t>(static_cast<std::uint64_t>(bufSize), s->size - s->pos));
+            if (std::fseek(s->file, static_cast<long>(s->base + s->pos), SEEK_SET) != 0)
+                return AVERROR_EOF;
+            const std::size_t r = std::fread(buf, 1, static_cast<std::size_t>(n), s->file);
+            s->pos += r;
+            return static_cast<int>(r);
+        }
+
+        static std::int64_t hostMovieSeek(void *opaque, std::int64_t offset, int whence)
+        {
+            auto *s = static_cast<HostMovieState *>(opaque);
+            if (whence == AVSEEK_SIZE)
+                return static_cast<std::int64_t>(s->size);
+            std::int64_t np = 0;
+            if (whence == SEEK_SET)
+                np = offset;
+            else if (whence == SEEK_CUR)
+                np = static_cast<std::int64_t>(s->pos) + offset;
+            else if (whence == SEEK_END)
+                np = static_cast<std::int64_t>(s->size) + offset;
+            else
+                return -1;
+            if (np < 0)
+                np = 0;
+            if (static_cast<std::uint64_t>(np) > s->size)
+                np = static_cast<std::int64_t>(s->size);
+            s->pos = static_cast<std::uint64_t>(np);
+            return np;
+        }
+
+        static bool hostMovieOpen(HostMovieState &s)
+        {
+            const char *path = std::getenv("TOL_HOST_MOVIE_FILE");
+            if (path == nullptr || *path == '\0')
+                path = "data/CD/AFS/MOVIE.AFS";
+            s.file = std::fopen(path, "rb");
+            if (s.file == nullptr)
+            {
+                std::fprintf(stderr, "[hostmovie] cannot open %s\n", path);
+                return false;
+            }
+            std::uint8_t hdr[16] = {};
+            if (std::fread(hdr, 1, 16, s.file) != 16 || std::memcmp(hdr, "AFS\0", 4) != 0)
+            {
+                std::fprintf(stderr, "[hostmovie] %s is not an AFS archive\n", path);
+                return false;
+            }
+            s.base = hostMovieLe32(hdr + 8);   // member 0 offset
+            s.size = hostMovieLe32(hdr + 12);  // member 0 size
+            s.pos = 0;
+            std::fseek(s.file, 0, SEEK_SET);
+
+            if (!gAv.load())
+            {
+                std::fprintf(stderr, "[hostmovie] FFmpeg DLLs not found\n");
+                return false;
+            }
+            auto *iobuf = static_cast<unsigned char *>(gAv.p_av_malloc(1u << 15));
+            AVIOContext *avio = gAv.p_avio_alloc_context(iobuf, 1 << 15, 0, &s, hostMovieRead, nullptr, hostMovieSeek);
+            if (avio == nullptr)
+                return false;
+            s.fmt = gAv.p_avformat_alloc_context();
+            if (s.fmt == nullptr)
+                return false;
+            s.fmt->pb = avio;
+            s.fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+            if (gAv.p_avformat_open_input(&s.fmt, nullptr, nullptr, nullptr) < 0)
+            {
+                std::fprintf(stderr, "[hostmovie] avformat_open_input failed\n");
+                return false;
+            }
+            if (gAv.p_avformat_find_stream_info(s.fmt, nullptr) < 0)
+                return false;
+            for (unsigned i = 0; i < s.fmt->nb_streams; ++i)
+            {
+                if (s.fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
+                {
+                    s.videoIndex = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (s.videoIndex < 0)
+                return false;
+            AVStream *videoStream = s.fmt->streams[s.videoIndex];
+            {
+                const AVRational fr = videoStream->avg_frame_rate.num ? videoStream->avg_frame_rate
+                                                                     : videoStream->r_frame_rate;
+                const double f = av_q2d(fr);
+                if (f > 1.0 && f < 240.0)
+                    s.fps = f;
+            }
+            AVCodecParameters *par = videoStream->codecpar;
+            const AVCodec *codec = gAv.p_avcodec_find_decoder(par->codec_id);
+            if (codec == nullptr)
+                return false;
+            s.dec = gAv.p_avcodec_alloc_context3(codec);
+            if (s.dec == nullptr || gAv.p_avcodec_parameters_to_context(s.dec, par) < 0 ||
+                gAv.p_avcodec_open2(s.dec, codec, nullptr) < 0)
+                return false;
+            s.packet = gAv.p_av_packet_alloc();
+            s.frame = gAv.p_av_frame_alloc();
+            s.open = s.packet != nullptr && s.frame != nullptr;
+            std::fprintf(stderr, "[hostmovie] %s member0 off=0x%llX size=%llu codec=%s %dx%d\n", path,
+                         static_cast<unsigned long long>(s.base), static_cast<unsigned long long>(s.size),
+                         codec->name != nullptr ? codec->name : "?", par->width, par->height);
+            return s.open;
+        }
+
+        static void hostMoviePublishRgba(HostMovieState &s)
+        {
+            const int w = s.frame->width;
+            const int h = s.frame->height;
+            if (w <= 0 || h <= 0)
+                return;
+            if (s.sws == nullptr || s.rgbaW != w || s.rgbaH != h)
+            {
+                if (s.sws != nullptr)
+                    gAv.p_sws_freeContext(s.sws);
+                s.sws = gAv.p_sws_getContext(w, h, static_cast<AVPixelFormat>(s.frame->format), w, h,
+                                             AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                s.rgbaW = w;
+                s.rgbaH = h;
+                if (s.rgba == nullptr)
+                    s.rgba = static_cast<std::uint8_t *>(
+                        gAv.p_av_malloc(static_cast<std::size_t>(w) * h * 4u + 64u));
+            }
+            if (s.sws == nullptr || s.rgba == nullptr)
+                return;
+            std::uint8_t *dst[4] = {s.rgba, nullptr, nullptr, nullptr};
+            int dstStride[4] = {w * 4, 0, 0, 0};
+            gAv.p_sws_scale(s.sws, s.frame->data, s.frame->linesize, 0, h, dst, dstStride);
+            tol_host_movie::publish(s.rgba, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+        }
+
+        static bool hostMovieDecodeOne(HostMovieState &s)
+        {
+            for (;;)
+            {
+                const int ret = gAv.p_avcodec_receive_frame(s.dec, s.frame);
+                if (ret == 0)
+                {
+                    hostMoviePublishRgba(s);
+                    return true;
+                }
+                if (ret == AVERROR(EAGAIN))
+                {
+                    if (gAv.p_av_read_frame(s.fmt, s.packet) < 0)
+                    {
+                        s.eof = true;
+                        return false;
+                    }
+                    if (s.packet->stream_index == s.videoIndex)
+                        gAv.p_avcodec_send_packet(s.dec, s.packet);
+                    gAv.p_av_packet_unref(s.packet);
+                    continue;
+                }
+                s.eof = true;
+                return false;
+            }
+        }
+
+        static void hostMovieTick()
+        {
+            static HostMovieState s;
+            static std::chrono::steady_clock::time_point sStart{};
+            if (std::getenv("TOL_HOST_MOVIE") == nullptr)
+                return;
+            // Start on the movie-start signal, or immediately with TOL_HOST_MOVIE_NOW=1 (presentation test).
+            if (!s.started)
+            {
+                static const bool sNow = std::getenv("TOL_HOST_MOVIE_NOW") != nullptr;
+                if (!sNow && !gHostMovieRequested.load(std::memory_order_relaxed))
+                    return;
+                if (!hostMovieOpen(s))
+                {
+                    std::fprintf(stderr, "[hostmovie] decode open failed; disabling\n");
+                    return;
+                }
+                s.started = true;
+                sStart = std::chrono::steady_clock::now();
+            }
+            if (!s.open || s.eof)
+                return;
+            // Pace to the wall clock: guest VBlanks are ~1/s here, so decode forward to the frame that should
+            // be on screen now (and publish the newest). The film then plays at real speed.
+            const double elapsed =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
+            const std::uint64_t target = static_cast<std::uint64_t>(elapsed * s.fps);
+            int budget = 400;
+            while (s.framesDecoded < target && budget-- > 0)
+            {
+                if (!hostMovieDecodeOne(s))
+                    break;
+                ++s.framesDecoded;
+            }
+        }
+    } // namespace
+#endif // TOL_HAS_SDLGPU
+
     // TOL_MOVIE_PUMP_FRAME: drive the movie update 0x264AE8 from the scheduler's per-VBlank hook instead
     // of the 0x204ED0 wait node (which only runs once). TOL_MOVIE_NODE_FRAME additionally dispatches the
     // reference movie-phase node itself (0x206310(a0=0x63D890), vtable 0x3D47D0 slot +0xC) every frame,
@@ -12766,7 +13137,8 @@ namespace tol
     {
         const bool moviePump = std::getenv("TOL_MOVIE_PUMP_FRAME") != nullptr;
         const bool appPump = std::getenv("TOL_APP_PUMP_FRAME") != nullptr;
-        if (!moviePump && !appPump)
+        const bool hostMovie = std::getenv("TOL_HOST_MOVIE") != nullptr;
+        if (!moviePump && !appPump && !hostMovie)
             return;
         const bool nodeEveryFrame = std::getenv("TOL_MOVIE_NODE_FRAME") != nullptr;
         static uint32_t sNodeFrame = 0u;
@@ -12775,6 +13147,10 @@ namespace tol
         runtime.eeScheduler().setHostFrameCallback([&runtime, nodeEveryFrame, moviePump, appPump]() {
             uint8_t *rdram = runtime.memory().getRDRAM();
             R5900Context *ctx = &runtime.cpu();
+#ifdef TOL_HAS_SDLGPU
+            // TOL_HOST_MOVIE: decode/present the opening movie every VBlank, even while the guest is busy.
+            hostMovieTick();
+#endif
             if (moviePump)
                 moviePumpBootstrap(runtime, rdram, ctx);
             const uint32_t pc = ctx->pc;

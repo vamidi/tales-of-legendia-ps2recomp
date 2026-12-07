@@ -16611,3 +16611,42 @@ Plan for the remaining A work:
 3. Present: substitute the RGBA frame into the GS presentation path (`PreparedFrame`/`presentUpload` in
    `src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`) while the movie is active, so the window shows the film
    regardless of the broken guest Sofdec/VDEC path. Default off; the normal GS path stays unchanged.
+
+### 212.21 Option A built: TOL_HOST_MOVIE decodes and presents the opening movie in-game
+
+Implemented and verified the native host-side movie player, behind `TOL_HOST_MOVIE=1` (default off; the
+guest renderer is untouched).
+
+**Decode** (`src/runtime/tol_overrides.cpp`): opens `data/CD/AFS/MOVIE.AFS`, reads the AFS table, and decodes
+member 0 (offset `0x800`, size `60,403,712`, MPEG-PS) through a custom `AVIOContext` limited to that member.
+Frames are converted to RGBA with `sws_scale`. The prebuilt FFmpeg *import* libs do not resolve under
+lld-link in this target, so the handful of `av*` entry points are resolved with `LoadLibrary` from the
+executable's own directory (`avutil-59.dll`, `avcodec-61.dll`, `avformat-61.dll`, `swscale-8.dll`;
+`av_packet_alloc`/`av_packet_unref` live in `avcodec`, not `avutil`). Playback is paced by the **wall clock**
+(guest VBlanks run at ~1/s in this port): each tick decodes forward to `elapsed * fps` and publishes the
+newest frame, so the film plays at real speed.
+
+**Presentation** (`src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`): the decoder publishes into `tol_host_movie`
+(a small mutex-guarded RGBA buffer). `PreparePresentation` substitutes that frame (`HostPixels`) for the GS
+image before `finishPresentation`, which already uploads via `showHostPixels()`; nothing else changes.
+
+**Trigger**: `TOL_MOVIE.MBS` open is detected in the ioman hook (`gHostMovieRequested`), so the movie starts
+exactly when the game starts its movie. `TOL_HOST_MOVIE_NOW=1` starts it at the first frame (presentation
+test); `TOL_HOST_MOVIE_FILE` overrides the archive path.
+
+**Build**: `src/runtime/CMakeLists.txt` adds only the FFmpeg include directory (from `PS2X_FFMPEG_BIN_DIR`);
+the import libs are already on the link line via `ps2_runtime`. Do **not** re-link the `ffmpeg` target to
+`tol`: that reorders `user32` ahead of `raylib` and trips the `duplicate symbol: CloseWindow` clash
+(raylib defines `CloseWindow`, Win32 imports it).
+
+**Verified**
+- `TOL_HOST_MOVIE=1 TOL_HOST_MOVIE_NOW=1`: log `[hostmovie] data/CD/AFS/MOVIE.AFS member0 off=0x800
+  size=60403712 codec=mpeg2video 640x320`; screenshots are 640x320 and show the genuine opening (the
+  two-figure light scene, then the characters).
+- `TOL_HOST_MOVIE=1` alone (natural flow, no forced node dispatch): the trigger fires on `MOVIE.MBS`, frames
+  640x320, an in-game frame shows a character in a forest; run is PASS, no crash.
+- Default (no `TOL_HOST_MOVIE`): the guest image is presented unchanged (observed the game's "NOW LOADING"
+  screen at 1024x896); the injection is inert when no frame is published.
+
+The forced `TOL_MOVIE_NODE_FRAME` path still crashes at `0x3A001C` (pre-existing bad indirect call, 212.19),
+but the host player no longer needs it: the natural `MOVIE.MBS` trigger works.

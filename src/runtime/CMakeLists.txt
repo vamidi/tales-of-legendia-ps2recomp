@@ -147,6 +147,15 @@ if(TOL_LINK_GENERATED)
     endif()
 
     target_link_libraries(tol PRIVATE ${TOL_GENERATED_TARGETS} ps2_runtime)
+    # Direct FFmpeg *headers* for the host-side movie player (TOL_HOST_MOVIE). The import libs are already on
+    # the link line (ps2_runtime pulls them); only the include dir is missing here. Linking the ffmpeg target
+    # again would reorder user32 ahead of raylib and trigger the raylib-vs-Win32 `CloseWindow` duplicate.
+    if(PS2X_FFMPEG_BIN_DIR)
+        get_filename_component(_tol_ffmpeg_root "${PS2X_FFMPEG_BIN_DIR}/.." ABSOLUTE)
+        if(EXISTS "${_tol_ffmpeg_root}/include/libavcodec/avcodec.h")
+            target_include_directories(tol PRIVATE "${_tol_ffmpeg_root}/include")
+        endif()
+    endif()
     target_compile_definitions(tol PRIVATE TOL_LINK_GENERATED=1)
     # On Windows the runtime's FFmpeg is DLLs; the launcher starts tol.exe from
     # this build folder, so they go beside it. Elsewhere this does nothing.
