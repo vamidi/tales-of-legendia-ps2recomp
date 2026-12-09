@@ -55,17 +55,34 @@ namespace
         return true;
     }
 
-    // The size the player left the window at, or 4:3 at most of the desktop.
+    // The window is always 16:9 (the mainstream widescreen shape), sized from the player's last width or
+    // most of the desktop. A saved size that is not 16:9 (or a fresh install) is snapped to 16:9.
     std::pair<uint32_t, uint32_t> initialWindowSize(const tol::ui::Settings &settings)
     {
-        if (settings.windowWidth >= 320 && settings.windowHeight >= 240)
-        {
-            return {static_cast<uint32_t>(settings.windowWidth), static_cast<uint32_t>(settings.windowHeight)};
-        }
         SDL_Rect usable{0, 0, 1280, 960};
         SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable);
-        const uint32_t height = static_cast<uint32_t>(std::max(448.0f, usable.h * 0.8f));
-        return {height * 4u / 3u, height};
+        const uint32_t maxW = static_cast<uint32_t>(std::max(usable.w, 320));
+        const uint32_t maxH = static_cast<uint32_t>(std::max(usable.h, 240));
+        uint32_t width = (settings.windowWidth >= 320)
+                             ? static_cast<uint32_t>(settings.windowWidth)
+                             : static_cast<uint32_t>(std::max(448.0f, usable.h * 0.8f)) * 16u / 9u;
+        uint32_t height = width * 9u / 16u;
+        if (width > maxW)
+        {
+            width = maxW;
+            height = width * 9u / 16u;
+        }
+        if (height > maxH)
+        {
+            height = maxH;
+            width = height * 16u / 9u;
+        }
+        if (height < 240u)
+        {
+            height = 240u;
+            width = height * 16u / 9u;
+        }
+        return {width, height};
     }
 
     std::unique_ptr<tol::ui::Overlay> createMenu(PS2Runtime &runtime, tol::gfx::SdlGpuBackend &backend,

@@ -4310,14 +4310,14 @@ bool SdlGpuBackend::openWindow(const char *title, uint32_t width, uint32_t heigh
         return true;
 
     if (width == 0u || height == 0u) {
-        // 4:3, at the largest whole multiple of the GS height that leaves
+        // 16:9 (the mainstream widescreen shape), at the largest whole multiple of the GS height that leaves
         // room on the desktop.
         SDL_Rect usable{0, 0, 1280, 960};
         SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable);
         const uint32_t multiple = std::max<uint32_t>(
             1u, static_cast<uint32_t>(usable.h * 0.85 / 448.0));
         height = 448u * multiple;
-        width = height * 4u / 3u;
+        width = height * 16u / 9u;
     }
     // High pixel density: on a scaled desktop the swapchain is then as many
     // pixels as the window covers, rather than its logical size stretched by

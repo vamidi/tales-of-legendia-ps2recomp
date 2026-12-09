@@ -13119,6 +13119,27 @@ namespace tol
             const double elapsed =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
             const std::uint64_t target = static_cast<std::uint64_t>(elapsed * s.fps);
+            // Slowness probe: how often the host frame callback actually runs, and whether the decoder keeps
+            // up with the wall clock. ticks/s is the effective movie update rate.
+            static auto sLastLog = std::chrono::steady_clock::now();
+            static std::uint64_t sTicks = 0u;
+            static std::uint64_t sLastTicks = 0u;
+            ++sTicks;
+            {
+                const auto now2 = std::chrono::steady_clock::now();
+                const double interval = std::chrono::duration<double>(now2 - sLastLog).count();
+                if (interval >= 1.0)
+                {
+                    sLastLog = now2;
+                    const std::uint64_t dt = sTicks - sLastTicks;
+                    sLastTicks = sTicks;
+                    std::fprintf(stderr,
+                                 "[hostmovie] t=%.2fs target=%llu decoded=%llu dt=%llu/s fps=%.2f\n",
+                                 elapsed, static_cast<unsigned long long>(target),
+                                 static_cast<unsigned long long>(s.framesDecoded),
+                                 static_cast<unsigned long long>(dt), s.fps);
+                }
+            }
             int budget = 400;
             while (s.framesDecoded < target && budget-- > 0)
             {

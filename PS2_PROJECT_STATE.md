@@ -16650,3 +16650,35 @@ the import libs are already on the link line via `ps2_runtime`. Do **not** re-li
 
 The forced `TOL_MOVIE_NODE_FRAME` path still crashes at `0x3A001C` (pre-existing bad indirect call, 212.19),
 but the host player no longer needs it: the natural `MOVIE.MBS` trigger works.
+
+### 212.22 16:9 output + why the host movie plays slowly
+
+**16:9.** The port's window was sized 4:3 in `initialWindowSize` (main.cpp) and `openWindow` (sdlgpu_backend.cpp);
+the saved window was `1834x1657`, so even with the display aspect at 16:9 the film was heavily letterboxed.
+Both defaults are now **16:9** (width = height*16/9, snapped to the desktop), and the fresh-install display
+default is `SdlGpuAspect::Wide` (ui_settings.h). Verified with `PrintWindow`: the window is 1062x626 (16:9
+client) and the movie fills it edge to edge.
+
+**Why the movie is slow.** Added a once-per-second `[hostmovie]` line (`t`, wall-clock target frame, decoded
+frame, ticks/s). Two runs:
+
+| run | guest speed | host-movie ticks/s | target vs decoded at end |
+|---|---|---|---|
+| `TOL_HOST_MOVIE_NOW=1` (over the boot screen) | g/s 0.013 | **1/s** | 727 vs 690 (keeps up, ~1s behind) |
+| `TOL_HOST_MOVIE=1` (natural, movie stage) | g/s 0.3-0.95 | **15-19/s** | 2342 vs 2321 (keeps up) |
+
+So it is **not the decode**: the decoder advances to the wall-clock target every tick (≈30-40 frames/tick at
+1/s, at 18/fps it stays current) and the content time tracks real time. The problem is the **update/present
+rate**: both the host-frame callback and the window present are driven by the guest VBlank.
+
+- `EeScheduler::setHostFrameCallback` runs once per **guest VBlank**, and only when no invocation is pending.
+- `ps2_runtime.cpp` presents only when `eeScheduler().currentVSyncTick()` changes (`newFrame` at
+  `ps2_runtime.cpp:3492-3498`), i.e. once per **guest VBlank**.
+- Guest VBlanks run at the emulation speed: ~1/s while the boot phase runs at 1.3%, ~15-19/s at the movie
+  stage (guest 0.3-0.95x real time). So the film is shown at 15-19 fps (and a ~1 fps slideshow during boot),
+  and the ~1s decode lag at 18/s shows as "slow".
+
+Fix (not yet applied): decouple the host movie from the guest clock — decode on a wall-clock worker thread at
+~60 fps, and while the movie is active let the present loop latch every iteration instead of only on a new
+VSync tick. The present gate lives in the shared runtime (`ps2_runtime.cpp`), so this is a small runtime hook
+(e.g. a settable `bool (*)()` the port installs) rather than a port-only change.

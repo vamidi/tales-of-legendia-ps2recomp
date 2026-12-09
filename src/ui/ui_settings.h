@@ -19,7 +19,8 @@ struct Settings {
 
     // Picture
     // The game drops the line blend; the renderer's default keeps it for the tools.
-    gfx::SdlGpuDisplayOptions display{.removeLineBlend = true};
+    // Default to 16:9 (Wide), the mainstream widescreen shape.
+    gfx::SdlGpuDisplayOptions display{.aspect = gfx::SdlGpuAspect::Wide, .removeLineBlend = true};
     uint32_t resolutionScale = 1u;
 
     // Sound

@@ -40,6 +40,8 @@ build\tol2\src\runtime\tol.exe data\CD\SLUS_212.01 --gs=sdlgpu
 `TOL_VU0_SEED` supplies VU0 data memory, which this build does not load itself (see
 `PS2_PROJECT_STATE.md` §199.15). It is a local reference capture, not a shipped file.
 
+The window is 16:9 (the mainstream widescreen shape); set the Aspect ratio in the F1 menu to change it.
+
 The only trustworthy screenshot path is the composed frame writer:
 
 ```powershell
