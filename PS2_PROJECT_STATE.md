@@ -16678,7 +16678,39 @@ rate**: both the host-frame callback and the window present are driven by the gu
   stage (guest 0.3-0.95x real time). So the film is shown at 15-19 fps (and a ~1 fps slideshow during boot),
   and the ~1s decode lag at 18/s shows as "slow".
 
-Fix (not yet applied): decouple the host movie from the guest clock — decode on a wall-clock worker thread at
-~60 fps, and while the movie is active let the present loop latch every iteration instead of only on a new
-VSync tick. The present gate lives in the shared runtime (`ps2_runtime.cpp`), so this is a small runtime hook
-(e.g. a settable `bool (*)()` the port installs) rather than a port-only change.
+Fix (applied, see 212.23): decouple the host movie from the guest clock - decode on a wall-clock worker thread
+at the film rate, and while the movie is active let the present loop latch every iteration instead of only on
+a new VSync tick. The present gate lives in the shared runtime (`ps2_runtime.cpp`), so this is a small runtime
+hook (a settable `bool (*)()` the port installs) rather than a port-only change.
+
+### 212.23 Host movie decoupled from the guest clock: 60 fps playback
+
+Applied the fix from 212.22.
+
+- **Runtime hook** (`thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp`): a new
+  `bool (*g_tolHostMovieActiveFn)()` (null by default). In the present loop
+  `newFrame = (currentTick != s_lastNativeTick) || hostMovieActive`, so while the port says a host movie is
+  on screen the frame is latched every iteration. Every other build/path is unchanged because the pointer is
+  never set there.
+- **Port side** (`src/runtime/tol_overrides.cpp`): `hostMovieTick` now starts a **wall-clock decode worker
+  thread** once (`TOL_HOST_MOVIE`), it waits for `MOVIE.MBS` to open (or `TOL_HOST_MOVIE_NOW=1`), decodes
+  forward to `elapsed * fps` and publishes the newest frame every ~8 ms, independent of the guest VBlank.
+  The worker installs `g_tolHostMovieActiveFn = hostMovieActiveFn` before starting; the predicate returns
+  true from the first published frame until EOF, when it clears the buffer and returns to the guest
+  renderer. `installMovieFramePump` calls `hostMovieTick()` directly, so playback is not gated on the
+  per-VBlank callback either.
+- **Measured** (`TOL_PRESENT_RATE=1`, `[present]` prints presents/s; `[hostmovie]` prints content time,
+  decoded and published frames once a second):
+
+  | run | presents/s | content vs wall clock | published/s |
+  |---|---|---|---|
+  | `TOL_HOST_MOVIE=1`, 40 s | **59.9-60.1** (after the first second) | t=98.43s target=2949 decoded=2949, no drift over 98 s | 30/s (the film's own 29.97 fps) |
+  | no `TOL_HOST_MOVIE` (default), 25 s | 1.0/s (guest VBlank gate, unchanged) | no `[hostmovie]` lines | - |
+
+  Before: 1 update/s over the boot screen, 15-19/s at the movie stage. After: 60 presents/s, content locked
+  to the wall clock.
+- **Visual check**: 12 s capture, screenshots every 10 presents (`logs/hostmovie_fix2`): 67 full-window
+  frames, consecutive captures differ in ~99% of pixels (film advancing), frame 0x6E is the teal water
+  scene from the opening.
+- **Cost**: guest speed during the boot phase is unchanged (g/s 0.016-0.05 vs 0.013 before, loader state 1);
+  the presenter is vsync-blocked, so the loop does not busy-spin.

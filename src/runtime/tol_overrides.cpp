@@ -55,6 +55,9 @@ extern uint32_t g_tolOrderRa[256];
 extern uint32_t g_tolOrderSp[256];
 extern int32_t g_tolOrderKind[256];
 extern uint64_t g_tolGuestTransfers;
+// Defined in ps2_runtime.cpp: installed by the port while TOL_HOST_MOVIE presents a movie, so the present
+// loop latches every iteration instead of only on a new guest VSync tick.
+extern bool (*g_tolHostMovieActiveFn)();
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -89,6 +92,8 @@ namespace
     // TOL_HOST_MOVIE: set when the game opens its movie index (MOVIE.MBS). That is the reliable "the opening
     // movie is starting" signal for the host decoder/presenter below (the guest's own CRI read never runs).
     std::atomic<bool> gHostMovieRequested{false};
+    // True while a host movie frame is being published/presented, so the runtime presents at host rate.
+    std::atomic<bool> gHostMovieActive{false};
 
     // Shared timeline counters. Every probe stamps these, so submits, polls and frames sit on one axis.
     uint32_t gFrameTicks = 0u;
@@ -12913,6 +12918,7 @@ namespace tol
             int rgbaH = 0;
             double fps = 30.0;
             std::uint64_t framesDecoded = 0u;
+            std::uint64_t published = 0u;
             bool open = false;
             bool eof = false;
             bool started = false;
@@ -13063,6 +13069,8 @@ namespace tol
             int dstStride[4] = {w * 4, 0, 0, 0};
             gAv.p_sws_scale(s.sws, s.frame->data, s.frame->linesize, 0, h, dst, dstStride);
             tol_host_movie::publish(s.rgba, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+            ++s.published;
+            gHostMovieActive.store(true, std::memory_order_relaxed);
         }
 
         static bool hostMovieDecodeOne(HostMovieState &s)
@@ -13092,68 +13100,89 @@ namespace tol
             }
         }
 
+        // Wall-clock decode worker: advances the film to the frame that should be on screen now, independent
+        // of the guest VBlank rate (which runs at the emulation speed). Publishes into the backend's buffer;
+        // the runtime present hook then shows it every loop iteration.
+        static void hostMovieWorker()
+        {
+            HostMovieState s;
+            std::chrono::steady_clock::time_point start{};
+            for (;;)
+            {
+                if (!s.started)
+                {
+                    static const bool sNow = std::getenv("TOL_HOST_MOVIE_NOW") != nullptr;
+                    if (!sNow && !gHostMovieRequested.load(std::memory_order_relaxed))
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                        continue;
+                    }
+                    if (!hostMovieOpen(s))
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                        continue;
+                    }
+                    s.started = true;
+                    start = std::chrono::steady_clock::now();
+                    std::fprintf(stderr, "[hostmovie] decode worker started (fps=%.2f)\n", s.fps);
+                }
+                const double elapsed =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                const std::uint64_t target = static_cast<std::uint64_t>(elapsed * s.fps);
+                // Once a second: content time vs wall clock, and how many frames were published. The publish
+                // rate is the film's real update rate; decoding ahead of the target stops at the wall clock.
+                static auto sLastLog = std::chrono::steady_clock::now();
+                {
+                    const auto now2 = std::chrono::steady_clock::now();
+                    if (std::chrono::duration<double>(now2 - sLastLog).count() >= 1.0)
+                    {
+                        sLastLog = now2;
+                        std::fprintf(stderr,
+                                     "[hostmovie] t=%.2fs target=%llu decoded=%llu published=%llu active=%d\n",
+                                     elapsed, static_cast<unsigned long long>(target),
+                                     static_cast<unsigned long long>(s.framesDecoded),
+                                     static_cast<unsigned long long>(s.published),
+                                     gHostMovieActive.load(std::memory_order_relaxed) ? 1 : 0);
+                    }
+                }
+                int budget = 240;
+                while (!s.eof && s.framesDecoded < target && budget-- > 0)
+                {
+                    if (!hostMovieDecodeOne(s))
+                        break;
+                    ++s.framesDecoded;
+                }
+                if (s.eof)
+                {
+                    if (!s.cleared)
+                    {
+                        s.cleared = true;
+                        tol_host_movie::clear();
+                        gHostMovieActive.store(false, std::memory_order_relaxed);
+                        std::fprintf(stderr, "[hostmovie] end of movie; returning to the guest renderer\n");
+                    }
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            }
+        }
+
+        // Predicate the runtime's present loop calls while TOL_HOST_MOVIE is playing.
+        static bool hostMovieActiveFn()
+        {
+            return gHostMovieActive.load(std::memory_order_relaxed);
+        }
+
+        // Starts the wall-clock decode worker once. Called from install and from the per-VBlank hook.
         static void hostMovieTick()
         {
-            static HostMovieState s;
-            static std::chrono::steady_clock::time_point sStart{};
-            if (std::getenv("TOL_HOST_MOVIE") == nullptr)
+            static bool sThreadStarted = false;
+            if (sThreadStarted || std::getenv("TOL_HOST_MOVIE") == nullptr)
                 return;
-            // Start on the movie-start signal, or immediately with TOL_HOST_MOVIE_NOW=1 (presentation test).
-            if (!s.started)
-            {
-                static const bool sNow = std::getenv("TOL_HOST_MOVIE_NOW") != nullptr;
-                if (!sNow && !gHostMovieRequested.load(std::memory_order_relaxed))
-                    return;
-                if (!hostMovieOpen(s))
-                {
-                    std::fprintf(stderr, "[hostmovie] decode open failed; disabling\n");
-                    return;
-                }
-                s.started = true;
-                sStart = std::chrono::steady_clock::now();
-            }
-            if (!s.open || s.eof)
-                return;
-            // Pace to the wall clock: guest VBlanks are ~1/s here, so decode forward to the frame that should
-            // be on screen now (and publish the newest). The film then plays at real speed.
-            const double elapsed =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
-            const std::uint64_t target = static_cast<std::uint64_t>(elapsed * s.fps);
-            // Slowness probe: how often the host frame callback actually runs, and whether the decoder keeps
-            // up with the wall clock. ticks/s is the effective movie update rate.
-            static auto sLastLog = std::chrono::steady_clock::now();
-            static std::uint64_t sTicks = 0u;
-            static std::uint64_t sLastTicks = 0u;
-            ++sTicks;
-            {
-                const auto now2 = std::chrono::steady_clock::now();
-                const double interval = std::chrono::duration<double>(now2 - sLastLog).count();
-                if (interval >= 1.0)
-                {
-                    sLastLog = now2;
-                    const std::uint64_t dt = sTicks - sLastTicks;
-                    sLastTicks = sTicks;
-                    std::fprintf(stderr,
-                                 "[hostmovie] t=%.2fs target=%llu decoded=%llu dt=%llu/s fps=%.2f\n",
-                                 elapsed, static_cast<unsigned long long>(target),
-                                 static_cast<unsigned long long>(s.framesDecoded),
-                                 static_cast<unsigned long long>(dt), s.fps);
-                }
-            }
-            int budget = 400;
-            while (s.framesDecoded < target && budget-- > 0)
-            {
-                if (!hostMovieDecodeOne(s))
-                    break;
-                ++s.framesDecoded;
-            }
-            // At end of film, stop overriding so the guest renderer (title/menu) shows again.
-            if (s.eof && !s.cleared)
-            {
-                s.cleared = true;
-                tol_host_movie::clear();
-                std::fprintf(stderr, "[hostmovie] end of movie; returning to the guest renderer\n");
-            }
+            sThreadStarted = true;
+            // Let the runtime present at host rate while the film is on screen.
+            g_tolHostMovieActiveFn = &hostMovieActiveFn;
+            std::thread(hostMovieWorker).detach();
         }
     } // namespace
 #endif // TOL_HAS_SDLGPU
@@ -13264,6 +13293,12 @@ namespace tol
             SET_GPR_U32(&mv.context, 31, 0u);
             runtime.eeScheduler().queueInvocation(std::move(mv));
         });
+#ifdef TOL_HAS_SDLGPU
+        // TOL_HOST_MOVIE: start the wall-clock decode worker right away, so playback is not gated on the
+        // guest VBlank rate (which is ~1/s during boot).
+        if (hostMovie)
+            hostMovieTick();
+#endif
         std::fprintf(stderr, "[movie] per-frame pump installed (node=%d)\n", nodeEveryFrame ? 1 : 0);
     }
 

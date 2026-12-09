@@ -4063,6 +4063,21 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         // TOL_WATCH_PAGE: a frame boundary, printed only when a watched page was
         // written since the previous one.
         const uint32_t frame = ++watch::frameNumber();
+        // TOL_PRESENT_RATE=1: presents per second, so the host-movie playback rate is measured, not guessed.
+        if (std::getenv("TOL_PRESENT_RATE") != nullptr)
+        {
+            static auto sLast = std::chrono::steady_clock::now();
+            static uint32_t sCount = 0u;
+            ++sCount;
+            const auto now = std::chrono::steady_clock::now();
+            const double secs = std::chrono::duration<double>(now - sLast).count();
+            if (secs >= 1.0)
+            {
+                std::fprintf(stderr, "[present] %.1f/s\n", sCount / secs);
+                sLast = now;
+                sCount = 0u;
+            }
+        }
         // TOL_TRACE_FRAME=1: one line per presented frame. Probes that cannot
         // stamp themselves (TOL_TRACE_CALL lives in the runtime) are ordered
         // against these markers, so a span can be counted in frames.
