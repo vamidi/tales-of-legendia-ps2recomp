@@ -56,10 +56,10 @@ $env:TOL_HOST_MOVIE="1"        # decode data\CD\AFS\MOVIE.AFS member 0 with the 
 ```
 
 It starts when the game opens `MOVIE.MBS`; `TOL_HOST_MOVIE_NOW=1` starts it immediately (presentation
-test), and `TOL_HOST_MOVIE_FILE` overrides the archive. Decoding runs on a wall-clock worker thread and,
-while the film is on screen, the presenter latches every loop iteration (~60 fps, vsync-capped) instead of
-once per guest VBlank, so playback is not tied to the emulation speed. `TOL_PRESENT_RATE=1` prints the
-measured presents/s. Default off — the guest renderer is untouched.
+test), and `TOL_HOST_MOVIE_FILE` overrides the archive. Decoding runs on a wall-clock worker thread and the
+movie is presented through a dedicated backend path that takes no guest GS state, at ~60 presents/s; the
+guest's invisible GPU draw work is skipped while the film is on screen. `TOL_PRESENT_RATE=1` prints the
+measured presents/s and per-stage times, `TOL_GS_HOLD=1` prints long backend lock holds. Default off — the guest renderer is untouched.
 
 Diagnostics (`TOL_TRACE_CARD`, `TOL_TRACE_CARDSPR`, `TOL_TRACE_IPU`, `TOL_TRACE_FADEYIELD`, …) and
 the reference PCSX2 probes under `tools/` are documented in `PS2_PROJECT_STATE.md`.

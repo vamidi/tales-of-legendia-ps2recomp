@@ -33,6 +33,8 @@ namespace tol_host_movie
 {
 void publish(const std::uint8_t *rgba, std::uint32_t width, std::uint32_t height);
 void clear();
+// Present the newest frame on this thread through the SDL-GPU backend, with no guest GS state involved.
+bool present();
 } // namespace tol_host_movie
 #endif
 
@@ -58,6 +60,8 @@ extern uint64_t g_tolGuestTransfers;
 // Defined in ps2_runtime.cpp: installed by the port while TOL_HOST_MOVIE presents a movie, so the present
 // loop latches every iteration instead of only on a new guest VSync tick.
 extern bool (*g_tolHostMovieActiveFn)();
+// Defined in ps2_runtime.cpp: the presenter the runtime calls while the movie is on screen.
+extern bool (*g_tolHostMoviePresentFn)();
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -13173,6 +13177,22 @@ namespace tol
             return gHostMovieActive.load(std::memory_order_relaxed);
         }
 
+        // Runtime presenter hook: draw the newest host frame through the backend's movie path (no guest GS
+        // state), so guest VU1/GS work cannot stall playback. Returns false when no frame is buffered yet.
+        static bool hostMoviePresentFn()
+        {
+            if (!gHostMovieActive.load(std::memory_order_relaxed))
+                return false;
+            try
+            {
+                return tol_host_movie::present();
+            }
+            catch (...)
+            {
+                return false;
+            }
+        }
+
         // Starts the wall-clock decode worker once. Called from install and from the per-VBlank hook.
         static void hostMovieTick()
         {
@@ -13182,6 +13202,7 @@ namespace tol
             sThreadStarted = true;
             // Let the runtime present at host rate while the film is on screen.
             g_tolHostMovieActiveFn = &hostMovieActiveFn;
+            g_tolHostMoviePresentFn = &hostMoviePresentFn;
             std::thread(hostMovieWorker).detach();
         }
     } // namespace

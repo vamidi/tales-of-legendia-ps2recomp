@@ -80,7 +80,22 @@ std::vector<uint8_t> gPixels;
 uint32_t gWidth = 0u;
 uint32_t gHeight = 0u;
 bool gActive = false;
+// Lock-free "a frame is buffered" flag: the guest draw path checks it on every submission, so it must not
+// take the frame mutex.
+std::atomic<bool> gHasFrame{false};
+tol::gfx::SdlGpuBackend *gBackend = nullptr;
 } // namespace
+
+void bind(tol::gfx::SdlGpuBackend *backend)
+{
+    std::lock_guard lock(gMutex);
+    gBackend = backend;
+}
+
+bool hasFrame()
+{
+    return gHasFrame.load(std::memory_order_relaxed);
+}
 
 void publish(const uint8_t *rgba, uint32_t width, uint32_t height)
 {
@@ -91,6 +106,7 @@ void publish(const uint8_t *rgba, uint32_t width, uint32_t height)
     gHeight = height;
     gPixels.assign(rgba, rgba + static_cast<size_t>(width) * height * 4u);
     gActive = true;
+    gHasFrame.store(true, std::memory_order_relaxed);
 }
 
 void clear()
@@ -99,6 +115,7 @@ void clear()
     gActive = false;
     gPixels.clear();
     gWidth = gHeight = 0u;
+    gHasFrame.store(false, std::memory_order_relaxed);
 }
 
 bool copyFrame(uint32_t &width, uint32_t &height, std::vector<uint8_t> &out)
@@ -111,7 +128,27 @@ bool copyFrame(uint32_t &width, uint32_t &height, std::vector<uint8_t> &out)
     out.assign(gPixels.begin(), gPixels.end());
     return true;
 }
+
+// Presents the newest frame on the calling thread (the runtime's presenter thread). Goes straight to the
+// backend, so it never takes the guest GS state mutex or waits for the guest's draw queue.
+bool present()
+{
+    tol::gfx::SdlGpuBackend *backend = nullptr;
+    {
+        std::lock_guard lock(gMutex);
+        backend = gBackend;
+    }
+    return backend != nullptr && hasFrame() && backend->PresentHostMovie();
+}
 } // namespace tol_host_movie
+
+// TOL_PRESENT_RATE=1: wall time the present thread spends in DisplayPreparedPresentation (swapchain wait,
+// draw, present), accumulated for the next [present] line. Single-threaded (the present thread only).
+namespace
+{
+double gProbeDisplayMs = 0.0;
+uint32_t gProbeDisplayCount = 0u;
+} // namespace
 
 namespace tol::gfx {
 
@@ -3718,6 +3755,7 @@ SdlGpuBackend::~SdlGpuBackend() {
 
 void SdlGpuBackend::Initialize(uint8_t *vram, uint32_t vramSize) {
     std::lock_guard lock(m_impl->mutex);
+    tol_host_movie::bind(this);
     m_impl->vram.attach(vram, vramSize);
     m_impl->transferCommand = {};
     m_impl->patchingHostWrite = false;
@@ -3753,16 +3791,56 @@ void SdlGpuBackend::Reset() {
 }
 
 void SdlGpuBackend::Submit(const GSPrimitiveBatch &batch) {
+    // TOL_HOST_MOVIE: while the host movie owns the screen, guest draw work is invisible and each submission
+    // can hold the backend lock for tens of ms, which starves the movie presenter (measured: playback fell
+    // from 60 to <1 fps at the guest's VU1-heavy stage). Drop the GPU submission; the guest's own VRAM model
+    // is untouched and the guest keeps running. Normal play is unaffected (no movie frame -> no drop).
+    if (tol_host_movie::hasFrame())
+        return;
     std::lock_guard lock(m_impl->mutex);
+    struct HoldProbe {
+        const char *name;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~HoldProbe() {
+            static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+            if (!sEnabled)
+                return;
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            if (ms >= 10.0)
+                std::fprintf(stderr, "[gshold] %s %.1fms\n", name, ms);
+        }
+    } holdProbe{"Submit"};
     Impl::ScopedTimer timer(m_impl->backendNanos);
     m_impl->submit(batch);
 }
 
 void SdlGpuBackend::SubmitMany(const GSPrimitiveBatch *const *batches, size_t count) {
-    std::lock_guard lock(m_impl->mutex);
-    Impl::ScopedTimer timer(m_impl->backendNanos);
-    for (size_t i = 0; i < count; ++i)
+    // TOL_HOST_MOVIE: see Submit() - the guest's draws are not shown and their long lock holds starve the
+    // movie presenter.
+    if (tol_host_movie::hasFrame())
+        return;
+    // One lock per batch, not per group: a grouped submission can hold the backend lock for tens of ms, which
+    // starves any waiter. Batch order is unchanged.
+    for (size_t i = 0; i < count; ++i) {
+        std::lock_guard lock(m_impl->mutex);
+        struct HoldProbe {
+            const char *name;
+            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            ~HoldProbe() {
+                static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+                if (!sEnabled)
+                    return;
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                            start)
+                                      .count();
+                if (ms >= 10.0)
+                    std::fprintf(stderr, "[gshold] %s %.1fms\n", name, ms);
+            }
+        } holdProbe{"SubmitMany"};
+        Impl::ScopedTimer timer(m_impl->backendNanos);
         m_impl->submit(*batches[i]);
+    }
 }
 
 void SdlGpuBackend::BeginTransfer(const GSTransferCommand &command) {
@@ -4015,6 +4093,19 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
 
 void SdlGpuBackend::Flush() {
     std::lock_guard lock(m_impl->mutex);
+    struct HoldProbe {
+        const char *name;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~HoldProbe() {
+            static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+            if (!sEnabled)
+                return;
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            if (ms >= 10.0)
+                std::fprintf(stderr, "[gshold] %s %.1fms\n", name, ms);
+        }
+    } holdProbe{"Flush"};
     m_impl->flushDraws();
 }
 
@@ -4025,6 +4116,19 @@ void SdlGpuBackend::TextureFlush() {
 
 void SdlGpuBackend::Sync(GSSyncReason reason) {
     std::lock_guard lock(m_impl->mutex);
+    struct HoldProbe {
+        const char *name;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~HoldProbe() {
+            static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+            if (!sEnabled)
+                return;
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            if (ms >= 10.0)
+                std::fprintf(stderr, "[gshold] %s %.1fms\n", name, ms);
+        }
+    } holdProbe{"Sync"};
     switch (reason) {
     case GSSyncReason::LocalToHost:
     case GSSyncReason::DebugReadback:
@@ -4044,12 +4148,23 @@ PresentationFrame SdlGpuBackend::Present(const GSPresentationRequest &request) {
 }
 
 GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequest &request) {
+    // TOL_PRESENT_RATE=1: where the present thread's wall time goes, so a slow start is measured, not guessed.
+    const bool rateProbe = [] {
+        static const bool enabled = std::getenv("TOL_PRESENT_RATE") != nullptr;
+        return enabled;
+    }();
+    const auto probeLease0 = std::chrono::steady_clock::now();
     auto prepared = m_impl->leasePresentation();
+    const auto probeLease1 = std::chrono::steady_clock::now();
     prepared->sourceVsyncTick = request.vsyncTick;
     auto &slot = prepared->pool->slots[prepared->slot];
     Impl::PresentStage stage;
+    std::chrono::steady_clock::time_point probeLock{};
+    std::chrono::steady_clock::time_point probeBody{};
+    std::chrono::steady_clock::time_point probeFinish{};
     {
-        std::lock_guard lock(m_impl->mutex);
+        std::unique_lock<std::mutex> lock(m_impl->mutex);
+        probeLock = std::chrono::steady_clock::now();
         Impl::ScopedTimer timer(m_impl->backendNanos);
         m_impl->retirePresentationFences(slot);
         m_impl->preparingSlot = &slot;
@@ -4063,21 +4178,6 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         // TOL_WATCH_PAGE: a frame boundary, printed only when a watched page was
         // written since the previous one.
         const uint32_t frame = ++watch::frameNumber();
-        // TOL_PRESENT_RATE=1: presents per second, so the host-movie playback rate is measured, not guessed.
-        if (std::getenv("TOL_PRESENT_RATE") != nullptr)
-        {
-            static auto sLast = std::chrono::steady_clock::now();
-            static uint32_t sCount = 0u;
-            ++sCount;
-            const auto now = std::chrono::steady_clock::now();
-            const double secs = std::chrono::duration<double>(now - sLast).count();
-            if (secs >= 1.0)
-            {
-                std::fprintf(stderr, "[present] %.1f/s\n", sCount / secs);
-                sLast = now;
-                sCount = 0u;
-            }
-        }
         // TOL_TRACE_FRAME=1: one line per presented frame. Probes that cannot
         // stamp themselves (TOL_TRACE_CALL lives in the runtime) are ordered
         // against these markers, so a span can be counted in frames.
@@ -4088,31 +4188,35 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         m_impl->reportStats();
         m_impl->lastError.clear();
         m_impl->applyRequestedScale();
-        m_impl->acquirePresentation(request, stage);
-        // TOL_HOST_MOVIE: while the host decoder has a frame, present it instead of the guest GS image.
-        // finishPresentation() still does the alpha fix and the upload (showHostPixels), so the window shows
-        // the film regardless of the broken guest Sofdec/VDEC path.
+        // TOL_HOST_MOVIE: while the host decoder has a frame, present it instead of the guest GS image and skip
+        // acquirePresentation() entirely - it flushes the guest's draw queue, so with a host movie on screen the
+        // guest's VU1/GS work can no longer stall playback.
+        uint32_t movieW = 0u;
+        uint32_t movieH = 0u;
+        std::vector<uint8_t> moviePixels;
+        if (tol_host_movie::copyFrame(movieW, movieH, moviePixels))
         {
-            uint32_t movieW = 0u;
-            uint32_t movieH = 0u;
-            std::vector<uint8_t> moviePixels;
-            if (tol_host_movie::copyFrame(movieW, movieH, moviePixels))
-            {
-                stage.frame.pixels = std::move(moviePixels);
-                stage.frame.width = movieW;
-                stage.frame.height = movieH;
-                stage.frame.rowPitchBytes = movieW * 4u;
-                stage.frame.displayFbp = 0u;
-                stage.frame.sourceFbp = 0u;
-                stage.frame.usedPreferred = false;
-                stage.frame.mode = GSPresentationMode::HostPixels;
-                stage.haveFrame = true;
-                stage.native = false;
-                stage.download = false;
-                stage.dualCircuit = false;
-            }
+            stage.frame.pixels = std::move(moviePixels);
+            stage.frame.width = movieW;
+            stage.frame.height = movieH;
+            stage.frame.rowPitchBytes = movieW * 4u;
+            stage.frame.displayFbp = 0u;
+            stage.frame.sourceFbp = 0u;
+            stage.frame.usedPreferred = false;
+            stage.frame.mode = GSPresentationMode::HostPixels;
+            stage.haveFrame = true;
+            stage.gsActive = false;
+            stage.native = false;
+            stage.download = false;
+            stage.dualCircuit = false;
         }
+        else
+        {
+            m_impl->acquirePresentation(request, stage);
+        }
+        probeBody = std::chrono::steady_clock::now();
         m_impl->finishPresentation(stage);
+        probeFinish = std::chrono::steady_clock::now();
         if (!m_impl->lastError.empty())
             throw std::runtime_error(m_impl->lastError);
     }
@@ -4120,10 +4224,53 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
     prepared->gsActive = stage.gsActive;
     prepared->download = stage.download;
     prepared->frame = std::move(stage.frame);
+    if (rateProbe)
+    {
+        static auto sLast = std::chrono::steady_clock::now();
+        static uint32_t sCount = 0u, sLocked = 0u;
+        static double sLeaseMs = 0.0, sLockMs = 0.0, sBodyMs = 0.0, sFinishMs = 0.0;
+        const auto ms = [](auto a, auto b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        ++sCount;
+        const auto now = std::chrono::steady_clock::now();
+        sLeaseMs += ms(probeLease0, probeLease1);
+        sLockMs += ms(probeLease1, probeLock);
+        sBodyMs += ms(probeLock, probeBody);
+        sFinishMs += ms(probeBody, probeFinish);
+        if (sLockMs + sBodyMs > 20.0)
+            ++sLocked;
+        const double secs = std::chrono::duration<double>(now - sLast).count();
+        if (secs >= 1.0)
+        {
+            const double n = sCount > 0u ? static_cast<double>(sCount) : 1.0;
+            const double dispN = gProbeDisplayCount > 0u ? static_cast<double>(gProbeDisplayCount) : 1.0;
+            std::fprintf(stderr,
+                         "[present] %.1f/s | avg lease=%.1fms lockwait=%.1fms body=%.1fms finish=%.1fms "
+                         "display=%.1fms | slow=%u\n",
+                         sCount / secs, sLeaseMs / n, sLockMs / n, sBodyMs / n, sFinishMs / n,
+                         gProbeDisplayMs / dispN, sLocked);
+            sLast = now;
+            sCount = 0u;
+            sLocked = 0u;
+            sLeaseMs = sLockMs = sBodyMs = sFinishMs = 0.0;
+            gProbeDisplayMs = 0.0;
+            gProbeDisplayCount = 0u;
+        }
+    }
     return prepared;
 }
 
 PresentationFrame SdlGpuBackend::DisplayPreparedPresentation(const GSPresentationTicket &ticket) {
+    const auto displayT0 = std::chrono::steady_clock::now();
+    struct DisplayProbe {
+        std::chrono::steady_clock::time_point start;
+        ~DisplayProbe() {
+            gProbeDisplayMs +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            ++gProbeDisplayCount;
+        }
+    } displayProbe{displayT0};
     const auto *prepared = dynamic_cast<const Impl::PreparedFrame *>(ticket.get());
     if (!prepared || prepared->pool != m_impl->presentationPool)
         throw std::invalid_argument("SDL GPU presentation ticket belongs to another backend");
@@ -4153,6 +4300,17 @@ PresentationFrame SdlGpuBackend::DisplayPreparedPresentation(const GSPresentatio
     if (prepared->haveFrame)
         m_impl->capturePresentedFrame(slot, prepared->sourceVsyncTick);
     return frame;
+}
+
+bool SdlGpuBackend::PresentHostMovie() {
+    if (!tol_host_movie::hasFrame())
+        return false;
+    // A zeroed request is intentional: the movie frame replaces the guest frame, so no GS register state is
+    // read and no guest draw work is flushed.
+    GSPresentationRequest request{};
+    auto ticket = PreparePresentation(request);
+    DisplayPreparedPresentation(ticket);
+    return true;
 }
 
 void SdlGpuBackend::CancelPreparedPresentations() noexcept {

@@ -127,6 +127,10 @@ public:
     GSPresentationTicket PreparePresentation(const GSPresentationRequest &request) override;
     PresentationFrame DisplayPreparedPresentation(const GSPresentationTicket &ticket) override;
     void CancelPreparedPresentations() noexcept override;
+    // TOL_HOST_MOVIE: present the newest host-decoded movie frame on a dedicated path that never touches guest
+    // GS state (no GS state mutex, no draw flush), so playback cannot be stalled by guest VU1/GS work.
+    // Call from the presenter thread; returns false when no movie frame is buffered.
+    bool PresentHostMovie();
 
     bool ClearFramebuffer(const GSContext &context, uint32_t rgba) override;
     uint32_t ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes) override;

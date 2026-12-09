@@ -16685,32 +16685,46 @@ hook (a settable `bool (*)()` the port installs) rather than a port-only change.
 
 ### 212.23 Host movie decoupled from the guest clock: 60 fps playback
 
-Applied the fix from 212.22.
+Applied the fix from 212.22, in three steps (each step was measured, and the first two were not enough).
 
-- **Runtime hook** (`thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp`): a new
-  `bool (*g_tolHostMovieActiveFn)()` (null by default). In the present loop
-  `newFrame = (currentTick != s_lastNativeTick) || hostMovieActive`, so while the port says a host movie is
-  on screen the frame is latched every iteration. Every other build/path is unchanged because the pointer is
-  never set there.
-- **Port side** (`src/runtime/tol_overrides.cpp`): `hostMovieTick` now starts a **wall-clock decode worker
-  thread** once (`TOL_HOST_MOVIE`), it waits for `MOVIE.MBS` to open (or `TOL_HOST_MOVIE_NOW=1`), decodes
-  forward to `elapsed * fps` and publishes the newest frame every ~8 ms, independent of the guest VBlank.
-  The worker installs `g_tolHostMovieActiveFn = hostMovieActiveFn` before starting; the predicate returns
-  true from the first published frame until EOF, when it clears the buffer and returns to the guest
-  renderer. `installMovieFramePump` calls `hostMovieTick()` directly, so playback is not gated on the
-  per-VBlank callback either.
-- **Measured** (`TOL_PRESENT_RATE=1`, `[present]` prints presents/s; `[hostmovie]` prints content time,
-  decoded and published frames once a second):
+- **Step 1, wall-clock decode worker** (`src/runtime/tol_overrides.cpp`): `hostMovieTick` starts a detached
+  thread once (`TOL_HOST_MOVIE`); it waits for `MOVIE.MBS` to open (or `TOL_HOST_MOVIE_NOW=1`), decodes
+  forward to `elapsed * fps` and publishes the newest frame every ~8 ms. Independent of the guest VBlank.
+  `installMovieFramePump` calls it directly, so it does not wait for the first (1/s) per-VBlank callback.
+- **Step 2, present every iteration** (`ps2_runtime.cpp`): nullable `bool (*g_tolHostMovieActiveFn)()`; the
+  gate became `newFrame = (currentTick != s_lastNativeTick) || hostMovieActive`. Result: 60.0/s for the first
+  39 s, then it collapsed to 0.3-0.9/s. The `[present]` timing probe showed why: Prepare took 3 s waiting on
+  the GS **state** mutex (`GS::latchHostPresentationFrame`), which the guest holds while it executes its
+  VU1-heavy movie-stage code.
+- **Step 3, a movie-only present path** (`sdlgpu_backend.cpp`): `SdlGpuBackend::PresentHostMovie()` +
+  nullable `bool (*g_tolHostMoviePresentFn)()`. The runtime calls it instead of the guest latch; it goes
+  straight to `PreparePresentation` with a zeroed request, which skips `acquirePresentation()` (the guest
+  draw flush) because the movie frame replaces it anyway. No GS state mutex, no guest registers. This raised
+  playback to 7-17/s: the remaining stall was `m_impl->mutex`, held by the GS worker's `SubmitMany` for
+  10-117 ms per call (`TOL_GS_HOLD=1` prints those holds; splitting the lock per batch did not help, single
+  batches are the long ones).
+- **Final:** while a host movie frame owns the screen, `Submit`/`SubmitMany` **drop the GPU draw submission**
+  (`tol_host_movie::hasFrame()`, a lock-free atomic). The guest's own VRAM model and its logic are untouched
+  (the port's `WriteVram`/transfers still run), only the invisible GPU drawing is skipped; normal play is
+  unaffected because there is no movie frame. `SubmitMany` also takes the lock once per batch now.
 
-  | run | presents/s | content vs wall clock | published/s |
-  |---|---|---|---|
-  | `TOL_HOST_MOVIE=1`, 40 s | **59.9-60.1** (after the first second) | t=98.43s target=2949 decoded=2949, no drift over 98 s | 30/s (the film's own 29.97 fps) |
-  | no `TOL_HOST_MOVIE` (default), 25 s | 1.0/s (guest VBlank gate, unchanged) | no `[hostmovie]` lines | - |
+**Measured** (`TOL_PRESENT_RATE=1`; `[present]` prints presents/s plus per-section averages):
 
-  Before: 1 update/s over the boot screen, 15-19/s at the movie stage. After: 60 presents/s, content locked
-  to the wall clock.
-- **Visual check**: 12 s capture, screenshots every 10 presents (`logs/hostmovie_fix2`): 67 full-window
-  frames, consecutive captures differ in ~99% of pixels (film advancing), frame 0x6E is the teal water
-  scene from the opening.
-- **Cost**: guest speed during the boot phase is unchanged (g/s 0.016-0.05 vs 0.013 before, loader state 1);
-  the presenter is vsync-blocked, so the loop does not busy-spin.
+| run | presents/s | content vs wall clock |
+|---|---|---|
+| `TOL_HOST_MOVIE=1`, 130 s (whole film + 24 s after) | **60.0** (min 30-32 for the first second, startup) | t=106.45s target=3190 decoded=3190, no drift |
+| no `TOL_HOST_MOVIE` (default), 25 s | 1.0/s (guest VBlank gate, unchanged) | no `[hostmovie]` lines |
+
+- After the film ends (`[hostmovie] end of movie; returning to the guest renderer`) the guest renderer
+  resumes and presents at ~58/s on its own - the guest now runs at g/s 1.02 (paced) instead of 0.016-0.35,
+  because it is no longer throttled by the GS worker; the loading screen after the film is smooth.
+- **Visual check**: `logs/hostmovie_fix3` (130 s run, every 50 present) - full-window frames through the film,
+  then the guest's "NOW LOADING" at 1280x896. Earlier `logs/hostmovie_fix2`: 67 frames, consecutive captures
+  ~99% different pixels (film advancing).
+- **Known trade-off:** with `TOL_HOST_MOVIE=1` the guest's boot phase runs at full speed while the film is on
+  screen (its draws are dropped). That is what makes playback smooth; without the movie nothing changes. One
+  run logged a single `[guest-branch:missing-target] kind=DirectJump ... target=0x41` around t=28 s from the
+  guest's broken CRI movie path, and continued normally (no crash); the default path reports 0.
+- Probes: `TOL_PRESENT_RATE=1` (`[present] n/s | avg lease/lockwait/body/finish/display`) and
+  `TOL_GS_HOLD=1` (`[gshold] SubmitMany <ms>` for backend lock holds >= 10 ms).
+
