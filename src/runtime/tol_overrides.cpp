@@ -91,6 +91,11 @@ extern std::atomic<uint64_t> g_tolMovieUpdateTicks;
 extern std::atomic<uint64_t> g_tolMemsetCalls;
 extern std::atomic<uint64_t> g_tolMemsetBytes;
 
+// Port-drawn "Checking memory card (8MB)" boot panel, shown by the UI overlay at startup. The PS2 BIOS draws
+// this panel before the game runs; a direct-ELF port never executes the BIOS, so the port reproduces it. Set
+// TOL_BOOT_MC=0 to suppress it. External linkage on purpose: src/ui/ui_overlay.cpp reads it.
+bool g_tolShowMcBootPanel = false;
+
 namespace
 {
     // TOL_HOST_MOVIE: set when the game opens its movie index (MOVIE.MBS). It is kept for the
@@ -13145,6 +13150,26 @@ namespace tol
                         std::this_thread::sleep_for(std::chrono::milliseconds(16));
                         continue;
                     }
+                    // Let the guest draw its own "NOW LOADING" screen first (it appears as the movie loader takes
+                    // over), so the boot reads like the console: cards -> NOW LOADING -> film. TOL_BOOT_LOADING_MS
+                    // overrides the hold, 0 starts immediately.
+                    if (!sNow)
+                    {
+                        static const auto sLoadHold = std::chrono::milliseconds([] {
+                            const char *value = std::getenv("TOL_BOOT_LOADING_MS");
+                            const int parsed = value != nullptr ? std::atoi(value) : -1;
+                            return parsed >= 0 ? parsed : 6000;
+                        }());
+                        static std::chrono::steady_clock::time_point sHoldUntil{};
+                        const auto now = std::chrono::steady_clock::now();
+                        if (sHoldUntil.time_since_epoch().count() == 0)
+                            sHoldUntil = now + sLoadHold;
+                        if (now < sHoldUntil)
+                        {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                            continue;
+                        }
+                    }
                     if (!hostMovieOpen(s))
                     {
                         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -13676,6 +13701,13 @@ namespace tol
         installAppInitOk(runtime);
         installSifRpcOverrides(runtime);
         installCriEndFunctionFix(runtime);
+        // TOL_BOOT_MC: show the port's own "Checking memory card (8MB)" panel at startup (the PS2 BIOS draws it
+        // and a direct-ELF port never runs the BIOS). Default on; TOL_BOOT_MC=0 disables it.
+        {
+            const char *bootMc = std::getenv("TOL_BOOT_MC");
+            g_tolShowMcBootPanel = bootMc == nullptr || !(bootMc[0] == '0' || bootMc[0] == 'n' || bootMc[0] == 'f');
+            std::fprintf(stderr, "[bootmc] panel %s\n", g_tolShowMcBootPanel ? "armed" : "off");
+        }
         installMovieFramePump(runtime);
         // 0x3059B0: the child step is an interior entry with no switch case (see childStepEntryFix).
         installChildStepEntryFix(runtime);
