@@ -16792,8 +16792,11 @@ The window was black because the single-circuit **native present shortcut** acce
 never let `readCircuit` upload the pending pixels. Fix: the shortcut now requires `surface->needsUpload.empty()`
 (`src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`); `TOL_GFX_NO_NATIVE_PRESENT=1` added as a diagnostic to skip it.
 Measured in the window (`--gs=sdlgpu`, `TOL_VU0_SEED=logs/ref199/vu0mem.bin`): black -> namco t=24-26 s ->
-MelFes t=28 -> Sofdec t=30-32 -> black hold t=34-38 -> opening film t=40+. Still missing: the guest's
-`NOW LOADING` is not drawn during the 6 s hold (the loader is parked, 212.24), and the cards are clipped/scaled
-in the window because the present target is 1024x896 presented into a 1280x1250 window.
+MelFes t=28 -> Sofdec t=30-32 -> the guest's `NOW LOADING` during the 6 s hold -> opening film t=40+. CONFIRMED
+ON SCREEN (2026-12-11): the user watched the window and reported the card, the logos and `NOW LOADING` all
+shown. So the whole sequence `card -> logos -> NOW LOADING -> intro` is visible with this fix. The earlier
+"NOW LOADING not drawn" reading was a capture-timing artifact (the 1 s-scale window captures landed on the
+blank frames either side of it). Card scaling still looks off only in the 1280x1250 capture-window runs, not
+in the normal window. The 6 s hold keeps the loader's screen up long enough to see it.
 Also observed with `TOL_HOST_MOVIE=0`: after ~20 s of black the guest renders the opening film itself
 (composed frames 69+, 1024x896) - the 212.16 "guest CRI never renders" note needs re-measuring.
