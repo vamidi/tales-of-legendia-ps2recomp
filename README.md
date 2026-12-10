@@ -55,8 +55,11 @@ The opening movie can be decoded on the host and presented over the (non-working
 $env:TOL_HOST_MOVIE="1"        # decode data\CD\AFS\MOVIE.AFS member 0 with the bundled FFmpeg, present it
 ```
 
-It starts when the game opens `MOVIE.MBS`; `TOL_HOST_MOVIE_NOW=1` starts it immediately (presentation
-test), and `TOL_HOST_MOVIE_FILE` overrides the archive. Decoding runs on a wall-clock worker thread and the
+It starts where the game starts it: right after the three startup logo cards, when the movie-phase loader node
+is built (object `0x63D890` gets vtable `0x3D47D0`), so the cards play normally first.
+`TOL_HOST_MOVIE_NOW=1` starts it immediately (presentation test), `TOL_HOST_MOVIE_EARLY=1` starts it at the
+earlier `MOVIE.MBS` open (during boot, covers the cards), and `TOL_HOST_MOVIE_FILE` overrides the archive.
+Decoding runs on a wall-clock worker thread and the
 movie is presented through a dedicated backend path that takes no guest GS state, at ~60 presents/s; the
 guest's invisible GPU draw work is skipped while the film is on screen. `TOL_PRESENT_RATE=1` prints the
 measured presents/s and per-stage times, `TOL_GS_HOLD=1` prints long backend lock holds. Default off — the guest renderer is untouched.

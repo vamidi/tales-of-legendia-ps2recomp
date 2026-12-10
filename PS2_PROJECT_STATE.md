@@ -16727,4 +16727,14 @@ Applied the fix from 212.22, in three steps (each step was measured, and the fir
   guest's broken CRI movie path, and continued normally (no crash); the default path reports 0.
 - Probes: `TOL_PRESENT_RATE=1` (`[present] n/s | avg lease/lockwait/body/finish/display`) and
   `TOL_GS_HOLD=1` (`[gshold] SubmitMany <ms>` for backend lock holds >= 10 ms).
+- **Trigger moved back to the game's own start (the logo cards must play first).** It used to start on the
+  guest's `ioman` open of `MOVIE.MBS`, which happens during boot, so the film covered the three startup cards
+  (Namco / MelFes / Sofdec+ADX). Measured in the port: the last card draw is composed frame 62
+  (`[card] #153 frame=62`), and `[wait] MOVIE-LOADER-BUILT obj=0x0063D890` follows immediately - the reference
+  switches that object to the movie vtable `0x3D47D0` at t=19.68 s, right after the cards. So the host movie
+  now waits on `gMovieLoaderBuilt` (now atomic). `TOL_HOST_MOVIE_NOW=1` still starts immediately and
+  `TOL_HOST_MOVIE_EARLY=1` restores the old `MOVIE.MBS`-open trigger.
+  Verified (`logs/hostmovie_logos`, 60 s, every 10th composed frame): shots 10-60 are the 1280x896 guest
+  frames with the Sofdec/ADX card at frame 50, the film at 640x320 starts at frame 70; presents are 1.0/s
+  through the cards and 60.0/s from the film on.
 

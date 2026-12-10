@@ -93,8 +93,9 @@ extern std::atomic<uint64_t> g_tolMemsetBytes;
 
 namespace
 {
-    // TOL_HOST_MOVIE: set when the game opens its movie index (MOVIE.MBS). That is the reliable "the opening
-    // movie is starting" signal for the host decoder/presenter below (the guest's own CRI read never runs).
+    // TOL_HOST_MOVIE: set when the game opens its movie index (MOVIE.MBS). It is kept for the
+    // TOL_HOST_MOVIE_EARLY=1 override only - it fires during boot, before the logo cards, so by default the
+    // host movie waits for gMovieLoaderBuilt instead.
     std::atomic<bool> gHostMovieRequested{false};
     // True while a host movie frame is being published/presented, so the runtime presents at host rate.
     std::atomic<bool> gHostMovieActive{false};
@@ -7405,7 +7406,10 @@ namespace
     // actually driving (and what it is NOT driving).
     PS2Runtime::RecompiledFunction gMovieLoopPrev = nullptr;
     // Set by loaderBuildProbe once 0x206000 has installed the movie-phase loader vtable 0x3D47D0.
-    bool gMovieLoaderBuilt = false;
+    // This is the "the logo cards are over, the opening movie starts" moment: measured in the port, the last
+    // card draw is composed frame 62 and this is set immediately after it (the reference switches to the
+    // movie vtable at t=19.68 s, right after the cards). Atomic because the host movie worker waits on it.
+    std::atomic<bool> gMovieLoaderBuilt{false};
 
     void movieLoopProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -13115,8 +13119,15 @@ namespace tol
             {
                 if (!s.started)
                 {
+                    // Start where the game's own opening movie starts: right after the three logo cards, when
+                    // the movie-phase loader node is built. MOVIE.MBS is opened much earlier (during boot), so
+                    // using it would cover the cards. TOL_HOST_MOVIE_NOW=1 starts immediately (test), and
+                    // TOL_HOST_MOVIE_EARLY=1 restores the old MOVIE.MBS-open trigger.
                     static const bool sNow = std::getenv("TOL_HOST_MOVIE_NOW") != nullptr;
-                    if (!sNow && !gHostMovieRequested.load(std::memory_order_relaxed))
+                    static const bool sEarly = std::getenv("TOL_HOST_MOVIE_EARLY") != nullptr;
+                    const bool ready = sNow || (sEarly ? gHostMovieRequested.load(std::memory_order_relaxed)
+                                                       : gMovieLoaderBuilt.load(std::memory_order_relaxed));
+                    if (!ready)
                     {
                         std::this_thread::sleep_for(std::chrono::milliseconds(16));
                         continue;
