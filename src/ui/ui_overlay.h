@@ -85,10 +85,6 @@ public:
     std::string screenshotFolder() const;
 
 private:
-    // The present target's pixel size, set by render(). The ImGui draw-list clip rect is in logical units that
-    // can be larger than the swapchain (the window is 16:9 and DPI-scaled), which put the boot panel off-centre.
-    uint32_t m_targetWidth = 0u;
-    uint32_t m_targetHeight = 0u;
     struct Toast {
         std::string text;
         Icon icon = Icon::Info;
