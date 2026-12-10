@@ -13145,6 +13145,25 @@ namespace tol
                         std::this_thread::sleep_for(std::chrono::milliseconds(16));
                         continue;
                     }
+                    // Let the guest draw its own "NOW LOADING" screen first: it appears as the movie loader takes
+                    // over, right after the logo cards. TOL_BOOT_LOADING_MS overrides the hold (0 = start at once).
+                    if (!sNow)
+                    {
+                        static const auto sLoadHold = std::chrono::milliseconds([] {
+                            const char *value = std::getenv("TOL_BOOT_LOADING_MS");
+                            const int parsed = value != nullptr ? std::atoi(value) : -1;
+                            return parsed >= 0 ? parsed : 6000;
+                        }());
+                        static std::chrono::steady_clock::time_point sHoldUntil{};
+                        const auto now = std::chrono::steady_clock::now();
+                        if (sHoldUntil.time_since_epoch().count() == 0)
+                            sHoldUntil = now + sLoadHold;
+                        if (now < sHoldUntil)
+                        {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                            continue;
+                        }
+                    }
                     if (!hostMovieOpen(s))
                     {
                         std::this_thread::sleep_for(std::chrono::milliseconds(500));
