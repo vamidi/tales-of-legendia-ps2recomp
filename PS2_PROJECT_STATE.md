@@ -16781,3 +16781,19 @@ not port work.
 New diagnostics retained (all inert by default): `TOL_RET_REPAIR=1`, `TOL_BADPC_RETRY=1`, `TOL_SLOTM=1`
 (plus the existing `TOL_TRACE_PARK`, `TOL_TRACE_RA1`, `TOL_SLOT38`).
 
+
+## Session 213 (2026-12-11) - the startup cards were never missing: they render and compose (composed-frame PNG writer), but the window presented a stale page-0 GPU texture
+
+Flashback to `3fe7f87` (`4923d2a`) after the panel/commit churn. `TOL_TRACE_CARDSPR` proves the guest draws the
+cards (120 namco draws, opacity 0.04 -> 1.0 -> 0.8, mode 1/2/3 inits); `TOL_GFX_SCREENSHOT_DIR` +
+`TOL_GFX_SCREENSHOT_EVERY=1` (the reliable capture path) shows them: namco, MelFes, Sofdec, centred and white.
+The window was black because the single-circuit **native present shortcut** accepted the display page with
+`needsUpload` set (the guest copies its frame into page 0 CPU-side), so it presented the stale texture and
+never let `readCircuit` upload the pending pixels. Fix: the shortcut now requires `surface->needsUpload.empty()`
+(`src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`); `TOL_GFX_NO_NATIVE_PRESENT=1` added as a diagnostic to skip it.
+Measured in the window (`--gs=sdlgpu`, `TOL_VU0_SEED=logs/ref199/vu0mem.bin`): black -> namco t=24-26 s ->
+MelFes t=28 -> Sofdec t=30-32 -> black hold t=34-38 -> opening film t=40+. Still missing: the guest's
+`NOW LOADING` is not drawn during the 6 s hold (the loader is parked, 212.24), and the cards are clipped/scaled
+in the window because the present target is 1024x896 presented into a 1280x1250 window.
+Also observed with `TOL_HOST_MOVIE=0`: after ~20 s of black the guest renders the opening film itself
+(composed frames 69+, 1024x896) - the 212.16 "guest CRI never renders" note needs re-measuring.
