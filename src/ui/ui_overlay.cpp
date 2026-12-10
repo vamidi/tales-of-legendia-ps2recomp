@@ -398,9 +398,11 @@ bool Overlay::backOut() {
     return true;
 }
 
-void Overlay::render(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target, uint32_t, uint32_t) {
+void Overlay::render(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target, uint32_t width, uint32_t height) {
     if (!m_rendererReady)
         return;
+    m_targetWidth = width;
+    m_targetHeight = height;
     ImGui::SetCurrentContext(m_context);
     ++m_presents;
     runScript();
@@ -478,10 +480,12 @@ void Overlay::drawFrame() {
             }
             const double elapsed = ImGui::GetTime() - sPanelArmTime;
             ImDrawList *draw = ImGui::GetBackgroundDrawList();
-            // Anchor on the draw list's clip rect, not ImGui::GetIO().DisplaySize: the SDL-GPU backend renders into
-            // the swapchain, whose size/scale does not match the logical display size.
-            const ImVec2 cmin = draw->GetClipRectMin();
-            const ImVec2 cmax = draw->GetClipRectMax();
+            // Use the present target's real pixel size. The clip rect is in logical units and can be larger than
+            // the swapchain (DPI/16:9 window), which used to place the panel off-centre and clip it.
+            const ImVec2 cmin(0.0f, 0.0f);
+            const ImVec2 cmax = (m_targetWidth > 0u && m_targetHeight > 0u)
+                                    ? ImVec2(static_cast<float>(m_targetWidth), static_cast<float>(m_targetHeight))
+                                    : draw->GetClipRectMax();
             const ImVec2 size(cmax.x - cmin.x, cmax.y - cmin.y);
             const float laneWidth = size.x * 0.62f;
             const float laneHeight = laneWidth * 0.42f;
@@ -512,7 +516,12 @@ void Overlay::drawFrame() {
             draw->AddRectFilled(bar0, ImVec2(bar0.x + (bar1.x - bar0.x) * fill, bar1.y),
                                 IM_COL32(206, 122, 96, 255), 2.0f);
             // Hold the panel long enough to read, then hand the screen to the guest.
-            if (elapsed > 2.4) {
+            static const double kPanelSeconds = [] {
+                const char *value = std::getenv("TOL_BOOT_MC_SECONDS");
+                const double parsed = value != nullptr ? std::atof(value) : 0.0;
+                return parsed > 0.0 ? parsed : 2.4;
+            }();
+            if (elapsed > kPanelSeconds) {
                 g_tolShowMcBootPanel = false;
                 sPanelArmTime = -1.0;
             }
