@@ -3354,7 +3354,11 @@ struct SdlGpuBackend::Impl {
         // already on the GPU at full scale and goes straight to the swapchain.
         // No readback, no CPU compose, no upload.
         // Screenshots read the CPU-composed frame, which this path skips.
-        if (window != nullptr && !gsScreenshotEnabled() && circuit1.valid != circuit2.valid) {
+        // TOL_GFX_NO_NATIVE_PRESENT=1 (diagnostic): skip the single-circuit texture shortcut so the code
+        // below (TOL_PREFER_FRAME_SOURCE / the composition path) actually runs. The shortcut returns before
+        // either, which made both probes silent no-ops.
+        if (window != nullptr && !gsScreenshotEnabled() && circuit1.valid != circuit2.valid &&
+            std::getenv("TOL_GFX_NO_NATIVE_PRESENT") == nullptr) {
             const GsDisplaySetup &only = circuit1.valid ? circuit1 : circuit2;
             GsSurface *surface = targets->findColorSurface(only.fbp << 5u, only.psm);
             if (surface == nullptr)
@@ -3375,10 +3379,12 @@ struct SdlGpuBackend::Impl {
                                  halfHeightSource ? 1 : 0);
             }
             if (surface != nullptr && !surface->undefined && surface->scale == factor &&
-                // `needsUpload` is NOT disqualifying here. It means "local memory holds pixels the texture
-                // does not", and for a page that was drawn on the GPU but whose local-memory copy was never
-                // written back, the pending region is empty (measured: 0 of 262144 bytes) - uploading it would
-                // erase the frame. cpuPatches is the one that must be empty: those are real CPU-side edits that
+                // A page whose local memory holds pixels the texture does not (the guest's frame copy into
+                // the display page is CPU-side) must go through the composition path, which uploads them.
+                // The texture alone is stale and presents black: measured on the startup cards, where the
+                // composed path shows the namco panel and this shortcut showed an empty page.
+                surface->needsUpload.empty() &&
+                // `cpuPatches` is the one that must be empty: those are real CPU-side edits that
                 // would be lost. Refusing on needsUpload is what sent this to the empty readback and left the
                 // card black.
                 surface->cpuPatches.empty() &&
