@@ -16738,3 +16738,46 @@ Applied the fix from 212.22, in three steps (each step was measured, and the fir
   frames with the Sofdec/ADX card at frame 50, the film at 640x320 starts at frame 70; presents are 1.0/s
   through the cards and 60.0/s from the film on.
 
+### 212.24 The NOW LOADING hang after the film: the main EE thread dies on a clobbered `$ra`
+
+The film now ends into a frozen "NOW LOADING". It is not the movie path and not the host presenter: the guest
+dies before the movie would even start.
+
+Measured (`TOL_TRACE_EE_THREADS=1`, `TOL_TRACE_PARK=1`, 130 s with `TOL_HOST_MOVIE=1`):
+
+```
+[badpc] thread=1 pc=0x00000001 from=0x002060E8 ra=0x00000001 sp=0x01FFFF40
+        recent=0x002060E8, 0x00335134, 0x00231758, ...
+[eethreads] tid=1 Dormant wait=- pc=0x00000001
+[eethreads] tid=2 Waiting wait=sema id=3 (count 0, waiters=1)
+[eethreads] tid=3 Suspended; tid=4/5 Waiting wait=sleep (0x198E14 / 0x198EF8, CRI workers)
+```
+
+`running=0` afterwards: nothing pumps the loader any more, so no further AFS reads are issued and the screen
+stays at NOW LOADING. This is the same failure family as session 204 (the main thread died returning to a
+small integer), at different sites: `0x1` (from `0x002060E8`, the movie loader), `0x4A` (from `0x00197348`,
+the CRI/ADXF library), plus `0x35`/`0x38` seen before.
+
+Mechanism: the recompiled corpus splits functions into rows, and the scheduler can dispatch an *interior*
+row (`0x2060E8`) after a checkpoint/park. Its frame at `sp=0x01FFFF10` holds the caller's `$ra` at
+`sp+0x20 = 0x01FFFF30`. That stack slot is the main thread's recycled scratch area: new probe `TOL_SLOTM=1`
+(watch `0x1FFFF30`, prints the pc running when it changed) shows `0x00000001` written there during boot by
+`pc=0x00139888` (the GS setup region). When the loader's epilogue `ld ra,0x20(sp); jr ra` (0x206120) runs, it
+returns to 1, `dispatchGuestBranch` sees a non-fallthrough and unwinds, and the scheduler parks tid 1.
+
+Attempted repairs (both env-gated, neither is a fix on its own):
+
+* `TOL_RET_REPAIR=1` (`ps2_runtime.cpp`): if a *dispatched call* returns to a non-dispatchable pc, restore the
+  fallthrough. It never fires here - the corrupt return is produced by a scheduler-dispatched row, not by a
+  call that goes through `dispatchGuestBranch`.
+* `TOL_BADPC_RETRY=1` (`EeScheduler.cpp`): on a bogus pc, re-dispatch the last good pc. It replays `0x2060E8`
+  once, then the next `jr` returns to `0x004079A0` (a TCB pointer) and the thread is parked anyway - the
+  frame is already destroyed, so replaying cannot recover the real continuation.
+
+So the real fix has to stop the frame slot from being reused while the row is parked, or keep the continuation
+outside guest memory (a host shadow return stack keyed by dispatch depth). Both are recompiler/runtime work,
+not port work.
+
+New diagnostics retained (all inert by default): `TOL_RET_REPAIR=1`, `TOL_BADPC_RETRY=1`, `TOL_SLOTM=1`
+(plus the existing `TOL_TRACE_PARK`, `TOL_TRACE_RA1`, `TOL_SLOT38`).
+
