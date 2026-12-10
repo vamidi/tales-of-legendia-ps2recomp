@@ -99,6 +99,19 @@ namespace
     std::atomic<bool> gHostMovieRequested{false};
     // True while a host movie frame is being published/presented, so the runtime presents at host rate.
     std::atomic<bool> gHostMovieActive{false};
+    // TOL_HOST_MOVIE: ON by default. The guest's own CRI/VDEC playback never completes in this port (see
+    // PS2_PROJECT_STATE 212.16-212.24), so leaving it off means the intro does not render at all. Set
+    // TOL_HOST_MOVIE=0 (or off/false/no) to fall back to the guest path.
+    bool hostMovieEnabled()
+    {
+        static const bool enabled = [] {
+            const char *value = std::getenv("TOL_HOST_MOVIE");
+            if (value == nullptr || *value == '\0')
+                return true;
+            return !(value[0] == '0' || value[0] == 'n' || value[0] == 'N' || value[0] == 'f' || value[0] == 'F');
+        }();
+        return enabled;
+    }
 
     // Shared timeline counters. Every probe stamps these, so submits, polls and frames sit on one axis.
     uint32_t gFrameTicks = 0u;
@@ -13208,7 +13221,7 @@ namespace tol
         static void hostMovieTick()
         {
             static bool sThreadStarted = false;
-            if (sThreadStarted || std::getenv("TOL_HOST_MOVIE") == nullptr)
+            if (sThreadStarted || !hostMovieEnabled())
                 return;
             sThreadStarted = true;
             // Let the runtime present at host rate while the film is on screen.
@@ -13227,7 +13240,7 @@ namespace tol
     {
         const bool moviePump = std::getenv("TOL_MOVIE_PUMP_FRAME") != nullptr;
         const bool appPump = std::getenv("TOL_APP_PUMP_FRAME") != nullptr;
-        const bool hostMovie = std::getenv("TOL_HOST_MOVIE") != nullptr;
+        const bool hostMovie = hostMovieEnabled();
         if (!moviePump && !appPump && !hostMovie)
             return;
         const bool nodeEveryFrame = std::getenv("TOL_MOVIE_NODE_FRAME") != nullptr;

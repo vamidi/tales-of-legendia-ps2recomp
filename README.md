@@ -49,10 +49,12 @@ $env:TOL_GFX_SCREENSHOT_DIR="logs\shots"
 $env:TOL_GFX_SCREENSHOT_EVERY="1"
 ```
 
-The opening movie can be decoded on the host and presented over the (non-working) guest CRI/VDEC path:
+The opening movie can be decoded on the host and presented over the (non-working) guest CRI/VDEC path. It is
+**on by default** - the guest's own playback never completes in this port, so without it the intro shows only
+the guest's first partial frames:
 
 ```powershell
-$env:TOL_HOST_MOVIE="1"        # decode data\CD\AFS\MOVIE.AFS member 0 with the bundled FFmpeg, present it
+$env:TOL_HOST_MOVIE="0"        # opt out: guest path only
 ```
 
 It starts where the game starts it: right after the three startup logo cards, when the movie-phase loader node
