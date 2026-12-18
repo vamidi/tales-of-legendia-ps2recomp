@@ -1376,6 +1376,36 @@ struct SdlGpuBackend::Impl {
                 }
             }
         }
+        // TOL_DUMP_VRAM_AFTER=<seconds> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM once,
+        // on the first draw at or after that wall-clock time. Diagnostic only.
+        if (const char *afterSpec = std::getenv("TOL_DUMP_VRAM_AFTER"))
+        {
+            static bool sDone = false;
+            static const double sAfter = std::atof(afterSpec);
+            static const auto sStart = std::chrono::steady_clock::now();
+            if (!sDone)
+            {
+                const double elapsed =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
+                if (elapsed >= sAfter)
+                {
+                    sDone = true;
+                    const char *prefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                    if (prefix == nullptr || *prefix == '\0')
+                        prefix = "logs/vram_after";
+                    char path[512];
+                    std::snprintf(path, sizeof(path), "%s.bin", prefix);
+                    if (std::FILE *fp = std::fopen(path, "wb"))
+                    {
+                        std::fwrite(vram.data(), 1u, vram.size(), fp);
+                        std::fclose(fp);
+                        std::fprintf(stderr,
+                                     "[vramafter] t=%.1f draw fbp=%u tbp0=%u psm=%u -> %s\n", elapsed,
+                                     context.frame.fbp, context.tex0.tbp0, context.tex0.psm, path);
+                    }
+                }
+            }
+        }
         // TOL_DUMP_VRAM_ONTEX0=<tbp0> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM the first
         // time a draw binds this texture page. Frame-number triggers cannot be aimed at a phase that moves
         // by 3x between runs; a TEX0 bind is an exact milestone. Also prints the full TEX0 and the draw's
@@ -1410,20 +1440,20 @@ struct SdlGpuBackend::Impl {
         if (std::getenv("TOL_TRACE_TEXBIND") != nullptr)
         {
             struct BindKey { uint32_t tbp0, psm, cbp, cpsm, tbw, tw, th, fbp; uint32_t count; };
-            static BindKey sBinds[96] = {};
+            static BindKey sBinds[256] = {};
             static uint32_t sBindCount = 0u;
             const GSTex0Reg &b0 = context.tex0;
             const uint32_t bFbp = context.frame.fbp;
             bool bKnown = false;
             for (uint32_t i = 0u; i < sBindCount; ++i)
-                if (sBinds[i].tbp0 == b0.tbp0 && sBinds[i].psm == b0.psm && sBinds[i].cbp == b0.cbp &&
+                if (sBinds[i].tbp0 == b0.tbp0 && sBinds[i].psm == b0.psm &&
                     sBinds[i].fbp == bFbp && sBinds[i].tw == b0.tw && sBinds[i].th == b0.th)
                 {
                     ++sBinds[i].count;
                     bKnown = true;
                     break;
                 }
-            if (!bKnown && sBindCount < 96u)
+            if (!bKnown && sBindCount < 256u)
             {
                 sBinds[sBindCount] = {b0.tbp0, b0.psm, b0.cbp, b0.cpsm, b0.tbw, b0.tw, b0.th, bFbp, 1u};
                 ++sBindCount;
@@ -1435,6 +1465,70 @@ struct SdlGpuBackend::Impl {
                              static_cast<int>(state.prim.type));
             }
         }
+        // TOL_TRACE_DRAWS_AFTER=<seconds>: from that wall-clock second on, log the first occurrence of every
+        // distinct draw key (full TEX0 + framebuffer + primitive state) with its geometry. Diagnostic only;
+        // inert unless the variable is set. Useful to see title-era draws that reuse boot-era class keys.
+        if (const char *drawAfterSpec = std::getenv("TOL_TRACE_DRAWS_AFTER"))
+        {
+            static const double sAfterSec = [] {
+                const char *v = std::getenv("TOL_TRACE_DRAWS_AFTER");
+                return v != nullptr ? std::atof(v) : 0.0;
+            }();
+            static const auto sStart = std::chrono::steady_clock::now();
+            static uint32_t sSeq = 0u;
+            ++sSeq;
+            const double elapsed =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
+            if (elapsed >= sAfterSec)
+            {
+                struct DrawKey {
+                    uint32_t fbp, fbw, fpsm, type, iip, tme, abe;
+                    uint32_t tbp0, tbw, psm, tcc, tfx, cbp, cpsm, csa, tw, th;
+                    uint32_t v0r, v0g, v0b, v0a;
+                    uint32_t count;
+                };
+                static DrawKey sKeys[512] = {};
+                static uint32_t sKeyCount = 0u;
+                const GSVertex &k0 = batch.vertices[0];
+                const GSVertex &k1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                const GSTex0Reg &kt = context.tex0;
+                bool kKnown = false;
+                for (uint32_t i = 0u; i < sKeyCount; ++i)
+                {
+                    DrawKey &e = sKeys[i];
+                    if (e.fbp == context.frame.fbp && e.fbw == context.frame.fbw &&
+                        e.fpsm == context.frame.psm && e.type == static_cast<uint32_t>(state.prim.type) &&
+                        e.tme == (state.prim.tme ? 1u : 0u) && e.abe == (state.prim.abe ? 1u : 0u) &&
+                        e.tbp0 == kt.tbp0 && e.tbw == kt.tbw && e.psm == kt.psm && e.cbp == kt.cbp &&
+                        e.cpsm == kt.cpsm && e.csa == kt.csa && e.tw == kt.tw && e.th == kt.th)
+                    {
+                        ++e.count;
+                        kKnown = true;
+                        break;
+                    }
+                }
+                if (!kKnown && sKeyCount < 512u)
+                {
+                    DrawKey &e = sKeys[sKeyCount];
+                    e = DrawKey{context.frame.fbp, context.frame.fbw, context.frame.psm,
+                                static_cast<uint32_t>(state.prim.type), state.prim.iip ? 1u : 0u,
+                                state.prim.tme ? 1u : 0u, state.prim.abe ? 1u : 0u,
+                                kt.tbp0, kt.tbw, kt.psm, kt.tcc, kt.tfx, kt.cbp, kt.cpsm, kt.csa,
+                                kt.tw, kt.th, k0.r, k0.g, k0.b, k0.a, 1u};
+                    ++sKeyCount;
+                    std::fprintf(stderr,
+                                 "[draf%u] t=%.1f seq=%u fbp=%u fbw=%u fpsm=%u | type=%d iip=%u tme=%u abe=%u "
+                                 "| tex tbp0=%u tbw=%u psm=%u tw=%u th=%u tcc=%d tfx=%d cbp=%u cpsm=%u csa=%u "
+                                 "| rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u | v0=(%.1f,%.1f) v1=(%.1f,%.1f) "
+                                 "| written=[%u,%u..%u,%u] verts=%u\n",
+                                 sKeyCount, elapsed, sSeq, e.fbp, e.fbw, e.fpsm,
+                                 static_cast<int>(state.prim.type), e.iip, e.tme, e.abe,
+                                 e.tbp0, e.tbw, e.psm, e.tw, e.th, kt.tcc, kt.tfx, e.cbp, e.cpsm, e.csa,
+                                 e.v0r, e.v0g, e.v0b, e.v0a, k1.r, k1.g, k1.b, k1.a, k0.x, k0.y, k1.x, k1.y,
+                                 written.x0, written.y0, written.x1, written.y1, batch.vertexCount);
+                }
+            }
+        }
         // TOL_TRACE_GSDRAWS=1: report every distinct (framebuffer, tme, texture page) draw class the moment it
         // first appears, plus a periodic total. This answers two questions at once that the other probes cannot:
         //   - does anything ever draw INTO page 280 (the page the display copy reads)?
@@ -1444,7 +1538,7 @@ struct SdlGpuBackend::Impl {
             static uint32_t sDrawTotal = 0u;
             static uint32_t sClassCount = 0u;
             struct DrawClass { uint32_t fbp, tme, tbp0, type, psm, cbp; uint32_t count; };
-            static DrawClass sClasses[128] = {};
+            static DrawClass sClasses[512] = {};
             ++sDrawTotal;
             const uint32_t dFbp = context.frame.fbp;
             const uint32_t dTme = state.prim.tme ? 1u : 0u;
@@ -1456,14 +1550,14 @@ struct SdlGpuBackend::Impl {
             for (uint32_t i = 0u; i < sClassCount; ++i)
             {
                 if (sClasses[i].fbp == dFbp && sClasses[i].tme == dTme && sClasses[i].tbp0 == dTbp &&
-                    sClasses[i].type == dType && sClasses[i].psm == dPsm && sClasses[i].cbp == dCbp)
+                    sClasses[i].type == dType && sClasses[i].psm == dPsm)
                 {
                     known = true;
                     ++sClasses[i].count;
                     break;
                 }
             }
-            if (!known && sClassCount < 128u)
+            if (!known && sClassCount < 512u)
             {
                 sClasses[sClassCount].fbp = dFbp;
                 sClasses[sClassCount].tme = dTme;

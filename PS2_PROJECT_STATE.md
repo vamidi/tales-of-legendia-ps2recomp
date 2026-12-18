@@ -6,6 +6,57 @@
 
 ---
 
+## CURRENT STATUS - updated 2026-12-18 (session 216; READ THIS FIRST, then jump to *Session 216* at the bottom)
+
+> **Session 216 - REFERENCE TITLE IS WATER/MPEG VIDEO; MISSING FOLIAGE/WATER IS THE IPU VIDEO GATE.**
+> Live PCSX2 title (fresh boot, ~147-165 s): blue water-ripple background + bright blue crystal logo +
+> cream/white TALES OF LEGENDIA + white PRESS START BUTTON + copyright. The background is MPEG-2 video
+> decoded by the PS2 IPU (Session 197), not a 2D sprite texture. Port title burst draw keys are all reused
+> boot-card/text/fade pages (tbp0=14976 sepia card, 15744 glyphs, 10752/11648/11904 composites), and
+> page14976 is overwritten every host-movie frame by broken 256x256 CT32 IPU frames (decoded: blank gray +
+> tiny garbled bar). Port still crashes intermittently at wall ~100 s on the scheduler top-of-stack pc=1
+> crash; `TOL_HOST_MOVIE_SPEED=2` survived one run (titleent=7/titlespr=26) but overlay was not presented.
+> Added inert probes: TOL_TRACE_DRAWS_AFTER, TOL_DUMP_VRAM_AFTER, TOL_DUMP_TITLE_VRAM_DIR,
+> TOL_WATCH_FROM_FRAME, TOL_TITLE_AFTER_EOF; title chain now also queued from VBlank pump. Next: fix the
+> IPU/title-video decode gate (or host-decode the title stream) and retest overlay on a surviving run with
+> TOL_TRACE_TEX0W/TEXBIND/TITLEENT. Details: *Session 216*.
+
+---
+
+## CURRENT STATUS - updated 2026-12-18 (session 215; READ THIS FIRST, then jump to *Session 215* at the bottom)
+
+> **Session 215 (latest) - THE TITLE LOGO AND PRESS START NOW DRAW. Root cause: remaining macro-mode vlqi/vsqi
+> helpers were never overridden, so the title sprite transform matrix stayed zero.** `FUN_002E9720` / entity draw
+> `0x1EC150` / sprite quad `0x239D00` were all called post-film, but `q0..q3` (the VU0 transform) read as zero.
+> Added overrides for `0x15BEE0` (builds pending clip vectors q27..q30), `0x15C780` (4-qword block write),
+> `0x15C7B0` (4-qword block read), `0x15C090` (viewport q9/q10); q0/q3 now match the reference seed
+> (`3A000801,...`). Screenshot `logs/s214/vramtrace4/frame_007440.png` shows the **TALES OF LEGENDIA logo, PRESS
+> START BUTTON and copyright text** over the teal/blue gradient. Remaining defects are visual: logo/text are very
+> faint/dark, stray gold/red/white polygons cover parts of the frame, and the reference's green-foliage background
+> (`logs/refseq2/t044/t045.png`) is absent. Page 224 changes for ~360 VBlanks after the film then stops (title wait
+> state). **Crash note:** enabling all extra VU0 overrides (104510/550, 15BFF0, 15C6E0/700/720, 15C7F0) raised the
+> intermittent film-end pc=1/0xE6A top-of-stack crash rate to ~5/8, so those are disabled in the installed entry
+> list; the minimal set (`15C740,15C760,15BF60,15C780,15C7B0,15BEE0,15C090`) survived cleanly. Next: trace the
+> logo/PRESS-START texture binding (TEX0/CLUT/alpha) and the missing foliage background. Details: *Session 215*.
+
+---
+
+## CURRENT STATUS - updated 2026-12-11 (session 214; READ THIS FIRST, then jump to *Session 214* at the bottom)
+
+> **Session 214 (latest) - THE POST-FILM GATE IS THE GUEST'S ASYNC LOAD, AND THE MAIN THREAD DIES IN ITS TEARDOWN.**
+> Measured: the opening film ends at ~106.4 s; in the same instant the boot loader runs unit 1 a **4th** time
+> (`[cardinit] node=0x63D890 mode=1`) and most runs take a non-dispatchable scheduler pc (`0xcb8..0xe9a`,
+> `sp=0x1ffff40`, the top-of-stack `$ra` slot) -> `makeDormant`, `mainIters` frozen, `paceWait` 99.6 %.
+> `TOL_RET_REPAIR` cannot see it (scheduler path, 0 hits). The loader `FUN_00204690` loops on `loader+0x14`
+> (= **0x63D864**, registered as **"TTL LOOP"** with the async-load manager); it sets 1 at entry and the guest's
+> load manager sets it again, so clearing it does not work (measured `0 -> 0` then 1 at the unit). App cell is
+> not the gate (state 4 completes before the cards). `TOL_MOVIE_STAGE_KEEP=1` avoids the crash but the guest then
+> shows 100 % black. **Next:** implement/complete the IOP CRI member read (Option B, 212.19) so the post-movie
+> stream load finishes; then the loader exits instead of replaying unit 1 and the title scene is created.
+> Details and probes: *Session 214*.
+
+---
+
 ## CURRENT STATUS - updated 2026-11-29 (session 208; READ THIS FIRST, then jump to *Session 208* at the bottom)
 
 > **Session 208 (latest) - BOOT SPEED MEASURED AND TWO DEFECTS FIXED; the slowdown is CPU-bound guest
@@ -16800,3 +16851,800 @@ blank frames either side of it). Card scaling still looks off only in the 1280x1
 in the normal window. The 6 s hold keeps the loader's screen up long enough to see it.
 Also observed with `TOL_HOST_MOVIE=0`: after ~20 s of black the guest renders the opening film itself
 (composed frames 69+, 1024x896) - the 212.16 "guest CRI never renders" note needs re-measuring.
+
+## Session 214 (2026-12-11) - POST-FILM GATE FOUND: the guest re-enters unit 1 and dies on a corrupted return; the loader "TTL LOOP" word is a shared load-busy flag the guest sets again
+
+Goal this session: the start-menu/title screen after the opening film. Baseline is the session-213 build (`TOL_HOST_MOVIE` on by default).
+
+### 214.1 Measured timeline at the end of the film (clean run, 240 s, no probes)
+
+- The opening film ends at wall ~106.4 s (`[hostmovie] t=106.46s target=3190`, then `end of movie`).
+- In the SAME instant the guest runs `FUN_00204240` mode 1 a **4th time**: `[cardinit] node=0x0063D890 mode=1`
+  (the three startup cards were modes 1/2/3 at 24-32 s). So the boot loader has started a **second unit pass**.
+- Immediately after, most runs take a non-dispatchable scheduler pc:
+  `[guest-branch:missing-target] kind=DirectJump op=EE scheduler source=0xcxx target=0xcxx ra=0xcxx
+   sp=0x1ffff40 ... a0=0x3a7fb0 a0[8]=0x3b1998` (values measured: 0xcb8, 0xcd5, 0xcd7, 0xcdc, 0xcdf, 0xce1, 0xe9a).
+  The scheduler calls `makeDormant`, `mainIters` freezes (~1430-1575), `gif` stops, `paceWait` 99.6 %.
+- The bad pc varies run to run and the crash is intermittent (~2 of 3 runs); one run continued past it.
+
+### 214.2 The corrupted return is NOT a dispatchGuestBranch repair candidate
+
+`TOL_RET_REPAIR=1` fired **0 times** in a 330 s run and the crash still occurred. The bad pc reaches the run loop
+as the thread's context pc (`EeScheduler.cpp` bad-pc branch), not through a call boundary, so the fallthrough
+repair cannot see it. The corrupted `$ra` comes from the top-of-stack frame (sp=0x1ffff40, saved ra at
+0x1ffff30), the session 154/212.24 slot-sharing class.
+
+### 214.3 Why unit 1 repeats: FUN_00204690 loops on a shared load-busy word
+
+`FUN_00204690` is the boot loader (object 0x63D850, vtable 0x3D4770, slot +0xC):
+
+- entry sets `loader+0x14 = 1` (0x2046b4) and registers that word with the async-load manager
+  (`FUN_00283640(rec, 0x3C6F00, &loader+0x14)` + `FUN_00283880`); the name is `"TTL LOOP"`.
+- loop head 0x2046f8 reads the word; body creates unit 1 (`FUN_002045b0(1)`), then (first pass) units 2 and 3,
+  then the movie scene (`FUN_002073A0` -> 0x206000, vtable 0x3D47D0 / 0x206310), then the fallback wait node
+  (`FUN_00205EF0` -> 0x2055B0), then checks the word again (0x204880 -> 0x204704 = create unit 1 again).
+- measured state word: **0x63D864**. New probe `[loaderloop]` captured it from the function's own argument
+  (`loader=0x0063D850 state 3->1`).
+- `TOL_BOOT_DONE` (write 0 at film end) found the word **already 0** two seconds before the film ended
+  (`[bootdone] loader state [0x0063D864] 0 -> 0`), yet it read **1** at the 4th `[cardinit]`. So the guest
+  (the load manager) sets it back: it is a "something is loading" flag, not a one-shot completion.
+  Clearing it cannot work.
+
+### 214.4 App-cell state is not the gate
+
+`[appstep]` (new, TOL_TRACE_APPSTEP) on `FUN_00365630`, app 0x63E3D0: outer 1, phases 0 -> 1 -> 3, then
+`[state4] #1/#2` (outer 4) completes to outer 0 **before the cards**. The app job is not what holds the loader.
+
+### 214.5 Keeping the movie stage alive is not enough
+
+`TOL_MOVIE_STAGE_KEEP=1` (force `FUN_00206210`, the stage's "finished" test, to return 0) prevents both the
+crash and the unit replay, but the guest then runs at ~15 % duty with `mainIters` frozen at 453 and presents
+**100 % black at 1280x896** for 150 s. The title is not produced by the stage alone; it needs the decode/load.
+
+### 214.6 MOVIE.AFS members are story FMVs, not a title loop
+
+22 members, all MPEG-PS. Member 1 (50.8 MB) decodes to a night sea scene with a small boat - a story movie,
+not the title background. So the title cannot be approximated by playing the next AFS member.
+
+### 214.7 Conclusion and next step
+
+The post-film gate is the guest's own asynchronous load / CRI stream (the same 212.19 root cause): the loader
+re-enters unit 1 because its "TTL LOOP" busy word is re-set by a load that the port never completes, and its
+teardown path is where the top-of-stack `$ra` corruption kills the main thread. The two ways forward are:
+
+1. **Correct (Option B from 212.19):** make the IOP/CRI member read actually complete for the stream the guest
+   opens after the movie (DVCI opens the archives; no member read follows). Then the loader's word clears
+   normally, unit 1 does not repeat, and the title scene is created by the game.
+2. **Bypass (Option A extended):** if the title background is video, decode it on the host and present it while
+   the guest title logic runs; but the guest title logic still needs the load to complete, so this only helps
+   after (1) or with a separate trigger.
+
+Before (1), one cheap measurement is still missing: the guest's own decoder DID render the opening film in
+session 213 with `TOL_HOST_MOVIE=0`, so re-measure whether the *second* stream (post-movie) is opened at all
+(`TOL_TRACE_DVCI=1 TOL_TRACE_FILEIO=1 TOL_TRACE_PC=0x12BED8,0x267CA0`) and which path returns before the read.
+
+### 214.8 New probes left in the tree (all inert by default)
+
+- `TOL_TRACE_BADPC=1` (`EeScheduler.cpp`): the non-dispatchable-pc report without the `[ee-park]` flood
+  (`TOL_TRACE_PARK` is unusably slow: it made a 240 s run reach only mainIters 439).
+- `TOL_TRACE_APPSTEP=1`: `[appstep]` (app outer/next/phase + loader word changes) and `[loaderloop]`.
+- `[cardinit]` now prints `stateAddr`, `loaderState`, `appBusy`.
+- `[hostmovie] duration=... fps=...` at open.
+- `TOL_BOOT_DONE=1` (experiment, measured not to work) and `TOL_MOVIE_STAGE_KEEP=1` (experiment, black).
+- Runs: `console/runs/20261211T103042Z.log` (clean stall), `...T104438Z` (survivor), `...T104836Z` (stall),
+  `...T110343Z` (wrong-object write), `...T111041Z` (order/app), `...T111606Z`/`...T112334Z` (boot-done),
+  `...T113015Z` (0x63D864 confirmed), `...T113710Z` (stage keep, black). Screenshots under `logs/s214/`.
+
+### 214.9 Crash hardening (fix, default on): the FUN_001A35F0 epilogue return
+
+Measured with `TOL_SLOT38` + `TOL_TRACE_BADPC`: every bad-pc event that produced a dispatch ring was preceded by
+a dispatch at **0x1A36A0**, the epilogue of `FUN_001A35F0`:
+
+```
+001a36a0  move a0, s0
+001a36a4  ld   ra, 0x8(sp)
+001a36a8  ld   s0, 0x0(sp)
+001a36ac  j    0x001a34d8
+001a36b0  addiu sp, sp, 0x10
+```
+
+`FUN_001A1498` calls it from the single site 0x1A1524 (`$ra = 0x1A152C`). The frame's `$ra` slot is
+**0x1FFFF38**; `TOL_SLOT38` shows it holding `1` for long stretches while shallow frames are recycled, and
+`0xCD2/0xCDE/0xCFF` at the failure. The epilogue then returns to that integer and the scheduler parks tid 1.
+
+Fix in `src/runtime/tol_overrides.cpp`, `installMovieStreamReturnFix` (installed with the other per-address
+fixes): it wraps the epilogue slot 0x1A36A0 (and the entry slot 0x1A35F0) and, when the row leaves a
+non-dispatchable pc, restores the single call site's continuation **0x1A152C** (the entry wrapper prefers its
+own entry `$ra` when that is dispatchable). It acts **only for tid 1**: the CRI worker threads dispatch the same
+interior slot with their own stacks, and an early version wrongly repaired them to the main thread's continuation.
+Logs `[movieret]`.
+
+**Verified** (240 s, `TOL_QUIET_XGKICK=1 TOL_TRACE_BADPC=1 TOL_SLOT38=1`):
+
+```
+[cardinit] node=0x0063D890 mode=1 ... (film ends)
+[movieret] epilogue returned to 0x00000D02 -> 0x001A152C (#1)
+... guest 99.8 %, mainIters 1550 -> 1569 -> 1581, 0 [badpc]
+IPU_CTRL write 40000000
+IPU cmd 50000000 (in=128 bytes) / 58000000 (in=64) / 60000000 (in=32) / 90000000
+... gif 6 -> 8 (+2 submissions)
+```
+
+So the 0xCDx class is repaired and the guest now survives the film teardown and reaches the IPU/decode path
+(the session 204-207 goal) instead of parking. The run's turncost output stops ~36 s after the film end (guest
+blocks after that IPU sequence) - that is the next gate, not this crash.
+
+### 214.10 Remaining crash class (not this fix): return to pc 1
+
+A 220 s run with `TOL_TRACE_EE_THREADS=1` showed `tid=1 Dormant pc=0x00000001 ra=0x00000001 sp=0x01FFFF40`
+while `tid=4` ran at 0x1A36A0, `mainIters` frozen at 1430. This is the session-212.24 "return to 1" path through
+the same 0x1FFFF38 slot, produced by a different consuming row. Next: run `TOL_TRACE_BADPC=1` until that event
+and apply the same single-call-site repair to the row named in the ring.
+
+### 214.11 `TOL_SLOT38` widened
+
+The probe now reports any change to a **non-code value** (< 0x00100000), not only 0x38, so the film-end class
+(0xCDx..0xExx and 1) is visible with the pc that was running. Run: `console/runs/20261211T141302Z.log`.
+
+### 214.12 With the return fixed the port reaches the reference's title-state object
+
+Fast run (`20261211T145545Z.log`, 240 s): the movieret repair fired **6 times** at the film end
+(`0xCD2/0xD02 -> 0x1A152C`), `[badpc]` stayed 0, and the loader ran **4 units** - the fourth is exactly the
+object session 161 measured at the reference title: `[cardinit] node=0x0063D890 mode=1`, vtable `0x3D4750`,
+`stateAddr=0x0063D864`. `mainIters` advanced 1576 -> 1769 (+193) after the film, `gif` 6 -> 8, and the guest
+issued IPU commands (`IPU_CTRL 0x40000000`; `IPU cmd 0x50000000/0x58000000/0x60000000/0x90000000`). It then
+settles into the GS worker loop (`tid=1 pc=0x001F8168`) with the title/graphics thread `tid=6` still suspended.
+
+### 214.13 The title chain start is FUN_002062A0 (vtable 0x3D47D0+8) and it is never entered
+
+`0x2062A0` is the "+8" slot of the movie-stage vtable `0x3D47D0`. Reference chain (session 161 backtrace):
+`0x2062A0 -> 0x3353C0 -> 0x2542D0 -> 0x254030 -> 0x2540B0 -> 0x259B20 -> 0x1B75D8 -> 0x198B20 -> 0x199200
+-> ResumeThread(6)`.
+
+- The scene manager is `*(stage+0x14)`; captured live by `movieUpdateGuard` as **0x63DCF0**.
+- `FUN_003353C0(manager)` branches on `manager+0x70`: 0 -> `FUN_002542D0(*(manager+4), +0x74, +0x78)` (the
+  unit/title chain), 1 -> `manager+4` vtable[0x18]. The constructor `FUN_00335170` initialises only up to
+  `+0x6c`; the port's block held **0x00E700F8** at `+0x70`, so it took neither path (the reference has 0).
+- `TOL_TITLE_CHAIN=1` zeroes `+0x70/+0x74/+0x78` and queues `FUN_003353C0(manager)`. Measured: the chain
+  starts (`0x2542D0` x2, `0x259B20` x4, `0x285E80` x2) but **stops before `0x1B75D8`/`0x198B20`**, so
+  ResumeThread(6) never runs.
+- `TOL_TITLE_RESUME6=1` resumes and wakes tid 6 after 600 frame ticks (`rc=0/0`). tid 6 runs and is then
+  re-suspended at `0x198FD0` with no draw - exactly session 162: it idles because its command never arrives.
+
+### 214.14 The service dispatcher runs, but with the wrong arguments
+
+The frame loop does call `0x259500` (`ra=0x1B76F8`, twice per pass) and `FUN_00259780` runs its 8 slot
+handlers (`iVar4 = 7..0`). The arguments are `a0=0, a1=1, a2=1`; the reference passes `a1=1, a2=<loaded work
+buffer>` (`0x158xxxx`). `a2=1` makes the title/movie service walk slots with no buffer. The service request
+argument table is therefore the next gate (who fills it, and why the port sees 1).
+
+### 214.15 Next (in order)
+
+1. Find the producer of the `0x259500` a2 argument: trace the service request structure updated before the
+   `0x1B7688` slot loop (the value 1 at a2 comes from a request whose args are 1/1). Fix it so the slot handler
+   receives the work buffer, which is what lets `0x259780` advance and eventually start the title loop.
+2. Alternatively make `FUN_002062A0` run where the guest intends it (it is a vtable slot; the port's node
+   framework never calls +8), now that the stage object exists.
+3. Once the title draws, the pad path is already wired (`TOL_TRACE_PAD`, `console/inputs/newgame.txt`) and the
+   title should poll `scePadRead`; then Start advances.
+
+New probes: `TOL_TRACE_EE_THREADS_AFTERFILM` (`g_tolFilmEndedFn`, dump only after the film), `TOL_TITLE_CHAIN`,
+`TOL_TITLE_RESUME6`. Runs: `20261211T145545Z` (4th unit + IPU), `...T150837Z`/`...T151512Z`/`...T152127Z`/
+`...T152727Z` (title-chain experiments), screenshots under `logs/s214/{ipu1,titlechain1..4}`.
+
+### 214.16 The a2 hypothesis is disproved; thread 6 does get a command but its service slot returns 0
+
+Asked to find who fills the 0x259500 second argument:
+
+- **Nobody does, by design.** `FUN_001B7688(slot)` walks the 0x49C6A0 table and calls each handler with **only
+  `a0 = entry.arg`** (`001b76f0 jalr v0`, delay `lw a0,4(s0)`). `a1/a2` are not set by the dispatcher; they are
+  whatever the dispatcher's caller left in those registers.
+- The port's slot-0 call comes from the GS interrupt: `0x166490 -> 0x19A068 -> 0x199F40 -> 0x1B77F8 ->
+  0x1B7688(0)`, and the GS callback invocation is built with `pc/a0/gp/sp/ra` only, so `a2` is 0/1. The
+  reference's `a2 = 0x158xxxx` is a leftover from its frame entry, not a parameter.
+- **`FUN_00259500` does not read a1/a2 at all**: it calls `FUN_00259568()` (service manager `FUN_002533A8()+0x10`)
+  and `FUN_00259780(a0)`. Session 160.4's "a2=work buffer starts the title" inference was wrong.
+
+The real command path to the graphics/title thread, all verified statically:
+
+```
+0x259B20 -> FUN_00258E88 -> FUN_001B75D8(6) -> table 0x49C820[6] -> 0x198BF8
+        -> FUN_00198B20(DAT_0039436C, DAT_003942E8) -> 0x199198 WakeupThread / 0x199200 ResumeThread
+        -> thread entry 0x198F38 runs one task -> 0x199268 SuspendIfActive
+```
+
+`FUN_001997A8` (the CRI/ADX init called by `FUN_001663A0`) registers it: `FUN_001b7580(6, 0x198bf8, 0)`.
+
+**Measured in the port** (`20261211T165214Z.log`, TOL_TITLE_CHAIN=1):
+
+- `[titlechain] table6 fn=0x00198BF8 arg=0x00000000` - the registration is present.
+- `0x258E88` entered **4x** and `0x198BF8` entered **4x**, so the chain reaches the resume task.
+- `FUN_00199198` inside `FUN_00198B20` wakes the thread (`ReferThreadStatus in {4,0xC} -> WakeupThread`) and
+  `0x199200` resumes it. tid 6 changes from `WaitSusp wait=sleep` to `Suspended wait=-` - it really ran a task
+  and was re-suspended by `0x199268`.
+- It still draws nothing (`gif` stays 6): the thread's own loop `0x198F38` calls **service dispatcher slot 6**
+  (`0x1B7888 -> 0x1B7688(6)`, table 0x49C6A0+6*0x30) every iteration and only does work when a handler returns
+  non-zero (`bne s0,zero,0x19902C`). In the port that slot returns 0, so the thread idles at 0x198FD0.
+
+**Next single step:** populate/verify service table **0x49C6A0 slot 6** (and the two hooks 0x49C860/0x49C868 set
+by `FUN_001b7658`/`FUN_001b7670`). That is what makes thread 6 do the title work; the resume chain itself is now
+proven to run.
+
+### 214.17 Stream service instrumented: the only entry is skipped by manager+0x24
+
+`TOL_TRACE_TITLE=1` wraps `FUN_00259780` and `FUN_00259848`. Measured (every run, boot and post-film):
+
+```
+[stream] entry #1 e=0x003B9A7C w0=3905624 w4=1 e64=0 mgr24=1 -> v0=0
+[stream] #1 gate0C=1 gate20=0 list=0x00000000 entries= 3905624 0 0 0 0 0 0 0 -> v0=1
+```
+
+- Slot 6's table (`0x49C6A0+6*0x30`) is `{0x259500, 0}`; registered by `FUN_00253548 -> FUN_00258c58 ->
+  FUN_001b7378(6, 0x259500, 0)`.
+- `FUN_00259500` passes its gates: `FUN_00199780()==1` (ADX init), `*(0x3B9A20)==0`; it calls
+  `FUN_00259780` which sees `*(0x3B9A0C)==1`, entry `0x3B9A7C` with `[+4]==1`, `[+0x64]==0`.
+- The single skip is **`FUN_00259AD8()` = `*(0x3B9A34)` == 1** (`mgr24`). `FUN_00259848` requires it to be
+  != 1 before it calls `FUN_002598E8(entry)` (the actual stream/unit update).
+
+### 214.18 Who sets manager+0x24
+
+`FUN_00259A98(a0, a1)` writes `a0+0x60 = a1` and `manager+0x24 = a1` (manager = `FUN_002533A8()` = `0x3B9A10`).
+It is called in pairs:
+
+- `FUN_00259B20` (the unit-start chain started by `FUN_003353C0`):
+  `FUN_002549a8(); FUN_00259a98(param,1); FUN_00258e88(); FUN_00259a98(param,0); ...; FUN_00258ef8(param)`
+- `FUN_00258F20`: `do { FUN_00259a98(param,1); FUN_0019A1C8(); FUN_00259a98(param,0); } while (...)`
+- `FUN_0019A1C8` = `FUN_0019A098` (resumes/wakes the ADXM VSync threads `*(0x39436C)`/`*(0x394370)`) +
+  `FUN_0019A690` + **`FUN_0019A1A0` which sets `0x39431C=1` and calls `SleepThread()`**.
+
+So the busy word is 1 exactly while the chain is parked in that `SleepThread`; the reference's hardware VBlank
+wakes it and the `FUN_00259a98(param,0)` then clears the word. The port has no such wake, which is why
+`mgr24` was measured 1 at every service call while the chain is inside the busy section (and 0 between them).
+
+### 214.19 Per-VBlank pump added (TOL_TITLE_WAKE) and what it proved
+
+Runtime hook `g_tolPerVBlankFn` (ps2_runtime.cpp, called from `EeScheduler` VBlankStart) + `titleVBlankPump`:
+while `mgr24==1` wake a `Waiting/Sleep` thread; while `mgr24==0` resume+wake the graphics thread 6
+(`0x198F38`), re-entering it at its loop head `0x198FA0` instead of the saved `0x198FD0/0x199024/0x19902C`.
+
+Measured (`20261211T204005Z.log`): the pump runs every VBlank (`[titlewake] ... resumed6=6`), and tid 6 ends
+`Suspended pc=0x198FA0` - but `[svc6]` still shows **only the single call** and the stream entry still reports
+`mgr24=1 -> v0=0`. So the resumed thread does not reach the slot-6 dispatch before it is suspended again
+(the `0x199268` at the end of its run, or the sleep at `0x199024`).
+
+### 214.20 Next single measurement
+
+Give thread 6 a wake that lands *after* its `SleepThread` and let it run the loop head once with `mgr24==0`:
+instrument the turn pcs of tid 6 (`TOL_WATCH_PC=0x198FA0,0x198FD0,0x1991E8,0x199268`) and the caller of the
+`0x199268` suspend, while the pump runs. That names whether the pump's resume is immediately undone by
+`FUN_00198B20`'s tail (suspend) or by the thread's own sleep path.
+
+### 214.21 The v0=4 entry ties, and why (diagnosis asked for)
+
+Instrumented `FUN_002598E8` (`[work]`), `FUN_002684C0` and `FUN_00268570`, plus the engine step:
+
+- `FUN_002598E8(e)` takes `obj = *(e+0x40)`, runs `FUN_002684C0(obj)` and then returns
+  `FUN_00268430(obj) != 1`. `FUN_002684C0` sets `obj+0x44=1` and calls `FUN_00268570(obj)`;
+  `FUN_00268430` returns `obj+0x44 == 0` when `obj+0x48` is 1..4 (otherwise true).
+- Engine step `0x232110` is alive and correct: `engine=0x4E9D70`, children `0x4E9DB0` (vt1C 0x230A50),
+  `0x5AA140` (vt1C 0x231EA0), `0x5AA170` (vt 0x3D50D0, vt1C 0x2853D0) - so **the scene pump is not missing**.
+- In the run where the priority nudge worked, the entry work ran (`mgr24=0 -> v0=4`) but no draw; in the next
+  run thread 6 stayed `Waiting` at `0x19902C` and `[work]` never fired (run-to-run variance in the scheduler).
+
+Conclusion: the missing piece is not the scene pump and not the title-thread scheduling any more; it is the
+stream's picture data - the guest's CRI/AVS reader. That is the IOP member-read path (Option B, 212.19).
+
+Next measurement (cheap): on a fast post-film run, trace whether the guest creates the title stream at all -
+`TOL_TRACE_PC=0x12BED8,0x267CA0,0x12CB78,0x128408` with `TOL_TRACE_DVCI=1 TOL_TRACE_FILEIO=1`. If a stream is
+opened, the IOP member read is the decisive fix; if not, the guest's stream state machine is.
+
+### 214.23 Post-film stream-chain trace: the first function that does not execute is 0x268688
+
+`TOL_TRACE_PC=0x268570,0x268688,0x26DD48,0x261C28,0x262060,0x262870,0x264AE8,0x264D68,0x266540,0x267CA0`
+(`20261211T213204Z.log`, fast run, film end + 4th unit):
+
+```
+[pc] enter 0x00268570 #1 a0=0x00B64A40 a1=0xFF000138 a2=1 ra=0x00268504
+[pc] exit  0x00268570 #1 pc=0x002685F8 ra=0x002685B4 v0=0x00000004
+... 13 identical calls, then nothing
+0x268688 / 0x26DD48 / 0x261C28 / 0x262060 / 0x262870 / 0x264AE8 / 0x264D68 / 0x266540 / 0x267CA0 = 0 calls
+```
+
+So the chain dies **inside FUN_00268570, before 0x268688**:
+
+- `FUN_00268570(obj)` only calls `FUN_00268688(obj)` when `obj+0x48` (state) is 2, 3 or 4.
+- The movie object (0xB64A40) is at **state 1**, so it takes `case 1: FUN_002686C8(obj)`.
+- `FUN_002686C8` advances the state to 2 only when **`*(obj+0x4C) > 1`** (2..6); otherwise it returns 1 and the
+  state never moves.
+
+**Who sets `obj+0x4C`:** `FUN_00268250` (`obj+0x4C = 3`) and `FUN_00269AB8` (`= 4`). The `=3` one is reached from
+the CRI stream callback:
+
+```
+FUN_00253D70 -> FUN_00253C00 -> FUN_00268208 -> FUN_00268250   (movie+0x4C = 3, "stream ready")
+FUN_00259088/FUN_00259180 -> FUN_00253C40 -> FUN_00269A38 -> FUN_00268250  (stop path)
+```
+
+So the port's movie object never receives the "stream ready" event; the CRI stream opens (`0x12BED8`, measured
+post-film with the same buffer) but its state machine never reaches `FUN_00253D70`, so `+0x4C` stays <=1, state
+stays 1, `0x268688` never runs, and the decode chain (`0x267CA0`) is never reached.
+
+**Wiring (next):** the IOP CDVD layer is complete and reads `CDVD.000`/the virtual ISO. Two candidate hooks:
+
+1. **Correct:** make the guest's stream open issue/complete its read (instrument `0x12BED8`'s read call and the
+   handle it uses) so `FUN_00253D70 -> FUN_00253C00` fires naturally and sets `+0x4C = 3`.
+2. **Diagnostic, one line:** set `movie+0x4C = 3` when the post-film stream open is detected, then watch
+   `0x268688 -> ... -> 0x267CA0`; if the chain then stops at `0x266540` (empty picture slots) the read is the
+   only remaining gap and option 1 is the fix.
+
+### 214.24 Stop/reset + file-open trace: the title does not start a CRI player at all
+
+`TOL_TRACE_PC=0x269A10,0x269970,0x269C30,0x1A9448,0x1AD5A0,0x253E78,0x253D70,0x268570,0x268688`
+(`20261211T230703Z.log`, fast run):
+
+```
+[pc] enter 0x00269970 #2 a0=0x00B64A40 a1=0 a2=0xFFFFFFFF a3=0x003B14D0 ra=0x00251440
+[pc] exit  0x00269970 #2 pc=0x001B5238 (CRI service)
+[pc] enter 0x00269A10 #2 a0=0x00B64A40 ra=0x002699C8
+[pc] exit  0x00269A10 #2 pc=0x0012CB30
+[pc] enter 0x001A9448 #20 a0=0x01AF9590 a3=0x0000014D  ra=0x0019F340
+[pc] enter 0x001AD5A0 #20 a0=0x00411160 a3=0x00000056
+[pc] exit  0x001AD5A0 #20 v0=0x003A75F8 (handle)
+[pc] exit  0x001A9448 #20 v0=0x00499DC0
+[pc] enter 0x001A9448 #21 a0=0x0052DBE4 a3=0x0001429B ra=0x0019F340
+...
+0x253E78 / 0x253D70 = 0
+```
+
+So after the film the game:
+
+1. **stops the movie player** - `FUN_00269970(movieObj)` -> `FUN_00269A10(obj)` which sets `+0x4C = 0`,
+   `+0x48 = 0` and calls `FUN_0026DD48(obj, 4)` (this is what overwrites the `+0x4C = 3` seed), then clears the
+   player registry;
+2. **opens files through the CRI file layer** - `FUN_001A9448` -> device open `0x1AD5A0`, returning handles
+   (`0x3A75F8`, `0x499DC0`), with open arguments `0x14D` and `0x1429B`;
+3. but **never calls the player start** `mwPlyStartFname` (`0x253E78`) or the ready step `0x253D70`.
+
+So the title is **not** started as a CRI/Sofdec movie in the port. The movie object's state machine
+(`0x268570`) therefore stays at state 1 forever, and no amount of seeding `+0x4C` survives the reset at step 1.
+The IOP CDVD layer is doing its job (file opens succeed and return handles); the missing piece is the guest-side
+decision to start a player, which this trace shows the game does not make.
+
+Next: follow the two opened handles `0x00499DC0` / `0x003A75F8` (which subsystem consumes them) and the title
+scene construction after `0x269970`; the player-start wiring is the wrong target for this title screen.
+
+### 214.25 The two opened handles are consumed: the ADXF reader runs after the film
+
+`TOL_TRACE_PC=0x19F298,0x19ED68,0x19EF58,0x1A9A68,0x1A9878,0x1A9810,0x1A9448,0x1AD5A0`
+(`20261211T232804Z.log`, fast run, post-film):
+
+| function | role | calls (lines / entries) |
+|---|---|---|
+| `0x19F298` | ADXF/CRI stream state machine | 496 lines (~248 calls), always returns 2 |
+| `0x19EF58` | read pump | 138 (~69 calls) |
+| `0x1A9A68` | device vtable[0x2C] status on handle `0x00499DC0` | 138 (~69), returns 1 |
+| `0x19ED68` | post-open step | 80 (~40) |
+| `0x1A9448` / `0x1AD5A0` | file open wrapper / device open | 42 / 42 (21 opens) |
+
+Post-film `[hostmovie] end of movie` at line 1492, 4th unit at 1584, and the reader keeps running on three stream
+objects (`0x39EA28`, `0x39E8A8`, `0x39E968`) with handle `0x00499DC0`. So:
+
+- the IOP CDVD layer serves the opens,
+- the ADXF reader is alive and pumped after the film,
+- the two handles are the reader's, not a movie player.
+
+The stream layer is therefore **not** the title blocker. The remaining gap is the title/menu logic that should
+turn these streamed bytes into the title draw (the movie object's state machine is reset at the film's end and
+never re-armed with a player, and the scene is already pumped by the engine).
+
+Next: trace `FUN_0019EF58`'s device read (the vtable slot it uses after `0x1A9A68`, not the status call) and the
+buffer it fills, then the consumer of that buffer in the title unit.
+
+### 214.26 The post-film black screen is the "PRESS START" node, and Start advances it
+
+Three measurements this session (all with `TOL_TITLE_CHAIN=1 TOL_TITLE_WAKE=1`, 240-260 s, fast runs unless noted).
+
+#### (a) The 4/4 movie state in PCSX2 is the OPENING FILM, not the title
+
+`0xB64A40 +0x48=4 +0x4C=4` with `0x268688` / `0x267CA0` running was sampled while the film was still decoding.
+Forcing the same state in the port (`TOL_TITLE_SEED4=1`, run `20261211T233544Z`) does advance the object:
+
+```
+[titlechain] seeded movie 4/4; stream 0xB66A80 +28=0x00764800 +2C=0x008A2040 +30=0x00926100 +34=0x00A3E140
+[pc] enter 0x00268570 ... -> 0x00268688 x16   (0x268570 now leaves at 0x268628, v0=0x10)
+[guest-branch:missing-target] kind=IndirectCall op=JALR source=0x25a2cc target=0x0
+    a0=0xb64a40 s0=0xb64a40 ... trace=0x262528 -> ... -> 0x2664A0 -> 0x266480 -> 0x25A1D8 -> 0x25A280
+```
+
+The chain lands in the Sofdec wrapper: `FUN_0025A280` does `pcVar2 = *(*(movie+0x1cb4) + 0x3c)` and calls it.
+`*+0x1cb4 = movie+0x30e0` (set unconditionally by `FUN_0025AF10`), and `+0x3c` is `FUN_0025B068`'s
+`param_2[0xf] = FUN_0025a3b0` - which `FUN_0025B068` skips when the global decoder block at `0x4E2E90`
+has `+8`/`+0x18` zero (`0x4E2E98` = buffer, `0x4E2EA8` = buffer in the reference). That block is wiped by
+`FUN_0025A0E0` (`FUN_0024A418(0x4e2e90,0,7)`), the stream close. So SEED4 re-enters an already-closed movie
+object; the title is not a movie (214.6). **SEED4 is a dead end - do not pursue it.**
+
+#### (b) Where the guest actually is after the film
+
+`TOL_TRACE_PC=0x1F7F30,0x1F7F60,0x1F7F90,0x1F7FC0,0x152B70,0x15231C` (`20261212T000055Z.log`):
+
+```
+[pc] enter 0x00152B70 #1500 ra=0x00165B90   <- last film-stage frame (mainIters 1579)
+... then only:
+[pc] enter 0x0015231C #8000 a0=0x004079A0 a1=4 ra=0x002048B0 v0=1
+```
+
+`ra=0x2048B0` is inside the **boot loader** `FUN_00204690`:
+
+```
+0x2048A8: FUN_0015231C();
+0x2048B0: v0 = FUN_00165420(node);      // FUN_001521C0(*(node)): 1 while *(node+0x1f0) == 1
+0x2048C0: if (v0) goto 0x2048A8;        // wait for the node
+0x2048C8: goto 0x204880                 // re-create unit 1 while loader+0x14 != 0
+```
+
+The node is the one made by `FUN_00205EF0 -> FUN_002052C0` (vtable `0x3D4790`); the loader busy word
+`0x63D864` reads 1 ("TTL LOOP", 214.3).
+
+#### (c) That node is the PRESS START screen (`FUN_002055B0`)
+
+`FUN_002055B0` (the node's tick, vtable `0x3D4790+0x2c`) fade-in loop:
+
+```
+do {
+  (*(*DAT_003db31c + 8))();  lVar7 = FUN_00204ED0(1.0f, node+0x18);  FUN_00169f90();
+  (*(*DAT_003db31c + 0xc))();
+  FUN_0015231c();
+  if (FUN_001520f0(FUN_001520c0()) == 1) break;      // node input == 1 (a button)
+} while (lVar7 == 0);
+...
+do { ...draw...; if (uVar13 < 0x385) continue; *piVar6 = 1; } // ~901-frame timeout
+LAB_00205818: if (*piVar6 != 0) break;
+...FUN_00101420(0x104) -> FUN_002EEFE0; 0x50 -> FUN_002ED210(obj,1); 0x80 -> FUN_002EF310(obj,...)  // title objects
+```
+
+So the title screen is built **after** a Start press (or skipped on the ~15 s timeout).
+
+**Measured, no input** (`20261212T001338Z.log`): `0x2055B0` entered, `0x204ED0` returns 1 (fade done),
+`mainIters` bursts +315 (the 901-iteration timeout loop), `0x2EEFE0/0x2ED210/0x2EF310 = 0 calls` - the node
+took the timeout and skipped the title objects.
+
+**Measured, with Start** (`20261212T001913Z.log`):
+
+- `run.py --input` sets `PS2X_INPUT_SCRIPT`, which `ps2xRuntime/src/lib/ps2_pad.cpp` does **not** read; the
+  script env is **`TOL_PAD_SCRIPT`**. New `console/inputs/startspam.txt` (START every 16 frames to 40000).
+- `[pad] frame 4082: press 0x0008` etc. Then, post-film:
+  `0x2055B0` -> `0x2EEFE0 x1`, `0x2ED210 x1` - **the title objects are created**.
+- The presented frame switches to 1280x896 but is still **100% black**.
+
+So the post-film blocker was never the movie/CRI stream: the game sits on the PRESS START node, and a Start
+press does take it into the title construction. The remaining gap is the **draw** of that node / those title
+objects (`DAT_003db31c` vtable +8/+0xC layer begin/end, `FUN_00169F90`, and the 0x3D6420 title object's own
+draw), not the loader.
+
+Next: instrument the node's draw (count `(*(*DAT_003db31c+8))`/`+0xc`, `FUN_00169F90`, and the 2D sprite
+submit inside `FUN_002ED210`'s object) while Start is held, and compare the GS packet count with the reference
+at the same point.
+
+Runs: `20261211T233544Z` (seed4), `20261212T000055Z` (loader wait), `20261212T001338Z` (timeout path),
+`20261212T001913Z` (startspam). Screenshots: `logs/s214/titlecheck`, `logs/s214/startpress`,
+`logs/s214/startspam` (last composed frame 1280x896, black).
+
+### 214.27 CORRECTION: the boot "title screen" is not the post-film one; post-film nothing creates the title
+
+Session 214.26 read the `0x2EEFE0` / `0x2ED210` hits as "Start created the title objects". **That was wrong.**
+The line numbers settle it:
+
+| run | event | line |
+|---|---|---|
+| `20261212T001913Z` | `0x2EEFE0` #1, `0x2ED210` #1 (ra=0x3660C0 / 0x3660E4, inside `FUN_00366090`) | 388, 390 |
+| same | `[hostmovie] end of movie` | 936 |
+| same | `0x2055B0` #2 (the loader node) | 991 |
+| `20261212T002631Z` | `0x2ED4E0` #1..#4 (ra=0x3661B0) | 397-408 |
+| same | `[hostmovie] end of movie` | 847 |
+| `20261212T003921Z` | `[titlescr]` #1..#12 (`0x365630`, the 0x3DA320 screen state machine) | 379-395 |
+
+So the title objects and the 0x3DA320 title screen exist only on the **boot logo screen**, before the film. After the
+film none of them is created: `0x365630` = 0 calls, `0x2EEFE0` / `0x2ED210` = 0, `0x2ED4E0` = 0.
+
+New probe `TOL_TRACE_TITLESCR=1` (wraps `0x365630`, prints phase/sub/res) on the boot screen:
+
+```
+[titlescr] #1 obj=0x0063E3D0 phase=1 next=-1 sub=0 res=0x00000000 inner=0x0063DA00
+[titlescr] #3 ... sub=1 res=0xFFFFFFFF
+[titlescr] #4 ... sub=3 res=0xFFFFFF0D        (= -0xF3, the "no save data" code FUN_00365700 handles)
+[titlescr] #11 ... phase=4 sub=0
+[titlescr] #12 ... phase=4 sub=1              (then the film starts; no further calls)
+```
+
+`FUN_00365630` is the title screen's step: phase 1 -> `FUN_00365700` (save-data probe: `FUN_002E0880(0)` =
+`*(u16*)0x4E9140 >> 2` saved-game count, `FUN_002DF2C0()` = 27 slots), phase 3 -> `FUN_00365CD0`,
+phase 4 -> `FUN_00365FD0`. Sub-state 3 with res `-0xF3` takes the "no saves" branch and moves to phase 4. So the
+state machine itself works.
+
+#### Where the post-film title actually comes from
+
+The loader node `FUN_002055B0` (vtable 0x3D4790+0x2C) is NOT the title screen. Post-film the port only runs:
+
+- `FUN_002055B0`'s loop: `(*ctx.begin)`, `FUN_00204ED0(1.0, node+0x18)`, `FUN_00169F90` (2D camera transform,
+  no GS writes), `(*ctx.end)`, `FUN_0015231C` - 42 times (`ra=0x2057AC`);
+- the loader's wait `0x2048A8: do { FUN_0015231C(); } while (FUN_00165420(node) != 0)`.
+
+`FUN_00169F90` only writes the transform globals (0x3EAD80/0x3EADC0/0x4972E0) - it submits nothing, which
+matches `gsw=0, gif=8` for the whole post-film window.
+
+So the title screen with PRESS START is created by the **unit 1 load that the loader starts again after the
+film** (214.3: `0x204704: FUN_002045B0(1)`), not by the node. The node is a transitional "wait" screen whose
+loop must exit so the loader can finish and the main loop can run unit 1's script.
+
+#### Next
+
+1. Make the loader's node exit: `FUN_0015231C` (`0x15231C`) is called from inside every wait loop and appears to
+   be the per-frame sync. Count it versus the `0x385` timeout loop and check whether the node actually returns
+   (trace `0x2048B0`, `0x205F80`, `0x205FA0`).
+2. Then confirm the second unit-1 pass runs and look for the script that creates the 0x3DA320 screen
+   (`FUN_003654B0` has no direct callers outside `FUN_00366090`; the script command layer must reach it).
+3. Do not seed the movie object (+0x48/+0x4C) and do not use the boot-screen title as evidence.
+
+Probe added: `TOL_TRACE_TITLESCR` (`src/runtime/tol_overrides.cpp`, wraps `0x00365630`).
+Runs: `20261212T001913Z`, `20261212T002631Z`, `20261212T003921Z`.
+
+### 214.28 Node exit trace: the node NEVER returns; its coroutine is never resumed again; unit 1 never re-runs
+
+Run `20261213T222328Z` - `TOL_TRACE_PC=0x204704,0x2048B0,0x2055B0,0x205F80,0x205FA0`
+Run `20261213T223520Z` - `TOL_TRACE_TASK=1` (new probes, below)
+
+| probe | hits | meaning |
+|---|---|---|
+| `0x204704` | **0** | the loader's second unit-1 pass (`FUN_002045B0(1)` call site) never runs |
+| `0x205F80` / `0x205FA0` | **0** | the 0x3DA320 title screen's `+0xC` / `+0x1C` are never called post-film |
+| `0x2055B0` | 2 (boot, post-film) | the node function is entered once after the film and never entered again |
+| `0x2048B0` | keeps hitting to the end | the loader is parked in `0x2048A8: do { FUN_0015231C(); } while (FUN_00165420(node) != 0)` |
+| `FUN_00204ED0` (fade) | 1000 total, ~200-400 after the film, then **stops** | the node's loop runs a while, then is never resumed |
+
+The wait predicate is now decoded:
+
+```
+FUN_00165420(h) = FUN_001521C0(FUN_00152160(id))       0x165420
+FUN_00152160(id)  scans the task table at 0x407160 (stride 0x210, 64 slots):
+                  finds the first entry with state != 0 and *(entry+0x200) == id
+FUN_001521C0(t)   returns 1 if *(char*)(t+0x1f0) == 1   (1 = running; 3 = finished, cleared to 0)
+```
+
+`TOL_TRACE_TASK=1` samples `FUN_00152160` every 200 calls (24 samples, whole run):
+
+```
+[task] #200  task=0x00407580 state=1 b1f1=4 b1f2=0 w1f4=0x00000000 w1f8=0x00407790
+[task] #5200 task=0x004079A0 state=1 b1f1=4 b1f2=0 w1f4=0x00000000 w1f8=0x00407580
+```
+
+`state == 0` never appears, and post-film every sample is `state=1` - so the task the loader waits on is
+still "running" for the whole run. Its input byte `+0x1f2` is **always 0**, so the node's
+`FUN_001520F0(...) == 1` Start test never fires either.
+
+#### Why the task never finishes
+
+`FUN_0015231C` (`0x15231C`, called by every wait loop) is not a VSync wait - it is the game's **cooperative
+coroutine switch**: it indexes the task table (`lui 0x49; addiu -0xa70` = 0x49F590), sets `*(t+0x1ac) = 1`,
+stores all 32 GPRs into the task context, and returns to the scheduler at `0x151F88`. `FUN_00151E90` is the
+dispatcher: it walks the task list, and for `state == 1` runs the task body; when the body returns it leaves
+`state == 3`, which the next pass clears to 0 (`0x151F18: sb zero,0x1f0(s0)`).
+
+So the node is a coroutine that yields at every frame step. In the port it yields a few hundred times after
+the film and is then **never resumed** (fade calls stop, `0x2055B0` is not re-entered, the loader's wait spins
+forever). That is the whole post-film block: not the CRI stream, not the draw, not the loader logic.
+
+#### Next
+
+1. Instrument the coroutine save/resume: log the task slot index computed at `0x15231C` (`0x49F590 + idx`) and
+   the dispatcher's restore, for the node's task, across the post-film window. Compare the saved `pc` with the
+   instruction after the `jal 0x15231C` that yielded.
+2. A saved pc that lands past the loop head (the 214.19 class, seen for tid 6 at `0x198FD0`) would explain both
+   the skipped fade and the never-ending wait; the fix belongs in the resume path, not in the title logic.
+3. Only after the node returns should the loader reach `0x204704` and re-create unit 1; that is the pass that
+   builds the 0x3DA320 title screen.
+
+Probes added: `TOL_TRACE_TASK` (`0x00152160` sampling + `0x00204ED0` fade), `TOL_TRACE_TITLESCR` (214.27).
+Helper scripts: `console/run_exit_trace.ps1`, `console/run_task_trace.ps1`.
+
+### 214.29 Coroutine trace + pad injection: the title screen now renders
+
+#### The coroutine system is healthy
+
+`TOL_TRACE_CORO=1` wraps the yield (`0x15231C`) and the resume (`0x152200`). Both compute the task context as
+`*(0x48F590 + *(0x3DB1A0) * *(0x3DB1B0) + *(0x3DB1C0))`; the resume restores all GPRs/FPRs/HI-LO from it and
+jumps to `*(ctx+0x1B4)` after stashing `ra` at `+0x1A8`.
+
+Post-film the dispatcher round-robins five tasks, each yielding at a fixed continuation and being resumed at
+that same pc (80/80/80/80/80 in the capped window):
+
+| task ctx | yield cont | what it is |
+|---|---|---|
+| 0x00407160 | 0x001F8168 | the `0x1F8150` loop |
+| 0x00407370 | 0x001F8528 | the second helper loop |
+| 0x00407790 | 0x00164FE8 | the job runner `FUN_00164F80` (pops jobs, waits for each) |
+| 0x00407580 | 0x002048B0 | the loader `FUN_00204690` waiting on the node |
+| 0x004079A0 | 0x002057C8 | **the node `FUN_002055B0`** |
+
+So the coroutine resume is correct - the node is not "dropped"; it is genuinely looping. Its only exits are
+input (`FUN_001520F0(...) == 1`) or the `0x385` timeout, and on timeout it jumps to `0x205CC8` (the restart
+tail), never returning. Hence the loader's wait never ends.
+
+#### Why the node never sees input
+
+Every post-film yield logged `pad=0x00000000` and the node's input byte `in=0` (field `+0x1F2` of the task).
+`FUN_00153010(0)` reads the guest's cached pad word at **0x496AD0**; it is zero for the whole run even though
+the host reports `[pad] press 0x0008`. The IOP pad module refreshes that word asynchronously in the reference;
+in the port nothing polls the pad while the EE is parked inside the node.
+
+#### Fix: TOL_PAD_INJECT (mirror the pad service)
+
+- `ps2_pad_host.h` / `ps2_pad.cpp`: new read-only, non-consuming `uint32_t ps2PadHeldMask()` = `held | latched`.
+- `titleVBlankPump` (`tol_overrides.cpp`): with `TOL_PAD_INJECT=1` and the film over, store that mask into
+  `0x496AD0` every VBlank, printing `[padinject] held -> 0x0008` on change.
+
+Measured (`20261213T231336Z`):
+
+```
+[padinject] held -> 0x0008 / 0x0000 ... (alternating with the script)
+[shot] ... (1024x896) displayFbp=224 sourceFbp=224   <- was 0 before
+loader state=1 chan=4 alive=1 mainIters=2378(+8)     <- was frozen at ~1580
+```
+
+The frames (`logs/s214/padinject/`) now show the **Tales of Legendia title background**: the teal-to-navy
+gradient with the animated light swash, at 1024x896. The title path is running.
+
+Still missing on the frame: the logo and the "PRESS START" text. `TOL_TRACE_TITLESCR` still only fires on the
+boot screen (12 calls, all before the film), so the post-film title is built by the node's own objects
+(`0x104 -> FUN_002EEFE0`, `0x50 -> FUN_002ED210(obj,1)`, `0x80 -> FUN_002EF310`), not the 0x3DA320 screen.
+
+Next: trace those three constructors and the logo draw (sprite + texture upload) after the film.
+
+Runs: `20261213T230049Z` (coro), `20261213T230651Z` (pad word), `20261213T231336Z` (inject, title renders),
+`20261213T231924Z` (titlescr re-check).
+
+---
+
+## Session 215 (2026-12-18) - TITLE LOGO AND PRESS START NOW DRAW: the remaining macro-mode vlqi/vsqi helpers left the title transform at zero
+
+### 215.1 Constructors and draw calls do run post-film
+
+`TOL_TRACE_PC` on `0x2EEFE0`, `0x2ED210`, `0x2EF310`, `0x2ED4E0`, `0x2EF660`, `0x2EF900`, `0x2EF7C0`,
+`0x20D370` (`20261218T132406Z.log`):
+
+- post-film `0x2EEFE0 #2 a0=0x0063E8A0 ra=0x00205890`, `0x2ED210 #2 a0=0x0063E9D0`, `0x2EF310 #1`
+  `a0=0x0063F260 a1=0x0063E8A0` (the three title objects are constructed).
+- every frame calls `0x2ED4E0` (background) and `0x2EF660` (title update); `0x2E9720` draws the three
+  wrapper handlers at obj+0x58 and the screen handler at obj+0x18; entity draw `0x1EC150` is reached for the
+  title entities `0x0063F410/0x0063F600/0x0063F770/0x0063F970` and the 64x64 sparkle `0x0063EB40`.
+- new probe `TOL_TRACE_TITLEENT=1` (`installTitleEntityProbe`): logs each unique `0x1EC150` entity with its
+  matrix; wraps `0x239D00` and logs its gfx-context state (`loader=0015CB70 xform=0015CCB0`), VU0 `q0/q3/q8`.
+
+### 215.2 Why the frame stayed static: VU0 q0..q3 were zero
+
+`0x239D00` fills the scratchpad vertex bank and calls `0x15C2A0`, which runs `0x15CB70` (loads q0..q10 into
+vf1..vf11) then `0x15CCB0` (the EE/VU0 macro transform). With q0..q3 zero, every vertex was zero and nothing
+visible reached GS even though all draw functions ran.
+
+The remaining macro-mode `vlqi/vsqi` users in the corpus are still emitted against EE memory (the session-212
+runtime overrides only covered `15C740`, `15C760`, `15BF60`). Added hardware-semantic overrides in
+`installSpriteVu0Loaders`:
+
+| address | what it is | override |
+|---|---|---|
+| `0x15C780` | copy 4 qwords from pointer into VU0 q[index..index+3] | `spriteVu0WriteBlock4` |
+| `0x15C7B0` | read 4 qwords from VU0 q[index..] into pointer | `spriteVu0ReadBlock4` |
+| `0x15BEE0` | compose q27..q30 (pending clip vectors) from q19..q22 * q23..q26 | `spriteVu0MatrixBEE0` |
+| `0x15C090` | set viewport q9/q10 `.xy` from f12..f15 | `spriteVu0SetViewport` |
+
+Measured after the fix (`20261218T141910Z.log`):
+`q0=3A000801,00000000,00000000,00000000 q3=00000000,00000000,3F800001,3F800000` at `0x239D00` entry,
+**byte-identical to the reference VU0 seed** (`logs/ref199/vu0mem.bin`). The title frame now shows the
+**TALES OF LEGENDIA logo, "PRESS START BUTTON" and the copyright line** over the teal-to-navy gradient
+(`logs/s214/vramtrace4/frame_007440.png`).
+
+### 215.3 Minimum safe set and the film-end crash
+
+Additional correct-looking overrides (`0x104510/0x104550` generic VU0 qword save/restore, `0x15BFF0`,
+`0x15C6E0/0x15C700/0x15C720` scalar lane writes, `0x15C7F0` block copy) were implemented but **disabled in the
+installed entry list**: with them enabled the intermittent film-end top-of-stack `$ra` crash (pc=1 / 0xE6A,
+sp=0x1FFFF40; session 214.10 class) occurred in ~5 of 8 runs vs 0 of 8 before. The minimal installed set is:
+`15C740, 15C760, 15BF60, 15C780, 15C7B0, 15BEE0, 15C090`. `TOL_BADPC_RETRY=1` retried 0xCA4 -> 0x197348 but the
+run then parked with node=0 and mgr24=1, so it is not a fix.
+
+### 215.4 Remaining visual defects after the logo appears
+
+- Logo and PRESS START text are **very faint/dark purple**, not the reference's bright blue crystal/white text.
+- Gold/orange regions and a red triangular wedge overlay the frame; the reference title background
+  (`logs/refseq2/t044/t045.png`) is **green foliage with the blue crystal logo**.
+- `TOL_TRACE_TITLEENT` VRAM hashes: page 224 changes at VBlank samples #120, #240, #360 after the film and is
+  then static (#480..#1200 unchanged), while `ctxFbp=[224,224]` and `dispfb2.fbp=0`; so the title reaches its
+  waiting state with a stable (but wrong-looking) page 224.
+- New diagnostics: `TOL_TRACE_TITLEENT` (entities, sprite calls with gfx/VU0 state, VRAM hash per 120 ticks),
+  `TOL_TRACE_GSHIST_DETAIL=1` (last 48 debug-history entries), `TOL_HOST_MOVIE_SPEED` (test-only time scaling;
+  speed 20 breaks the guest timing before the title).
+
+Next: trace the title logo / PRESS START / background texture objects (TEX0/CLUT/PSM binding and alpha) against
+the reference; the guest title logic and VU0 transform now run. Fixing the recompiler's macro-mode `vlqi/vsqi`
+emission upstream would retire all these runtime overrides.
+
+Runs: `20261218T132406Z` (constructors/draw PCs), `20261218T141910Z` (VU0 fix, q0 matches seed),
+`20261218T145959Z`/`20261218T150220Z` (VRAM trace; the latter is the clean title frame).
+
+## Session 216 (2026-12-18) - REFERENCE TITLE IS WATER/MPEG VIDEO; TITLE BURST BINDINGS ARE BOOT-CARD PAGES; MISSING FOLIAGE IS THE IPU GATE
+
+- Live reference (PCSX2 fresh boot, ISO, printed via PrintWindow) reached the real title at ~147-165 s:
+  **blue water-ripple background, bright blue crystal logo, cream/white "TALES OF LEGENDIA", white
+  "PRESS START BUTTON" and copyright**. Idle later moves to the attract movie. This is the water phase of
+  the IPU-video title background (the foliage frames in logs/refseq2/t044/t045 are another background phase).
+- Port runs repeatedly died at wall ~100 s (host movie still at t=62 s) on the scheduler top-of-stack
+  pc=1/0x1 top-of-stack \ crash ([guest-branch:missing-target] ... target=0x1 sp=0x1ffff40), after
+  guest CRI/IPU commands. TOL_MOVIE_STAGE_KEEP=1 also crashes early (pc=1, sp=0x423490). Only a timing
+  variant survived: TOL_HOST_MOVIE_SPEED=2 reached title entity/sprite calls (titleent=7, titlespr=26,
+  logs/20261218T164614Z) and title VRAM/tex dumps, but the overlay did not reach the presented frame
+  (the frame stayed gold/cyan stale background; see title7/frame_006960.png).
+- What the title burst actually submits (TOL_TRACE_DRAWS_AFTER=60, surviving run): 59 unique keys, all
+  reused boot-card/text/fade pages: clear/gradient into page 224; full-screen fade overlay tbp0=14976
+  psm=20 tw=5/th=4 cbp=14960; 16x16 glyph tiles tbp0=15744 psm=19 tw=4/th=4 with per-glyph
+  cbp offsets (11288..11644) into scratch pages 352..363; composite sprites using tbp0=10752/11648/11904;
+  a 512x40 band sprite. No new backend key for the title entity sprites ( x63F410.., sprite #11
+  512x448 tex desc 0x15BEBA8, #12/#13 512x40, sparkle 0x63EAE0) appeared: either they share boot keys
+  or their submissions never reached SdlGpuBackend::submit in that run. Next on a clean run: enable
+  TOL_TRACE_TEXBIND/TEX0W + TOL_GFX_DUMP_TEXTURES and inspect title entity sprite submissions after
+  TITLEENT.
+- VRAM at title/crash time (logs/s216/titlevram/title_vram_0150.bin, decoded): block 14976 (page 468,
+  32 pages) contains the **boot Namco logo card** (correctly swizzle-decoded P8 512x512 with palette
+  14960, sepia/red->white 256-entry ramp). The per-frame 262144-byte CT32 256x256 uploads to dbp=14976
+  seen by TOL_WATCH_PAGE during host movie are the guest CRI/IPU decoder trying to decode the opening
+  film: decoded CT32 256x256 is a blank gray field with a tiny garbled color bar, i.e. the port's IPU
+  output is garbage. So during host movie page 14976 is repeatedly overwritten by broken IPU frames;
+  after the guest CRI reaches EOF early (~wall 100 s) the title chain is raced by the unit-1 replay crash.
+- Foliage/water background therefore is NOT a 2D texture-binding bug in the sprite path: it is the
+  **MPEG-2 title background decoded by the IPU** (Session 197). Missing foliage/water = missing IPU video
+  decode. The logo/PRESS faintness is consistent with the title overlay being frozen mid-fade / only
+  partially submitted, not a CLUT issue (palette at 14960 is the card sepia palette the boot-card draws
+  use). Reference bindings should be compared against a surviving port title frame with title entity
+  sprites actually submitted, not the stale boot-card burst.
+- Added env-gated diagnostics (all inert by default): TOL_TRACE_DRAWS_AFTER=<sec> (first occurrence of each
+  distinct draw key after wall time), TOL_DUMP_VRAM_AFTER=<sec> + TOL_DUMP_VRAM_PATH, TOL_DUMP_TITLE_VRAM_DIR
+  (VRAM dumps at ticks 30/90/150 of the title phase), TOL_WATCH_FROM_FRAME (suppress watch detail before a
+  frame), TOL_TITLE_AFTER_EOF (gate title chain to the real host-movie clear). Title chain queueing moved
+  to a shared maybeQueueTitleChain() called from both frame tick and VBlank pump (atomic gTitleChainQueued),
+  so it no longer depends on frame tick firing in the last 2 s window.
+- Test artifacts: live reference title observed at 17:30:42 (refpw, overwritten by attract); port runs
+  20261218T161611Z (draf 58 boot-card burst, crashed), 20261218T162808Z (watch uploads, crashed pc=1),
+  20261218T163351Z (watch detail from frame 2500, crashed pc=1, VRAM dumps titlevram/), 20261218T164614Z
+  (HOST_MOVIE_SPEED=2 survivor: titleent=7/titlespr=26/draf=59/VRAM dumps titlevram2 + 75 texdumps).
+  Run 164614 log crash-free, issue "missing functions 1" = the usual missing target.
+
+### Session 216 addendum - EMULATOR ORDER TRACE: the guest never runs the movie stage because its vtable+8 show callback is never dispatched
+
+What the emulator actually does (default speed, TOL_TRACE_MOVIE_CLOCK=1 + TOL_TRACE_MOVIE=1, logs/20261218T184412Z.log):
+- logos/cards: 25-32 s; **movie node built at 34.0 s** ([wait] MOVIE-LOADER-BUILT obj=0x63D890).
+- at 34.4 s FUN_00204690's wait for the movie node already sees the task finished; the loader builds the
+  **fallback wait node** FUN_00205EF0 -> 0x2052C0 at the same address  x63D890 (vtable 0x3D4790) and
+  runs FUN_002055B0's 901-iteration loop. FRAME #900 at 94.3 s; timeout/replay at 97.3 s
+  ([cardinit] mode=1 4th pass + [movieret]) - **while the host movie is only at content t=63 s**.
+- host movie: decode worker starts 40.5 s, plays independently to ~147 s. So guest and host are two
+  unrelated timelines; after the timeout the unit-1 replay crashes or stalls, and the forced
+  TOL_TITLE_CHAIN only fires near host EOF, which is why the title appears out of order/late.
+- The movie node's vtable 0x3D47D0 is {+8 = FUN_002062A0 (show/start), +C = FUN_00206310 (loop)}.
+  FUN_002062A0 is the only caller of FUN_003353C0 (manager start). It is never dispatched, so the
+  manager state stays 0; FUN_00206210 returns done (state 0/3/4) on the first update and  x206310
+  exits after ~0.4 s. This is the exact reason the movie never runs in the guest and the title is later
+  than the movie.
+- With TOL_MOVIE_SHOW_FIX=1 (calls the real show callback FUN_002062A0(0x63D890) on first
+   x206310 update; manager fields are {+70=0,+74=5,+78=0} from FUN_00335360, DO NOT zero +74) the
+  movie stage stopped exiting immediately: no fallback wait node, mainIters kept ~60/s for 68 s
+  (logs/20261218T185556Z, 20261218T185809Z). TOL_MOVIE_SYNC_HOST=1 additionally holds the stage's
+  done test 0 while the host film is active and returns 1 at real host EOF; one combined run crashed
+  at 34.8 s on a separate thread (pc=1 sp=0x423490 s0=0x49c790, logs/20261218T190000Z) - needs
+  follow-up; the direct synchronous show call should probably be replaced by a scheduler dispatch.
+- Also added TOL_HOLD_PUMP_MS (default 4 ms; the movie hold-pump is wall-clock paced and not the
+  cause of the stage exit) and TOL_TRACE_MOVIE_CLOCK=1 ([movieclock] wall/content/guestVblank/ipuCmds
+  per second). Note ipuCmds stays at 6 during the whole movie because the guest's own decoder never gets
+  video input; host movie overlay is the only visible film.
+
+Order fix target: dispatch the stage show callback (vtable+8, FUN_002062A0) when the movie node is
+activated, let  x206310 run for the film (sync done to the host film EOF at minimum, or real IPU stream
+for exact playback), and only then let the loader move on. Do not integrate title-video decode until this
+guest stage ordering is settled; the title video/foliage issue is separate from the logo/PRESS sprite path.

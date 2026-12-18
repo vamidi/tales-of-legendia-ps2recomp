@@ -127,6 +127,12 @@ inline void report(const char *writer, const GsPageSet &touched, bool suspicious
         return;
     if (w == kUpload && !uploadsShown())
         return;
+    static const uint32_t sFromFrame = [] {
+        const char *v = std::getenv("TOL_WATCH_FROM_FRAME");
+        return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0u;
+    }();
+    if (frameNumber() < sFromFrame)
+        return;
     ++sLines;
     std::fprintf(stderr, "[watch] #%u %-10s pages=%u%s %s\n", sLines, writer, pagesHit,
                  suspicious ? " !!" : "", detail);
