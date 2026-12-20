@@ -9,8 +9,6 @@
 #include "runtime/ps2_pad_host.h"
 
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -124,6 +122,12 @@ namespace
     // The movie-stage object's scene manager (see movieUpdateGuard), for the TOL_TITLE_CHAIN experiment.
     std::atomic<uint32_t> gMovieSceneManager{0u};
     std::atomic<bool> gTitleChainQueued{false};
+    // TOL_MOVIE_SHOW_FIX: the movie-stage node's show/start callback (vtable+8, FUN_002062A0) is never
+    // dispatched by the port's node machinery. Queue it once via a real scheduler invocation and hold the
+    // stage's done test false until it has run, instead of calling it synchronously from a wrapper (which
+    // corrupts the active guest stack frame).
+    std::atomic<bool> gMovieShowQueued{false};
+    std::atomic<bool> gMovieShowRan{false};
     // The guest address of the boot loader's "TTL LOOP" state word, captured from FUN_00204690's own argument
     // (do not assume the object address).
     std::atomic<uint32_t> gLoaderStateAddr{0u};
@@ -7131,6 +7135,11 @@ namespace
     // whether the establish sequence runs once or never.
     PS2Runtime::RecompiledFunction gEstC80Prev = nullptr;
     PS2Runtime::RecompiledFunction gEstEF0Prev = nullptr;
+    // Interior entries each need their own prev slot: the dense table is addressed per 4-byte PC, so
+    // 0x1652E8 / 0x151C80 and 0x165210 / 0x151EF0 are distinct slots and must not share a prev pointer.
+    PS2Runtime::RecompiledFunction gEst1652E8Prev = nullptr;
+    PS2Runtime::RecompiledFunction gEst165210Prev = nullptr;
+    PS2Runtime::RecompiledFunction gReq24BPrev = nullptr;
 
     void estabProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, PS2Runtime::RecompiledFunction prev,
                     const char *tag)
@@ -7160,6 +7169,21 @@ namespace
     void estabEF0Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         estabProbe(rdram, ctx, runtime, gEstEF0Prev, "EF0");
+    }
+
+    void estab1652E8Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        estabProbe(rdram, ctx, runtime, gEst1652E8Prev, "C80");
+    }
+
+    void estab165210Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        estabProbe(rdram, ctx, runtime, gEst165210Prev, "EF0");
+    }
+
+    void requeue24BProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        requeueProbe(rdram, ctx, runtime, gReq24BPrev, "D24");
     }
 
     void installYieldProbes(PS2Runtime &runtime)
@@ -7234,16 +7258,20 @@ namespace
                 runtime.replaceFunction(0x00151FF0u, &dispatchProbe);
             }
         }
+        // These wrappers are trace-only. Installing them unconditionally perturbed the hot microkernel path
+        // and, because two interior addresses shared one prev pointer, 0x165210 (the loader job's vtable+8
+        // entry thunk) ended up calling the wrong row instead of FUN_002062A0.
+        if (std::getenv("TOL_TRACE_YIELD") != nullptr)
         {
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x001652E8u))
             {
-                gEstC80Prev = f;
-                runtime.replaceFunction(0x001652E8u, &estabC80Probe);
+                gEst1652E8Prev = f;
+                runtime.replaceFunction(0x001652E8u, &estab1652E8Probe);
             }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00165210u))
             {
-                gEstEF0Prev = f;
-                runtime.replaceFunction(0x00165210u, &estabEF0Probe);
+                gEst165210Prev = f;
+                runtime.replaceFunction(0x00165210u, &estab165210Probe);
             }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151C80u))
             {
@@ -7262,8 +7290,8 @@ namespace
             }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151D24u))
             {
-                gReq24Prev = f;
-                runtime.replaceFunction(0x00151D24u, &requeue24Probe);
+                gReq24BPrev = f;
+                runtime.replaceFunction(0x00151D24u, &requeue24BProbe);
             }
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151D64u))
             {
@@ -8113,6 +8141,59 @@ namespace
             ctx->pc = kMovieRetReturnPc;
             SET_GPR_U32(ctx, 31, kMovieRetReturnPc);
         }
+    }
+
+    // CRI/DVD service pump epilogues (FUN_00198260 / FUN_00198280 / FUN_00198210). Their saved-$ra words live
+    // in guest stack slots that are reused by shallower frames when the scheduler re-dispatches the interior
+    // continuation after a call-boundary preemption, so the epilogue row can load 1 (or another small integer)
+    // and jump to it (measured: pc=ra=1 sp=0x423490 s0=0x49c790 in the 0x1B7688 slot-5 pump). Re-express the
+    // epilogue with its known call-site continuation when the loaded word is not a dispatchable guest pc.
+    uint32_t gCriPumpRetRepairs = 0u;
+
+    void criPumpEpilogueRepair(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t returnPc,
+                               const char *tag)
+    {
+        const uint32_t sp = GPR_U32(ctx, 29);
+        const bool spOk = sp >= 0x00100000u && sp + 4u < PS2_RAM_SIZE;
+        uint32_t slot = spOk ? runtime->Load32(rdram, ctx, sp) : 0u;
+        const bool plausible = slot >= 0x00100000u && runtime->hasFunction(slot);
+        if (!plausible)
+        {
+            if (spOk)
+                runtime->Store32(rdram, ctx, sp, returnPc);
+            slot = returnPc;
+            ++gCriPumpRetRepairs;
+            if (std::getenv("TOL_TRACE_CRIFIX") != nullptr && gCriPumpRetRepairs <= 16u)
+                std::fprintf(stderr, "[crifix] %s sp=0x%08X slot -> 0x%08X (#%u)\n", tag, sp, returnPc,
+                             gCriPumpRetRepairs);
+        }
+        SET_GPR_U32(ctx, 31, slot);
+        SET_GPR_U32(ctx, 2, 0u);
+        SET_GPR_U32(ctx, 29, sp + 0x10u);
+        ctx->pc = slot;
+    }
+
+    void criPump260EpilogueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        criPumpEpilogueRepair(rdram, ctx, runtime, 0x00198240u, "0x198270");
+    }
+    void criPump280EpilogueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        criPumpEpilogueRepair(rdram, ctx, runtime, 0x00198248u, "0x198290");
+    }
+    void criPump210EpilogueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        criPumpEpilogueRepair(rdram, ctx, runtime, 0x00198250u, "0x198228");
+    }
+
+    void installCriPumpEpilogueFix(PS2Runtime &runtime)
+    {
+        if (runtime.lookupFunction(0x00198270u) != nullptr)
+            runtime.replaceFunction(0x00198270u, &criPump260EpilogueFix);
+        if (runtime.lookupFunction(0x00198290u) != nullptr)
+            runtime.replaceFunction(0x00198290u, &criPump280EpilogueFix);
+        if (runtime.lookupFunction(0x00198228u) != nullptr)
+            runtime.replaceFunction(0x00198228u, &criPump210EpilogueFix);
     }
 
     void installMovieStreamReturnFix(PS2Runtime &runtime)
@@ -9266,42 +9347,40 @@ namespace
             gMovieSceneManager.store(runtime->Load32(rdram, ctx, obj + 0x14u), std::memory_order_relaxed);
         }
         static const bool sShowFix = std::getenv("TOL_MOVIE_SHOW_FIX") != nullptr;
-        if (sShowFix && obj == 0x0063D890u)
+        if (sShowFix && obj == 0x0063D890u && !gMovieShowQueued.exchange(true))
         {
-            static bool sShown = false;
-            if (!sShown)
+            const uint32_t mgr = runtime->Load32(rdram, ctx, obj + 0x14u);
+            if (mgr >= 0x00100000u && mgr + 0x80u < PS2_RAM_SIZE)
             {
-                const uint32_t mgr = runtime->Load32(rdram, ctx, obj + 0x14u);
-                if (mgr >= 0x00100000u && mgr + 0x80u < PS2_RAM_SIZE)
+                const uint32_t old70 = runtime->Load32(rdram, ctx, mgr + 0x70u);
+                std::fprintf(stderr,
+                             "[wait] MOVIE-SHOW-FIX mgr=0x%08X +70=%08X +74=%08X +78=%08X +5C=%08X "
+                             "sub4=0x%08X\n",
+                             mgr, old70, runtime->Load32(rdram, ctx, mgr + 0x74u),
+                             runtime->Load32(rdram, ctx, mgr + 0x78u),
+                             runtime->Load32(rdram, ctx, mgr + 0x5Cu),
+                             runtime->Load32(rdram, ctx, mgr + 4u));
+                // FUN_00335360 copied the script descriptor {0, 5, 0} into +70/+74/+78; leave +74=5.
+                if (old70 != 0u)
                 {
-                    sShown = true;
-                    const uint32_t old70 = runtime->Load32(rdram, ctx, mgr + 0x70u);
-                    std::fprintf(stderr,
-                                 "[wait] MOVIE-SHOW-FIX mgr=0x%08X +70=%08X +74=%08X +78=%08X +5C=%08X "
-                                 "sub4=0x%08X\n",
-                                 mgr, old70, runtime->Load32(rdram, ctx, mgr + 0x74u),
-                                 runtime->Load32(rdram, ctx, mgr + 0x78u),
-                                 runtime->Load32(rdram, ctx, mgr + 0x5Cu),
-                                 runtime->Load32(rdram, ctx, mgr + 4u));
-                    // FUN_00335360 copied the script descriptor {0, 5, 0} into +70/+74/+78 for the
-                    // movie manager; only an allocator-garbage +70 needs zeroing (as in TOL_TITLE_CHAIN),
-                    // and zeroing +74 when +70 is already 0 throws away the script parameter (5).
-                    if (old70 != 0u)
-                    {
-                        runtime->Store32(rdram, ctx, mgr + 0x70u, 0u);
-                        runtime->Store32(rdram, ctx, mgr + 0x74u, 0u);
-                        runtime->Store32(rdram, ctx, mgr + 0x78u, 0u);
-                    }
-                    if (PS2Runtime::RecompiledFunction show = runtime->lookupFunction(0x002062A0u))
-                    {
-                        R5900Context saved = *ctx;
-                        SET_GPR_U32(ctx, 4, obj);
-                        ctx->pc = 0x002062A0u;
-                        show(rdram, ctx, runtime);
-                        *ctx = saved;
-                        std::fprintf(stderr, "[wait] MOVIE-SHOW-FIX called 0x2062A0(0x%08X)\n", obj);
-                    }
+                    runtime->Store32(rdram, ctx, mgr + 0x70u, 0u);
+                    runtime->Store32(rdram, ctx, mgr + 0x74u, 0u);
+                    runtime->Store32(rdram, ctx, mgr + 0x78u, 0u);
                 }
+                if (PS2Runtime::RecompiledFunction show = runtime->lookupFunction(0x002062A0u))
+                {
+                    R5900Context saved = *ctx;
+                    SET_GPR_U32(ctx, 4, obj);
+                    ctx->pc = 0x002062A0u;
+                    show(rdram, ctx, runtime);
+                    *ctx = saved;
+                    gMovieShowRan.store(true, std::memory_order_relaxed);
+                    std::fprintf(stderr, "[wait] MOVIE-SHOW-FIX called 0x2062A0(0x%08X)\n", obj);
+                }
+            }
+            else
+            {
+                gMovieShowQueued.store(false, std::memory_order_relaxed);
             }
         }
         if (gNodeDispatchPrev != nullptr)
@@ -9545,6 +9624,35 @@ namespace
     {
         if (gMovieStageDonePrev != nullptr)
             gMovieStageDonePrev(rdram, ctx, runtime);
+        if (std::getenv("TOL_TRACE_MOVIE_DONE") != nullptr)
+        {
+            static uint32_t sN = 0u;
+            ++sN;
+            if (sN <= 24u || (sN % 200u) == 0u)
+            {
+                const uint32_t a0 = GPR_U32(ctx, 4);
+                const uint32_t mgr = (a0 >= 0x00100000u && a0 + 0x18u < PS2_RAM_SIZE)
+                                         ? runtime->Load32(rdram, ctx, a0 + 0x14u)
+                                         : 0u;
+                std::fprintf(stderr,
+                             "[moviedone] #%u a0=0x%08X v0=%u mgr=0x%08X sub4=0x%08X +70=%u +74=%u +78=%u +5C=%u\n",
+                             sN, a0, GPR_U32(ctx, 2), mgr,
+                             (mgr >= 0x100000u && mgr + 8u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, mgr + 4u)
+                                                                             : 0u,
+                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
+                                 ? runtime->Load32(rdram, ctx, mgr + 0x70u)
+                                 : 0u,
+                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
+                                 ? runtime->Load32(rdram, ctx, mgr + 0x74u)
+                                 : 0u,
+                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
+                                 ? runtime->Load32(rdram, ctx, mgr + 0x78u)
+                                 : 0u,
+                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
+                                 ? runtime->Load32(rdram, ctx, mgr + 0x5Cu)
+                                 : 0u);
+            }
+        }
         static const bool keep = std::getenv("TOL_MOVIE_STAGE_KEEP") != nullptr;
         if (keep)
         {
@@ -9579,6 +9687,8 @@ namespace
         }
     }
 
+
+
     void installMovieProbe(PS2Runtime &runtime)
     {
         // TOL_MOVIE_STAGE_KEEP=1: FUN_00206210 is the movie-stage node's "is the stage finished" test; it goes
@@ -9590,6 +9700,7 @@ namespace
             gMovieStageDonePrev = runtime.lookupFunction(0x00206210u);
             runtime.replaceFunction(0x00206210u, &movieStageDoneProbe);
         }
+
         if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr)
         {
             if (PS2Runtime::RecompiledFunction p = runtime.lookupFunction(0x001B7688u))
@@ -15510,6 +15621,8 @@ namespace tol
         installStreamWorkProbe(runtime);
         // Post-film crash: FUN_001A35F0's epilogue returning through the clobbered top-of-stack $ra slot.
         installMovieStreamReturnFix(runtime);
+        // CRI/DVD service pump epilogue rows: same clobbered saved-$ra class at the 0x198260 frame.
+        installCriPumpEpilogueFix(runtime);
         // The main thread's fatal tail-jump epilogue (see retChainEntryProbe).
         installRetChainProbes(runtime);
         // The movie-phase loop object/vtable (see movieLoopProbe). Env: TOL_TRACE_MOVIE.

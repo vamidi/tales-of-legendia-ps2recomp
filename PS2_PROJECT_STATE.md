@@ -17648,3 +17648,23 @@ Order fix target: dispatch the stage show callback (vtable+8, FUN_002062A0) when
 activated, let  x206310 run for the film (sync done to the host film EOF at minimum, or real IPU stream
 for exact playback), and only then let the loader move on. Do not integrate title-video decode until this
 guest stage ordering is settled; the title video/foliage issue is separate from the logo/PRESS sprite path.
+
+### Session 216 addendum 2 - movie show-callback experiment: stage still reports done and forcing the loop exposes a CRI/DVD server-thread crash
+
+- Committed baseline before changing the emulator: root 6679500 + submodule 	hirdparty/PS2Recomp 65f6ccf.
+- Calling the real show callback FUN_002062A0(0x63D890) on the first  x206310 update (with manager
+  {+70=0,+74=5,+78=0}, +74 left intact) still produces [moviedone] #1 v0=1 on the very next
+  FUN_00206210, so the 0x206310 loop exits and the loader still enters the fallback 0x2055B0 wait node
+  (console/runs/20261218T211717Z.log). The show callback itself returns and does not crash.
+- Queuing the show callback as a top-level GuestInvocation hangs the invocation: the manager start path
+  needs the task thread's context, so it must be dispatched by the node/scene activation path, not as a
+  bare invocation.
+- Forcing the stage done test false (TOL_MOVIE_SYNC_HOST=1) keeps  x206310 looping, but the guest's
+  CRI/DVD server thread (slot 5 pump: s0=0x49c790 -> 0x198230/0x259480, stack sp=0x423490) then takes
+  the pc=1 direct-jump crash (console/runs/20261218T190000Z.log, missing-target record). That is the
+  next emulator blocker on the real movie-stage path; until the slot-5/CRI thread's corrupted return is
+  fixed, logos -> movie -> title cannot run naturally and the title-video/color/foliage recheck is still
+  gated on this emulator ordering fix.
+- Experimental env-only additions (left for next step): TOL_MOVIE_SHOW_FIX (direct show call for
+  diagnosis), TOL_MOVIE_SYNC_HOST, TOL_TRACE_MOVIE_DONE (logs FUN_00206210 return + manager fields),
+  TOL_HOLD_PUMP_MS, TOL_TRACE_MOVIE_CLOCK.

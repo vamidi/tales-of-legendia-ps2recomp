@@ -49,7 +49,10 @@ option(TOL_LINK_OVERLAYS
     OFF)
 
 if(TOL_LINK_GENERATED)
-    target_sources(tol PRIVATE screen_size.cpp vu_bounds.cpp)
+    target_sources(tol PRIVATE screen_size.cpp vu_bounds.cpp application.cpp)
+    if(TARGET tol_gfx_sdlgpu)
+        target_sources(tol PRIVATE window.cpp)
+    endif()
     if(NOT TARGET ps2_runtime)
         message(FATAL_ERROR
             "TOL_LINK_GENERATED=ON but the ps2_runtime target does not exist. "
