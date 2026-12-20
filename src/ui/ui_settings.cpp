@@ -1,4 +1,5 @@
 #include "ui/ui_settings.h"
+#include "runtime/tol_env.h"
 
 #include <SDL3/SDL.h>
 
@@ -196,7 +197,7 @@ void parseSettings(const std::string &text, Settings &settings) {
 }
 
 std::string defaultSettingsPath() {
-    if (const char *path = std::getenv("TOL_SETTINGS_FILE"); path && *path)
+    if (const char *path = tol::env::cstr("TOL_SETTINGS_FILE"); path && *path)
         return path;
     char *folder = SDL_GetPrefPath("TOLRecomp", "TOLRecomp");
     if (!folder)

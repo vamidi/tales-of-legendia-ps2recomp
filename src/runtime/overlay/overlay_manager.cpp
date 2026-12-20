@@ -1,4 +1,5 @@
 #include "overlay_manager.h"
+#include "runtime/tol_env.h"
 
 #include "ps2_runtime.h"
 
@@ -177,7 +178,7 @@ void onImageLoaded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 
 bool install(PS2Runtime &runtime)
 {
-    if (const char *env = std::getenv("TOL_OVERLAY_VERBOSE"))
+    if (const char *env = tol::env::cstr("TOL_OVERLAY_VERBOSE"))
     {
         if (env[0] != '\0' && env[0] != '0')
         {

@@ -1,6 +1,7 @@
 ﻿#include "window.h"
 
 #include <algorithm>
+#include "runtime/tol_env.h"
 #include <cstdlib>
 
 #include <SDL3/SDL_video.h>
@@ -44,7 +45,7 @@ Window::OpenResult Window::open(gfx::SdlGpuBackend &backend, const ui::Settings 
     m_open = false;
 
     // Allow renderer comparisons using the runtime's presenter.
-    if (const char *noWindow = std::getenv("TOL_GFX_NO_WINDOW"); noWindow != nullptr && *noWindow != '\0')
+    if (const char *noWindow = tol::env::cstr("TOL_GFX_NO_WINDOW"); noWindow != nullptr && *noWindow != '\0')
     {
         return OpenResult::Disabled;
     }

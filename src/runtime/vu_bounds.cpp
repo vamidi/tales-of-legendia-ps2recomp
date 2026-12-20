@@ -1,4 +1,5 @@
 #include "vu_bounds.h"
+#include "runtime/tol_env.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 
@@ -54,7 +55,7 @@ template <unsigned comparison>
 void compare(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
     originals[comparison](rdram, ctx, runtime);
     repairVuBoundsFlags(*ctx, comparison);
-    static const bool trace = std::getenv("TOL_TRACE_VU_BOUNDS") != nullptr;
+    static const bool trace = tol::env::present("TOL_TRACE_VU_BOUNDS");
     if (trace) {
         static uint64_t calls = 0, rejected = 0;
         ++calls;

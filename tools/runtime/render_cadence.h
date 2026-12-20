@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime/tol_env.h"
+
 #include "ps2_runtime.h"
 
 #include <algorithm>
@@ -20,7 +22,7 @@ public:
     bool configure(PS2Runtime &runtime, bool forCounter = false)
     {
         const auto enabled = [](const char *name) {
-            const char *value = std::getenv(name);
+            const char *value = tol::env::cstr(name);
             return value && std::strcmp(value, "0") != 0;
         };
         m_logEnabled = enabled("TOL_RENDER_CADENCE");
@@ -105,7 +107,7 @@ private:
 
     static uint32_t envBounded(const char *name, uint32_t fallback, uint32_t maximum)
     {
-        const char *value = std::getenv(name);
+        const char *value = tol::env::cstr(name);
         if (!value || !*value)
             return fallback;
         char *end = nullptr;

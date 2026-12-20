@@ -1,4 +1,5 @@
 #include "gfx/backends/sdlgpu/sdlgpu_backend.h"
+#include "runtime/tol_env.h"
 
 #include "gfx/backends/sdlgpu/gs_page_watch.h"
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
@@ -158,7 +159,7 @@ namespace {
 // paths that would skip or discard that compose have to stand down.
 bool gsScreenshotEnabled() {
     static const bool enabled = [] {
-        const char *value = std::getenv("TOL_GFX_SCREENSHOT_DIR");
+        const char *value = tol::env::cstr("TOL_GFX_SCREENSHOT_DIR");
         return value != nullptr && *value != '\0';
     }();
     return enabled;
@@ -168,7 +169,7 @@ bool gsScreenshotEnabled() {
 // when unset. The timing behind those numbers is only taken when it is set.
 uint32_t statsInterval() {
     static const uint32_t interval = [] {
-        const char *value = std::getenv("TOL_GFX_STATS_EVERY");
+        const char *value = tol::env::cstr("TOL_GFX_STATS_EVERY");
         const uint32_t every = value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 10)) : 0u;
         g_gsFrontendTiming.store(every != 0u, std::memory_order_relaxed);
         return every;
@@ -511,7 +512,7 @@ bool canSnapshotFeedback(const GSPrimitiveBatch &batch, const GsSurface &surface
 // rejected by a test.
 bool batchTraceEnabled() {
     static const bool enabled = [] {
-        const char *value = std::getenv("TOL_GFX_TRACE_BATCHES");
+        const char *value = tol::env::cstr("TOL_GFX_TRACE_BATCHES");
         return value != nullptr && *value != '\0';
     }();
     return enabled;
@@ -661,7 +662,7 @@ struct SdlGpuBackend::Impl {
     std::atomic<uint32_t> activeScale{1u};
     // Removes the PS2's one-line display blend; read by the composing thread.
     // TOL_GFX_REMOVE_LINE_BLEND sets it for the trace replay, which has no menu.
-    std::atomic<bool> removeLineBlend{std::getenv("TOL_GFX_REMOVE_LINE_BLEND") != nullptr};
+    std::atomic<bool> removeLineBlend{tol::env::present("TOL_GFX_REMOVE_LINE_BLEND")};
     uint64_t previousPresentDraws = 0u;
     uint64_t previousPresentTransfers = 0u;
     uint64_t titlePresents = 0u;
@@ -760,7 +761,7 @@ struct SdlGpuBackend::Impl {
     // tables say which source byte lands in which destination byte; the GPU
     // applies that per sub-sample plane. Anything else keeps the CPU path.
     bool gpuLocalCopy(const GSTransferCommand &command) {
-        static const bool disabled = std::getenv("TOL_GFX_CPU_LOCAL_COPY") != nullptr;
+        static const bool disabled = tol::env::present("TOL_GFX_CPU_LOCAL_COPY");
         const GSBitBltBuf &blt = command.bitbltbuf;
         const uint32_t psm = blt.spsm & 0x3fu;
         if (disabled || command.direction != 2u || psm != (blt.dpsm & 0x3fu))
@@ -1187,7 +1188,7 @@ struct SdlGpuBackend::Impl {
         // TOL_TRACE_MOVIECOPY=1: the display half of the ordering trace (see gs_frontend's IMAGE hook).
         // Logs the scene-page draws (224/280) and the scene->0 copy strips so the interleaving of
         // IMG (movie texture), DRAW (movie quad into the scene page) and COPY is visible in log order.
-        if (std::getenv("TOL_TRACE_MOVIECOPY") != nullptr)
+        if (tol::env::present("TOL_TRACE_MOVIECOPY"))
         {
             const bool copyStrip = context.frame.fbp == 0u && state.prim.tme != 0u &&
                                    (context.tex0.tbp0 == 8960u || context.tex0.tbp0 == 7168u);
@@ -1214,7 +1215,7 @@ struct SdlGpuBackend::Impl {
             // TOL_TRACE_GSPRIM_EMPTY=1: a batch reaching this point is dropped silently, which hides real
             // guest draws whose quad is degenerate or lands fully outside the scissor. Prints the geometry
             // so a zero-width/zero-height sprite is distinguishable from a culled one.
-            if (std::getenv("TOL_TRACE_GSPRIM_EMPTY") != nullptr)
+            if (tol::env::present("TOL_TRACE_GSPRIM_EMPTY"))
             {
                 static uint32_t sEmptyLogged = 0u;
                 // Report the textured drops first: during the logo cards the interesting question is
@@ -1264,7 +1265,7 @@ struct SdlGpuBackend::Impl {
         const bool cardPanel = context.frame.fbp == 224u && state.prim.tme != 0 &&
                                context.tex0.tbp0 == 14976u && context.tex0.psm == 19u &&
                                context.tex0.tbw == 8u && context.tex0.tw == 9u && context.tex0.th == 9u;
-        if (cardPanel && std::getenv("TOL_TRACE_CARD") != nullptr)
+        if (cardPanel && tol::env::present("TOL_TRACE_CARD"))
         {
             static uint32_t sCardDraws = 0u;
             static uint32_t sLastFrame = 0xFFFFFFFFu, sLastAlpha = 0xFFFFFFFFu;
@@ -1291,7 +1292,7 @@ struct SdlGpuBackend::Impl {
         // composite sprites sample, and the composite reads black - so either the fills come after the composite
         // (ordering/timing) or the fills themselves render nothing. Every event carries the running counts, and a
         // fill also prints its own primitive so "filled but still black" can be judged without another run.
-        if (std::getenv("TOL_TRACE_GSORDER") != nullptr) {
+        if (tol::env::present("TOL_TRACE_GSORDER")) {
             static uint32_t sSeq = 0u, sFills = 0u, sComps = 0u;
             const bool fill = (context.frame.fbp == 224u);
             // Any textured draw: the display copy sources a different page per phase (224 early, 280 once the
@@ -1330,7 +1331,7 @@ struct SdlGpuBackend::Impl {
         // TOL_DUMP_VRAM_DRAWS=<n[,n...]> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM at exact
         // draw indices (absolute, per process). A frame-number trigger cannot be aimed at a phase whose wall
         // time moves by 3x between runs; a draw index from TOL_TRACE_GSDRAWS can.
-        if (const char *drawSpec = std::getenv("TOL_DUMP_VRAM_DRAWS"))
+        if (const char *drawSpec = tol::env::cstr("TOL_DUMP_VRAM_DRAWS"))
         {
             static uint32_t sDrawSeq = 0u;
             static char sDone[64] = {};
@@ -1357,7 +1358,7 @@ struct SdlGpuBackend::Impl {
                 if (sDone[i] == 0 && sSpecs[i] == sDrawSeq)
                 {
                     sDone[i] = 1;
-                    const char *prefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                    const char *prefix = tol::env::cstr("TOL_DUMP_VRAM_PATH");
                     if (prefix == nullptr || *prefix == '\0')
                         prefix = "logs/vram_draw";
                     char path[512];
@@ -1378,7 +1379,7 @@ struct SdlGpuBackend::Impl {
         }
         // TOL_DUMP_VRAM_AFTER=<seconds> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM once,
         // on the first draw at or after that wall-clock time. Diagnostic only.
-        if (const char *afterSpec = std::getenv("TOL_DUMP_VRAM_AFTER"))
+        if (const char *afterSpec = tol::env::cstr("TOL_DUMP_VRAM_AFTER"))
         {
             static bool sDone = false;
             static const double sAfter = std::atof(afterSpec);
@@ -1390,7 +1391,7 @@ struct SdlGpuBackend::Impl {
                 if (elapsed >= sAfter)
                 {
                     sDone = true;
-                    const char *prefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                    const char *prefix = tol::env::cstr("TOL_DUMP_VRAM_PATH");
                     if (prefix == nullptr || *prefix == '\0')
                         prefix = "logs/vram_after";
                     char path[512];
@@ -1410,13 +1411,13 @@ struct SdlGpuBackend::Impl {
         // time a draw binds this texture page. Frame-number triggers cannot be aimed at a phase that moves
         // by 3x between runs; a TEX0 bind is an exact milestone. Also prints the full TEX0 and the draw's
         // destination so the dump can be interpreted later.
-        if (const char *onTex0 = std::getenv("TOL_DUMP_VRAM_ONTEX0"))
+        if (const char *onTex0 = tol::env::cstr("TOL_DUMP_VRAM_ONTEX0"))
         {
             static bool sDumped = false;
             if (!sDumped && context.tex0.tbp0 == std::strtoul(onTex0, nullptr, 0))
             {
                 sDumped = true;
-                const char *prefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                const char *prefix = tol::env::cstr("TOL_DUMP_VRAM_PATH");
                 if (prefix == nullptr || *prefix == '\0')
                     prefix = "logs/vram_ontx0";
                 char path[512];
@@ -1437,7 +1438,7 @@ struct SdlGpuBackend::Impl {
         // TOL_TRACE_TEXBIND=1: every distinct TEX0 binding that appears on a draw, in first-seen order, with
         // the destination page. This is the "which texture page is bound for what" census; it is what shows
         // whether the card's page is ever bound as a TEXTURED draw (as opposed to a clear).
-        if (std::getenv("TOL_TRACE_TEXBIND") != nullptr)
+        if (tol::env::present("TOL_TRACE_TEXBIND"))
         {
             struct BindKey { uint32_t tbp0, psm, cbp, cpsm, tbw, tw, th, fbp; uint32_t count; };
             static BindKey sBinds[256] = {};
@@ -1468,10 +1469,10 @@ struct SdlGpuBackend::Impl {
         // TOL_TRACE_DRAWS_AFTER=<seconds>: from that wall-clock second on, log the first occurrence of every
         // distinct draw key (full TEX0 + framebuffer + primitive state) with its geometry. Diagnostic only;
         // inert unless the variable is set. Useful to see title-era draws that reuse boot-era class keys.
-        if (const char *drawAfterSpec = std::getenv("TOL_TRACE_DRAWS_AFTER"))
+        if (const char *drawAfterSpec = tol::env::cstr("TOL_TRACE_DRAWS_AFTER"))
         {
             static const double sAfterSec = [] {
-                const char *v = std::getenv("TOL_TRACE_DRAWS_AFTER");
+                const char *v = tol::env::cstr("TOL_TRACE_DRAWS_AFTER");
                 return v != nullptr ? std::atof(v) : 0.0;
             }();
             static const auto sStart = std::chrono::steady_clock::now();
@@ -1533,7 +1534,7 @@ struct SdlGpuBackend::Impl {
         // first appears, plus a periodic total. This answers two questions at once that the other probes cannot:
         //   - does anything ever draw INTO page 280 (the page the display copy reads)?
         //   - what full TEX0 does the one-per-frame display copy actually carry (it is TME=0 in this build)?
-        if (std::getenv("TOL_TRACE_GSDRAWS") != nullptr)
+        if (tol::env::present("TOL_TRACE_GSDRAWS"))
         {
             static uint32_t sDrawTotal = 0u;
             static uint32_t sClassCount = 0u;
@@ -1595,14 +1596,14 @@ struct SdlGpuBackend::Impl {
         }
         // TOL_TRACE_OSEQ=1: the draw half of the timeline (see gs_frontend's IMAGE hook). Logs the page-224
         // tiled clear and the 224->0 display copy with the same clock, so the two can be interleaved.
-        if (std::getenv("TOL_TRACE_OSEQ") != nullptr)
+        if (tol::env::present("TOL_TRACE_OSEQ"))
         {
             const bool oseqClear = (context.frame.fbp == 224u && state.prim.tme == 0 &&
                                     static_cast<int>(state.prim.type) == 4);
             const bool oseqCopy = (context.frame.fbp == 0u && state.prim.tme != 0 &&
                                    context.tex0.tbp0 == 7168u);
             if (oseqClear || oseqCopy ||
-                (std::getenv("TOL_TRACE_OSEQ") != nullptr && std::string(std::getenv("TOL_TRACE_OSEQ")) == "2"))
+                (tol::env::present("TOL_TRACE_OSEQ") && std::string(tol::env::cstr("TOL_TRACE_OSEQ")) == "2"))
             {
                 static const auto sOseqDrawStart = std::chrono::steady_clock::now();
                 static uint32_t sOseqDrawCount = 0u;
@@ -1626,7 +1627,7 @@ struct SdlGpuBackend::Impl {
         // else - in particular a textured sprite from any other texture page - is reported with its full
         // state. Wall-clock windows proved useless here because the port's run-to-run speed varies by more
         // than 3x, so a fixed window kept closing before the logo cards were reached.
-        if (std::getenv("TOL_TRACE_GSPRIM_FILTER") != nullptr)
+        if (tol::env::present("TOL_TRACE_GSPRIM_FILTER"))
         {
             static uint32_t sFilterLogged = 0u, sFilterSkippedClear = 0u, sFilterSkippedCopy = 0u;
             const bool isClear = (context.frame.fbp == 224u && state.prim.tme == 0 &&
@@ -1676,7 +1677,7 @@ struct SdlGpuBackend::Impl {
         // logo cards almost every sample lands in the tiled screen clear, so the card's own sprite draw was
         // never observed. This one is unconditional within its window: it answers "is the card submitted as a
         // textured sprite at all, and if so into which page, from which texture, with which alpha".
-        if (const char *const windowSpec = std::getenv("TOL_TRACE_GSPRIM_WINDOW"))
+        if (const char *const windowSpec = tol::env::cstr("TOL_TRACE_GSPRIM_WINDOW"))
         {
             static const auto sWinStart = std::chrono::steady_clock::now();
             static bool sWinParsed = false;
@@ -1724,7 +1725,7 @@ struct SdlGpuBackend::Impl {
         // correct, yet the frame is black - so the question is whether the sprites sample empty texture data or
         // blend themselves away. Prints the prim flags, the ALPHA register's blend factors, the texture setup,
         // two sampled texels from VRAM, the first vertex's colour/coords and the scissor.
-        if (std::getenv("TOL_TRACE_GSPRIM") != nullptr) {
+        if (tol::env::present("TOL_TRACE_GSPRIM")) {
             static uint32_t sPrims = 0u;
             ++sPrims;
             if (sPrims <= 10u || (sPrims % 1000u) == 0u) {
@@ -1763,7 +1764,7 @@ struct SdlGpuBackend::Impl {
         }
         // identity, its state, and the region they write. This is the draw side of "nothing renders": the
         // presenter has already been eliminated (forcing the draw target still yields black frames).
-        if (std::getenv("TOL_TRACE_GSFRAME") != nullptr) {
+        if (tol::env::present("TOL_TRACE_GSFRAME")) {
             static uint32_t sDraws = 0u;
             ++sDraws;
             if (sDraws <= 8u || (sDraws % 500u) == 0u)
@@ -1950,7 +1951,7 @@ struct SdlGpuBackend::Impl {
             // TOL_TRACE_GSFRAME: the display-copy strips sample page 224 (tbp0 7168) into page 0. Record whether
             // that sample resolves to the LIVE render target (which holds the panel) or to VRAM (which reads zero,
             // measured: texel(0,0)=0x00000000) - that decides whether the copy can ever carry the picture.
-            if (context.tex0.tbp0 == 7168u && std::getenv("TOL_TRACE_GSFRAME") != nullptr) {
+            if (context.tex0.tbp0 == 7168u && tol::env::present("TOL_TRACE_GSFRAME")) {
                 static uint32_t sCopyPathLogs = 0u;
                 if ((sCopyPathLogs++ % 120u) == 0u) {
                     std::fprintf(stderr,
@@ -2468,7 +2469,7 @@ struct SdlGpuBackend::Impl {
         // what the software backend reads. It answers "is the difference in
         // what was drawn, or in how it was read back for display" in one run.
         static const bool forceMemoryPath = [] {
-            const char *value = std::getenv("TOL_GFX_PRESENT_FROM_MEMORY");
+            const char *value = tol::env::cstr("TOL_GFX_PRESENT_FROM_MEMORY");
             return value != nullptr && *value != '\0';
         }();
 
@@ -2479,7 +2480,7 @@ struct SdlGpuBackend::Impl {
         // TOL_TRACE_GSFRAME=1: the read side. A surface that is undefined, or still holding pending local-memory
         // uploads, is NOT read from the GPU texture - the presenter falls back to local memory, which may not yet
         // contain the drawn pixels. That is the other half of "nothing renders".
-        if (std::getenv("TOL_TRACE_GSFRAME") != nullptr) {
+        if (tol::env::present("TOL_TRACE_GSFRAME")) {
             static uint32_t sReads = 0u;
             ++sReads;
             if (sReads <= 8u || (sReads % 60u) == 0u)
@@ -3250,8 +3251,8 @@ struct SdlGpuBackend::Impl {
     bool acquireGpuComposition(const GSPresentationRequest &request, const GsPmodeState &pmode,
                                const GsDisplaySetup &circuit1, const GsDisplaySetup &circuit2,
                                bool halfHeightSource, uint32_t factor, PresentStage &stage) {
-        const char *disabled = std::getenv("TOL_GFX_DISABLE_GPU_COMPOSE");
-        const char *fromMemory = std::getenv("TOL_GFX_PRESENT_FROM_MEMORY");
+        const char *disabled = tol::env::cstr("TOL_GFX_DISABLE_GPU_COMPOSE");
+        const char *fromMemory = tol::env::cstr("TOL_GFX_PRESENT_FROM_MEMORY");
         if ((disabled && *disabled && std::strcmp(disabled, "0") != 0) ||
             (fromMemory && *fromMemory) || !gsIsColorFramePsm(circuit1.psm) ||
             !gsIsColorFramePsm(circuit2.psm))
@@ -3398,7 +3399,7 @@ struct SdlGpuBackend::Impl {
                         c.width = c.fbw * 64u;
                     return;
                 }
-                if (std::getenv("TOL_TRACE_GSPRESENT") != nullptr) {
+                if (tol::env::present("TOL_TRACE_GSPRESENT")) {
                     static uint32_t sPagePick = 0xFFFFFFFFu;
                     if (sPagePick != pick->fbp) {
                         sPagePick = pick->fbp;
@@ -3452,7 +3453,7 @@ struct SdlGpuBackend::Impl {
         // below (TOL_PREFER_FRAME_SOURCE / the composition path) actually runs. The shortcut returns before
         // either, which made both probes silent no-ops.
         if (window != nullptr && !gsScreenshotEnabled() && circuit1.valid != circuit2.valid &&
-            std::getenv("TOL_GFX_NO_NATIVE_PRESENT") == nullptr) {
+            !tol::env::present("TOL_GFX_NO_NATIVE_PRESENT")) {
             const GsDisplaySetup &only = circuit1.valid ? circuit1 : circuit2;
             GsSurface *surface = targets->findColorSurface(only.fbp << 5u, only.psm);
             if (surface == nullptr)
@@ -3460,7 +3461,7 @@ struct SdlGpuBackend::Impl {
                 // this the native path silently fell back to reading local memory, which is empty for a page
                 // whose content exists only on the GPU (measured 0 of 262144 bytes at the card phase).
                 surface = targets->findColorSurfaceAtBase(only.fbp << 5u);
-            if (std::getenv("TOL_TRACE_GSPRESENT") != nullptr) {
+            if (tol::env::present("TOL_TRACE_GSPRESENT")) {
                 static uint32_t sNativeSkip = 0u;
                 if ((sNativeSkip++ % 120u) == 0u)
                     std::fprintf(stderr,
@@ -3502,7 +3503,7 @@ struct SdlGpuBackend::Impl {
         // TOL_PREFER_FRAME_SOURCE=1: diagnostic experiment. Present the page the draws actually target
         // (request.contextFrames[0]) with the display circuit's geometry, instead of DISPFB's page. This
         // distinguishes "presenter reads the wrong VRAM page" from "the drawn page is empty too".
-        if (std::getenv("TOL_PREFER_FRAME_SOURCE") != nullptr) {
+        if (tol::env::present("TOL_PREFER_FRAME_SOURCE")) {
             const GsDisplaySetup &geometry = circuit1.valid ? circuit1 : circuit2;
             GsDisplaySetup forced = geometry;
             forced.fbp = request.contextFrames[0].fbp;
@@ -3528,7 +3529,7 @@ struct SdlGpuBackend::Impl {
             stage.bgcolor = request.bgcolor;
             stage.dualCircuit = false;
             stage.haveFrame = true;
-            if (std::getenv("TOL_TRACE_GSPRESENT") != nullptr) {
+            if (tol::env::present("TOL_TRACE_GSPRESENT")) {
                 static uint32_t sForced = 0u;
                 if ((sForced++ % 30u) == 0u)
                     std::fprintf(stderr, "[gspresent] FORCED source=fbp%u fbw=%u psm=%u (display was fbp%u)\n",
@@ -3574,7 +3575,7 @@ struct SdlGpuBackend::Impl {
 
     void updatePerformanceTitle(bool gsActive) {
         static const bool enabled = [] {
-            const char *value = std::getenv("TOL_GFX_SHOW_FPS");
+            const char *value = tol::env::cstr("TOL_GFX_SHOW_FPS");
             return value && std::strcmp(value, "0") != 0;
         }();
         if (!enabled || !window)
@@ -3616,8 +3617,8 @@ struct SdlGpuBackend::Impl {
     }
 
     void capturePresentedFrame(const PresentationSlot &slot, uint64_t tick) {
-        static const char *path = std::getenv("TOL_GFX_NATIVE_CAPTURE");
-        static const bool series = std::getenv("TOL_GFX_NATIVE_CAPTURE_SERIES") != nullptr;
+        static const char *path = tol::env::cstr("TOL_GFX_NATIVE_CAPTURE");
+        static const bool series = tol::env::present("TOL_GFX_NATIVE_CAPTURE_SERIES");
         if (!path || !*path || (nativeCaptureAttempted && !series) || !slot.texture)
             return;
         const std::string trigger = std::string(path) + ".trigger";
@@ -3735,7 +3736,7 @@ struct SdlGpuBackend::Impl {
                 static uint32_t sShotIndex = 0u;
                 ++sShotIndex;
                 static const uint32_t kShotEvery = [] {
-                    const char *value = std::getenv("TOL_GFX_SCREENSHOT_EVERY");
+                    const char *value = tol::env::cstr("TOL_GFX_SCREENSHOT_EVERY");
                     const unsigned long every = value != nullptr ? std::strtoul(value, nullptr, 0) : 60ul;
                     return every == 0ul ? 1u : static_cast<uint32_t>(every);
                 }();
@@ -3752,7 +3753,7 @@ struct SdlGpuBackend::Impl {
                             std::memcpy(&image.rgba[static_cast<size_t>(y) * packedRow],
                                         frame.pixels.data() + static_cast<size_t>(y) * srcPitch, packedRow);
                         }
-                        const char *dir = std::getenv("TOL_GFX_SCREENSHOT_DIR");
+                        const char *dir = tol::env::cstr("TOL_GFX_SCREENSHOT_DIR");
                         char path[512];
                         std::snprintf(path, sizeof(path), "%s/frame_%06u.png", dir != nullptr ? dir : ".",
                                       sShotIndex);
@@ -3902,7 +3903,7 @@ void SdlGpuBackend::Submit(const GSPrimitiveBatch &batch) {
         const char *name;
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         ~HoldProbe() {
-            static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+            static const bool sEnabled = tol::env::present("TOL_GS_HOLD");
             if (!sEnabled)
                 return;
             const double ms =
@@ -3928,7 +3929,7 @@ void SdlGpuBackend::SubmitMany(const GSPrimitiveBatch *const *batches, size_t co
             const char *name;
             std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
             ~HoldProbe() {
-                static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+                static const bool sEnabled = tol::env::present("TOL_GS_HOLD");
                 if (!sEnabled)
                     return;
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
@@ -3952,7 +3953,7 @@ void SdlGpuBackend::BeginTransfer(const GSTransferCommand &command) {
     // TOL_TRACE_TRANSFER=1: one line per distinct transfer shape, with how many
     // times it happened. This names the upload that should fill a texture page
     // (dbp / dpsm / rrw / rrh) even when the texel contents look empty later.
-    static const bool sTraceTransfer = std::getenv("TOL_TRACE_TRANSFER") != nullptr;
+    static const bool sTraceTransfer = tol::env::present("TOL_TRACE_TRANSFER");
     if (sTraceTransfer) {
         struct Shape {
             uint32_t dir, dbp, sbp, dpsm, dbw, rrw, rrh, dsax, dsay;
@@ -4068,7 +4069,7 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
     // destination, in CSM1 storage order, so "the palette size is the whole story"
     // can be measured instead of argued.
     {
-        static const bool sExpand16 = std::getenv("TOL_PALETTE_EXPAND16") != nullptr;
+        static const bool sExpand16 = tol::env::present("TOL_PALETTE_EXPAND16");
         if (sExpand16 && command.direction == 0u &&
             command.bitbltbuf.dpsm == GS_PSM_CT32 && command.trxreg.rrw == 8u &&
             command.trxreg.rrh == 2u) {
@@ -4106,7 +4107,7 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
     // TOL_DUMP_XFER=<dir>: save the first full payload of each transfer shape and
     // print a hash of it, so an upload's bytes can be diffed against the same
     // transfer decoded out of a PCSX2 .gs dump.
-    static const char *const sDumpDir = std::getenv("TOL_DUMP_XFER");
+    static const char *const sDumpDir = tol::env::cstr("TOL_DUMP_XFER");
     if (const char *dumpDir = sDumpDir; dumpDir != nullptr && data && sizeBytes) {
         struct Acc {
             uint32_t dbp, dpsm, rrw, rrh;
@@ -4162,7 +4163,7 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
                 }
                 // TOL_DUMP_VRAM_PATH also set: capture local memory at the moment the
                 // payload has just been consumed, i.e. before any later draw reuses it.
-                if (const char *vramPrefix = std::getenv("TOL_DUMP_VRAM_PATH");
+                if (const char *vramPrefix = tol::env::cstr("TOL_DUMP_VRAM_PATH");
                     vramPrefix != nullptr && *vramPrefix != '\0') {
                     char vname[512];
                     std::snprintf(vname, sizeof(vname), "%s_xfer_dbp%u_%ux%u.bin", vramPrefix, dbp,
@@ -4197,7 +4198,7 @@ void SdlGpuBackend::Flush() {
         const char *name;
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         ~HoldProbe() {
-            static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+            static const bool sEnabled = tol::env::present("TOL_GS_HOLD");
             if (!sEnabled)
                 return;
             const double ms =
@@ -4220,7 +4221,7 @@ void SdlGpuBackend::Sync(GSSyncReason reason) {
         const char *name;
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         ~HoldProbe() {
-            static const bool sEnabled = std::getenv("TOL_GS_HOLD") != nullptr;
+            static const bool sEnabled = tol::env::present("TOL_GS_HOLD");
             if (!sEnabled)
                 return;
             const double ms =
@@ -4250,7 +4251,7 @@ PresentationFrame SdlGpuBackend::Present(const GSPresentationRequest &request) {
 GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequest &request) {
     // TOL_PRESENT_RATE=1: where the present thread's wall time goes, so a slow start is measured, not guessed.
     const bool rateProbe = [] {
-        static const bool enabled = std::getenv("TOL_PRESENT_RATE") != nullptr;
+        static const bool enabled = tol::env::present("TOL_PRESENT_RATE");
         return enabled;
     }();
     const auto probeLease0 = std::chrono::steady_clock::now();
@@ -4281,7 +4282,7 @@ GSPresentationTicket SdlGpuBackend::PreparePresentation(const GSPresentationRequ
         // TOL_TRACE_FRAME=1: one line per presented frame. Probes that cannot
         // stamp themselves (TOL_TRACE_CALL lives in the runtime) are ordered
         // against these markers, so a span can be counted in frames.
-        static const bool sTraceFrame = std::getenv("TOL_TRACE_FRAME") != nullptr;
+        static const bool sTraceFrame = tol::env::present("TOL_TRACE_FRAME");
         if (sTraceFrame)
             std::fprintf(stderr, "[frame] %u\n", frame);
         watch::frameBoundary(frame);

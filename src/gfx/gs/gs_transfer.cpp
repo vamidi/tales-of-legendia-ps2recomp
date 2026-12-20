@@ -1,4 +1,5 @@
 #include "gfx/gs/gs_transfer.h"
+#include "runtime/tol_env.h"
 
 #include "runtime/gs/ps2_gs_memory.h"
 
@@ -318,7 +319,7 @@ void GsTransferEngine::upload(const uint8_t *data, uint32_t sizeBytes) {
     // per-call payload decides whether the cost is the pixel writes or the
     // per-call bookkeeping around them.
     static const uint64_t traceEvery = [] {
-        const char *value = std::getenv("TOL_GS_UPLOAD_TRACE");
+        const char *value = tol::env::cstr("TOL_GS_UPLOAD_TRACE");
         const long long parsed = value ? std::atoll(value) : 0;
         return parsed > 0 ? static_cast<uint64_t>(parsed) : 0ull;
     }();

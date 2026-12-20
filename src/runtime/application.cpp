@@ -2,6 +2,7 @@
 // main.cpp only creates it and calls run().
 
 #include "application.h"
+#include "runtime/tol_env.h"
 
 #include <cstdio>
 
@@ -317,22 +318,22 @@ bool Application::setupRuntime()
                             ? "presenting natively (raylib not initialised)"
                             : "presenting through the runtime");
             std::unique_ptr<GSRasterBackend> backend = std::move(m_sdlBackend);
-            if (const char *worker = std::getenv("TOL_GS_WORKER"); !worker || std::string(worker) != "0")
+            if (const char *worker = tol::env::cstr("TOL_GS_WORKER"); !worker || std::string(worker) != "0")
             {
                 // 4 MiB of queued GS work. A deeper queue lets the GPU fall a
                 // quarter second behind in heavy scenes, and the window then
                 // shows a third of the frames. TOL_GS_QUEUE_MB overrides it.
                 backend = std::make_unique<GSThreadedBackend>(std::move(backend), [] {
-                    const char *mib = std::getenv("TOL_GS_QUEUE_MB");
+                    const char *mib = tol::env::cstr("TOL_GS_QUEUE_MB");
                     const long value = mib ? std::atol(mib) : 0;
                     return static_cast<size_t>(value > 0 ? value : 4) * 1024u * 1024u;
                 }());
                 std::printf("[tol] ordered GS worker enabled\n");
             }
-            if (const char *trace = std::getenv("TOL_GS_TRACE"))
+            if (const char *trace = tol::env::cstr("TOL_GS_TRACE"))
             {
-                const char *start = std::getenv("TOL_GS_TRACE_START");
-                const char *trigger = std::getenv("TOL_GS_TRACE_TRIGGER");
+                const char *start = tol::env::cstr("TOL_GS_TRACE_START");
+                const char *trigger = tol::env::cstr("TOL_GS_TRACE_TRIGGER");
                 backend = std::make_unique<tol::gfx::GsTraceBackend>(
                     std::move(backend), trace, start ? std::strtoul(start, nullptr, 10) : 7550u,
                     4u, trigger ? trigger : "");
@@ -462,7 +463,7 @@ void Application::installHooks()
     // scheduler starts executing.
     runtime.cpu().pc = m_context.entryPoint;
     // BOOT TRACE (TOL_TRACE_BOOT=1): wrap crt0 and the three calls it makes, so the last one entered names the stall.
-    if (std::getenv("TOL_TRACE_BOOT") != nullptr)
+    if (tol::env::present("TOL_TRACE_BOOT"))
     {
         for (int i = 0; i < kBootPointCount; ++i)
         {
@@ -482,7 +483,7 @@ void Application::installHooks()
         std::fprintf(stderr, "[boot] tracing %d of %d points\n", gBootCount, kBootPointCount);
     }
 
-    if (!std::getenv("TOL_DISABLE_VU_BOUNDS_FIX") && !tol::installVuBoundsComparisons(runtime))
+    if (!tol::env::present("TOL_DISABLE_VU_BOUNDS_FIX") && !tol::installVuBoundsComparisons(runtime))
         std::fprintf(stderr, "[tol] VU bounds comparison repair could not be installed\n");
 
     if (m_context.tracePrintf)

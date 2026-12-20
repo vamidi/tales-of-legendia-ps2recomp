@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "runtime/tol_env.h"
 #include <tlhelp32.h>
 #include <dbghelp.h>
 
@@ -383,21 +384,21 @@ namespace tol
 
     bool startHostProfiler()
     {
-        const char *spec = std::getenv("TOL_SAMPLE_HOST");
+        const char *spec = tol::env::cstr("TOL_SAMPLE_HOST");
         if (spec == nullptr)
         {
             return false;
         }
         const long parsed = std::atol(spec);
         g_intervalMs = parsed > 0 ? static_cast<int>(parsed) : 2;
-        if (const char *rep = std::getenv("TOL_SAMPLE_HOST_REPORT"))
+        if (const char *rep = tol::env::cstr("TOL_SAMPLE_HOST_REPORT"))
         {
             const long seconds = std::atol(rep);
             g_reportSeconds = seconds > 0 ? static_cast<int>(seconds) : 10;
         }
         g_running.store(true, std::memory_order_relaxed);
         uint64_t forcedTid = 0u;
-        if (const char *forced = std::getenv("TOL_SAMPLE_HOST_TID"))
+        if (const char *forced = tol::env::cstr("TOL_SAMPLE_HOST_TID"))
         {
             forcedTid = static_cast<uint64_t>(std::strtoul(forced, nullptr, 10));
         }

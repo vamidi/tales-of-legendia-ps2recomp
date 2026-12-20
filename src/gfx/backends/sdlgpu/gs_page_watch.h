@@ -17,6 +17,8 @@
 // are parsed once.
 #pragma once
 
+#include "runtime/tol_env.h"
+
 #include "gfx/gs/gs_vram.h"
 
 #include <bitset>
@@ -50,7 +52,7 @@ inline int writerOf(const char *name) {
 inline const std::bitset<kGsPageCount> &pages() {
     static const std::bitset<kGsPageCount> set = [] {
         std::bitset<kGsPageCount> out;
-        const char *spec = std::getenv("TOL_WATCH_PAGE");
+        const char *spec = tol::env::cstr("TOL_WATCH_PAGE");
         if (spec == nullptr)
             return out;
         const char *cursor = spec;
@@ -73,7 +75,7 @@ inline bool active() {
 }
 
 inline bool uploadsShown() {
-    static const bool shown = std::getenv("TOL_WATCH_UPLOADS") != nullptr;
+    static const bool shown = tol::env::present("TOL_WATCH_UPLOADS");
     return shown;
 }
 
@@ -128,7 +130,7 @@ inline void report(const char *writer, const GsPageSet &touched, bool suspicious
     if (w == kUpload && !uploadsShown())
         return;
     static const uint32_t sFromFrame = [] {
-        const char *v = std::getenv("TOL_WATCH_FROM_FRAME");
+        const char *v = tol::env::cstr("TOL_WATCH_FROM_FRAME");
         return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0u;
     }();
     if (frameNumber() < sFromFrame)

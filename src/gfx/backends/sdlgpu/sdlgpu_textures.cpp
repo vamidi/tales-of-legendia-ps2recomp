@@ -1,4 +1,5 @@
 #include "gfx/backends/sdlgpu/sdlgpu_textures.h"
+#include "runtime/tol_env.h"
 
 #include "gfx/backends/sdlgpu/gs_page_watch.h"
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
@@ -113,7 +114,7 @@ void dumpTexture(const GsTextureKey &key,
                  const GsTextureIdentity &identity,
                  const std::vector<uint8_t> &rgba,
                  uint64_t index) {
-    const char *directory = std::getenv("TOL_GFX_DUMP_TEXTURES");
+    const char *directory = tol::env::cstr("TOL_GFX_DUMP_TEXTURES");
     if (!directory || *directory == '\0')
         return;
 
@@ -220,7 +221,7 @@ void GsTextureCache::invalidate(const GsPageSet &pages, InvalidationSource sourc
     (void)source;
     // Mapping pages to texels belongs at consumption, not at each of the
     // movie's 896 tiny writes. Bitsets merge those writes without a page walk.
-    static const bool sTraceInval = std::getenv("TOL_TRACE_TEXINVAL") != nullptr;
+    static const bool sTraceInval = tol::env::present("TOL_TRACE_TEXINVAL");
     for (auto &[key, entry] : m_entries) {
         (void)key;
         entry.dirtyPages |= entry.texelPages & pages;
@@ -767,7 +768,7 @@ bool GsTextureCache::expandFromTarget(const GsTextureKey &key, Entry &entry, GsR
 // the old way, reading the target back, and reports texels that differ. It
 // stalls on every readback, so it is for checking changes, not for play.
 void GsTextureCache::checkAgainstCpu(const GsTextureKey &key, Entry &entry, const GsRegion &region) {
-    static const bool enabled = std::getenv("TOL_GFX_CHECK_GPU_TEXTURES") != nullptr;
+    static const bool enabled = tol::env::present("TOL_GFX_CHECK_GPU_TEXTURES");
     if (!enabled)
         return;
     std::vector<uint8_t> gpu;
@@ -817,7 +818,7 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
     // (TOL_GFX_DUMP_TEXTURES) only shows the first contents of a page. This reports whenever an update
     // makes a texture hold MORE visible texels than any earlier state - which is how the logo-card art
     // arriving into a reused VRAM page becomes visible in the log.
-    if (std::getenv("TOL_TRACE_TEXUPD") != nullptr)
+    if (tol::env::present("TOL_TRACE_TEXUPD"))
     {
         struct SeenState { uint32_t key; uint64_t best; };
         static SeenState sSeen[64] = {};

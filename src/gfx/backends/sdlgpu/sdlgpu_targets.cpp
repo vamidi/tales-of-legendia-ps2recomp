@@ -1,4 +1,5 @@
 #include "gfx/backends/sdlgpu/sdlgpu_targets.h"
+#include "runtime/tol_env.h"
 
 #include "gfx/backends/sdlgpu/gs_page_watch.h"
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
@@ -113,7 +114,7 @@ void unpackPsmToColor(uint32_t psm, uint32_t value, uint8_t *rgba) {
 // but blank. TOL_GFX_TRACE_TARGETS prints the moves.
 bool traceEnabled() {
     static const bool enabled = [] {
-        const char *value = std::getenv("TOL_GFX_TRACE_TARGETS");
+        const char *value = tol::env::cstr("TOL_GFX_TRACE_TARGETS");
         return value != nullptr && *value != '\0';
     }();
     return enabled;
@@ -409,7 +410,7 @@ void GsTargetCache::markDrawn(GsSurface &surface, const GsRegion &region) {
 void GsTargetCache::invalidate(const GsPageSet &pages, bool preserveOwned) {
     // TOL_TRACE_GSFRAME=1: who dirties local memory after a refresh? Every call here re-merges
     // needsUpload, which is what pins the presenter to the local-memory path on the next present.
-    if (std::getenv("TOL_TRACE_GSFRAME") != nullptr) {
+    if (tol::env::present("TOL_TRACE_GSFRAME")) {
         static uint32_t sInvalidate = 0u;
         ++sInvalidate;
         if (sInvalidate <= 10u || (sInvalidate % 100u) == 0u)
@@ -817,7 +818,7 @@ bool GsTargetCache::refresh(GsSurface &surface, std::string &error) {
     // TOL_TRACE_GSFRAME=1: is the VRAM -> texture upload ever invoked for the surface the presenter reads?
     // The presenter only downloads the texture when needsUpload is empty, so an un-drained surface pins the
     // display path to local memory on every frame.
-    const bool traceRefresh = std::getenv("TOL_TRACE_GSFRAME") != nullptr;
+    const bool traceRefresh = tol::env::present("TOL_TRACE_GSFRAME");
     if (traceRefresh) {
         static uint32_t sRefresh = 0u;
         ++sRefresh;

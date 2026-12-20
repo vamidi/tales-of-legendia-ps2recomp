@@ -1,4 +1,5 @@
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
+#include "runtime/tol_env.h"
 
 #include "gs_draw.frag.spv.h"
 #include "gs_draw.vert.spv.h"
@@ -228,7 +229,7 @@ bool SdlGpuDevice::create(std::string &error) {
         fragmentInfo.entrypoint = "main0";
         fragmentInfo.format = SDL_GPU_SHADERFORMAT_MSL;
 #if defined(__aarch64__)
-        if (!std::getenv("TOL_GFX_DISABLE_FRAMEBUFFER_FETCH")) {
+        if (!tol::env::present("TOL_GFX_DISABLE_FRAMEBUFFER_FETCH")) {
             fragmentInfo.code = reinterpret_cast<const uint8_t *>(kGsDrawFetchSpirvMsl);
             fragmentInfo.code_size = sizeof(kGsDrawFetchSpirvMsl);
             m_framebufferFetch = true;

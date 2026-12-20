@@ -1,4 +1,27 @@
-﻿#include "tol_overrides.h"
+﻿// tol_overrides.cpp - the port's runtime override hub (the remaining code after the feature split).
+//
+// FEATURE MODULES (src/runtime/features/, each header documents the game stage, guest addresses,
+// memory fields, environment switches and diagnostics in detail):
+//   features/boot_logos.{h,cpp}     Startup logo cards (Namco / Moth / Sofdec+IBM) + card-init fix.
+//   features/intro_movie.{h,cpp}    Opening film: host FFmpeg decode/present + guest movie pump.
+//   features/title_screen.{h,cpp}   Title chain, per-VBlank wake, PRESS START pad inject, title probes.
+//   features/feature_state.{h,cpp}  Shared atomic flags/pointers between the features and this file.
+//
+// ENVIRONMENT: every TOL_* switch is read through runtime/tol_env.h (getenv_s wrapper, cached).
+//
+// WHAT STILL LIVES HERE (candidates for later splits):
+//   - Native SIF RPC + the game's file server / ioman layer (openGameFile, gameFileRead,
+//     tolSifCallRpc*, installSifRpcOverrides).
+//   - DVCI / ADXF / CRI I/O probes and fixes (dvciCompletionFix, pumpRegisterProbe, xfer probes).
+//   - VU0 sprite macro-mode loaders and the VU0 data-memory seed (spriteVu0*, installSpriteVu0Loaders).
+//   - Boot loader / job-table / app-state probes and merged-row fixes (loaderLoopProbe,
+//     jobTable*Probe, startFix, vtWriteFix, movieUpdateGuard, readByteOffset8Fix, ...).
+//   - Movie-stage guest probes and return-chain repairs (movieLoopProbe, movieRetRepair).
+//   - Yield/preemption, scheduler ret-chain, green-thread, transfer and drain diagnostics.
+//   - Script engine/heap, ADX audio, boot/GS history and VRAM dump diagnostics.
+//   - entry_003a3198 data-region stub (bottom of this file).
+
+#include "tol_overrides.h"
 
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -7,6 +30,11 @@
 #include "ps2_recompiled_functions.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_pad_host.h"
+#include "runtime/tol_env.h"
+#include "runtime/features/feature_state.h"
+#include "runtime/features/boot_logos.h"
+#include "runtime/features/intro_movie.h"
+#include "runtime/features/title_screen.h"
 
 #include <cstdio>
 #include <atomic>
@@ -14,28 +42,10 @@
 #include <fstream>
 #include <iterator>
 #include <map>
-#include <thread>
 #include <vector>
 
-#ifdef TOL_HAS_SDLGPU
-// TOL_HOST_MOVIE: host-side decode of MOVIE.AFS with the same FFmpeg the runtime already links. Frames are
-// published to the SDL-GPU backend (tol_host_movie::publish, defined in sdlgpu_backend.cpp) and presented in
-// place of the guest GS image while the movie is active. Decode only; the guest path is untouched.
-#include <algorithm>
-#include <cstdint>
-#include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
-#include <libavutil/imgutils.h>
-#include <libswscale/swscale.h>
-
-namespace tol_host_movie
-{
-void publish(const std::uint8_t *rgba, std::uint32_t width, std::uint32_t height);
-void clear();
-// Present the newest frame on this thread through the SDL-GPU backend, with no guest GS state involved.
-bool present();
-} // namespace tol_host_movie
-#endif
+// Host-movie FFmpeg includes and tol_host_movie declarations now live in
+// features/intro_movie.cpp (host-side opening movie feature).
 
 // Host-level scheduler counters, defined in EeScheduler.cpp at global scope. Reading them from a probe
 // distinguishes "the guest thread is still being entered" from "the executor loop stopped turning".
@@ -56,16 +66,11 @@ extern uint32_t g_tolOrderRa[256];
 extern uint32_t g_tolOrderSp[256];
 extern int32_t g_tolOrderKind[256];
 extern uint64_t g_tolGuestTransfers;
-// Defined in ps2_runtime.cpp: installed by the port while TOL_HOST_MOVIE presents a movie, so the present
-// loop latches every iteration instead of only on a new guest VSync tick.
-extern bool (*g_tolHostMovieActiveFn)();
 // Defined in ps2_runtime.cpp: true once the host film has ended, for TOL_TRACE_EE_THREADS_AFTERFILM.
 extern bool (*g_tolFilmEndedFn)();
-// Defined in ps2_runtime.cpp: per-VBlank pump (TOL_TITLE_WAKE).
-extern void (*g_tolPerVBlankFn)();
-// Defined in ps2_runtime.cpp: the presenter the runtime calls while the movie is on screen.
-extern bool (*g_tolHostMoviePresentFn)();
 
+// Windows timing APIs used by the probe timers below (GetTickCount64 / QueryPerformanceCounter /
+// GetThreadTimes). Host-movie DLL loading moved to features/intro_movie.cpp.
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -96,54 +101,8 @@ extern std::atomic<uint64_t> g_tolMemsetBytes;
 
 namespace
 {
-    // TOL_HOST_MOVIE: set when the game opens its movie index (MOVIE.MBS). It is kept for the
-    // TOL_HOST_MOVIE_EARLY=1 override only - it fires during boot, before the logo cards, so by default the
-    // host movie waits for gMovieLoaderBuilt instead.
-    std::atomic<bool> gHostMovieRequested{false};
-    // True while a host movie frame is being published/presented, so the runtime presents at host rate.
-    std::atomic<bool> gHostMovieActive{false};
-    // Set when the host decoder reaches the end of the film (TOL_BOOT_DONE experiment: the guest's
-    // asynchronous "TTL LOOP" completion never arrives in the port, so the boot loader re-creates unit 1
-    // instead of leaving the loop).
-    std::atomic<bool> gHostMovieEnded{false};
-    // Set only when the host decoder actually clears (real film EOF, after the 2 s early release above).
-    std::atomic<bool> gHostMovieCleared{false};
-    // TOL_TITLE_AFTER_EOF=1 (experiment): start/drive the title chain only after the real EOF instead of
-    // during the final 2 s window while the host movie is still on screen.
-    inline bool tolTitlePhaseActive()
-    {
-        static const bool sAfterEof = std::getenv("TOL_TITLE_AFTER_EOF") != nullptr;
-        return sAfterEof ? gHostMovieCleared.load(std::memory_order_relaxed)
-                         : gHostMovieEnded.load(std::memory_order_relaxed);
-    }
-    // The thread that parked in the unit-start's frame task (0x19A1A0 sets 0x39431C=1 then SleepThread), and
-    // the manager's busy word (0x3B9A34) that the stream service walk checks.
-    std::atomic<int32_t> gBusySleeperTid{0};
-    // The movie-stage object's scene manager (see movieUpdateGuard), for the TOL_TITLE_CHAIN experiment.
-    std::atomic<uint32_t> gMovieSceneManager{0u};
-    std::atomic<bool> gTitleChainQueued{false};
-    // TOL_MOVIE_SHOW_FIX: the movie-stage node's show/start callback (vtable+8, FUN_002062A0) is never
-    // dispatched by the port's node machinery. Queue it once via a real scheduler invocation and hold the
-    // stage's done test false until it has run, instead of calling it synchronously from a wrapper (which
-    // corrupts the active guest stack frame).
-    std::atomic<bool> gMovieShowQueued{false};
-    std::atomic<bool> gMovieShowRan{false};
-    // The guest address of the boot loader's "TTL LOOP" state word, captured from FUN_00204690's own argument
-    // (do not assume the object address).
-    std::atomic<uint32_t> gLoaderStateAddr{0u};
-    // TOL_HOST_MOVIE: ON by default. The guest's own CRI/VDEC playback never completes in this port (see
-    // PS2_PROJECT_STATE 212.16-212.24), so leaving it off means the intro does not render at all. Set
-    // TOL_HOST_MOVIE=0 (or off/false/no) to fall back to the guest path.
-    bool hostMovieEnabled()
-    {
-        static const bool enabled = [] {
-            const char *value = std::getenv("TOL_HOST_MOVIE");
-            if (value == nullptr || *value == '\0')
-                return true;
-            return !(value[0] == '0' || value[0] == 'n' || value[0] == 'N' || value[0] == 'f' || value[0] == 'F');
-        }();
-        return enabled;
-    }
+// Host-movie and shared feature state now lives in features/feature_state.h/.cpp
+// (see tol::state::* for the documented flags and pointers).
 
     // Shared timeline counters. Every probe stamps these, so submits, polls and frames sit on one axis.
     uint32_t gFrameTicks = 0u;
@@ -220,7 +179,7 @@ namespace
             return 0u;
 
         const std::string hostPath = translatePs2Path(guestPath.c_str());
-        const bool trace = std::getenv("TOL_TRACE_FILEIO") != nullptr;
+        const bool trace = tol::env::present("TOL_TRACE_FILEIO");
         if (hostPath.empty())
         {
             if (trace)
@@ -335,7 +294,7 @@ namespace
     bool gameFileRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t request)
     {        if (request == 0u)
             return false;
-        const bool timing = std::getenv("TOL_TRACE_FILEIO_TIME") != nullptr;
+        const bool timing = tol::env::present("TOL_TRACE_FILEIO_TIME");
         const auto entryTime = std::chrono::steady_clock::now();
         const uint32_t sector = runtime->Load32(rdram, ctx, request + 0x00u);
         const uint32_t blocks = runtime->Load32(rdram, ctx, request + 0x04u);
@@ -362,7 +321,7 @@ namespace
         }
         if (slot < 0 || buffer == 0u)
         {
-            if (std::getenv("TOL_TRACE_DVCI") != nullptr || std::getenv("TOL_TRACE_FILEIO") != nullptr)
+            if (tol::env::present("TOL_TRACE_DVCI") || tol::env::present("TOL_TRACE_FILEIO"))
             {
                 std::fprintf(stderr, "[fileio] gamefile read sector 0x%X REJECTED (no file, buffer=0x%08X)\n", sector,
                              buffer);
@@ -426,7 +385,7 @@ namespace
                              read, us(beforeRead, afterRead), us(afterRead, afterCopy), us(entryTime, afterCopy));
             }
         }
-        if (std::getenv("TOL_TRACE_FILEIO") != nullptr)
+        if (tol::env::present("TOL_TRACE_FILEIO"))
         {
             std::fprintf(stderr, "[fileio] gamefile read sector 0x%X (file slot %d +%u) %zu/%u bytes at 0x%08X\n",
                          sector, slot, sectorOffset, read, size, buffer);
@@ -573,7 +532,7 @@ namespace
                 guestPath.push_back(static_cast<char>(byte));
             }
             if (guestPath.find("MOVIE.MBS") != std::string::npos)
-                gHostMovieRequested.store(true, std::memory_order_relaxed);
+                tol::state::hostMovieRequested.store(true, std::memory_order_relaxed);
             const std::string hostPath = guestPath.empty() ? std::string() : translatePs2Path(guestPath.c_str());
             std::FILE *stream = hostPath.empty() ? nullptr : std::fopen(hostPath.c_str(), "rb");
             if (stream != nullptr)
@@ -599,7 +558,7 @@ namespace
                 if (result < 0)
                     std::fclose(stream);
             }
-            if (std::getenv("TOL_TRACE_FILEIO") != nullptr)
+            if (tol::env::present("TOL_TRACE_FILEIO"))
             {
                 std::fprintf(stderr, "[fileio] ioman open '%s' -> '%s' %s (fd %d)\n", guestPath.c_str(),
                              hostPath.c_str(), result >= 0 ? "ok" : "FAILED", result);
@@ -630,7 +589,7 @@ namespace
                     runtime->Store8(rdram, ctx, buffer + static_cast<uint32_t>(i), data[i]);
                 }
                 result = static_cast<int32_t>(read);
-                if (std::getenv("TOL_TRACE_FILEIO") != nullptr)
+                if (tol::env::present("TOL_TRACE_FILEIO"))
                 {
                     static uint32_t sReads = 0u;
                     if (sReads < 32u)
@@ -645,7 +604,7 @@ namespace
             {
                 result = 0;
             }
-            else if (std::getenv("TOL_TRACE_FILEIO") != nullptr)
+            else if (tol::env::present("TOL_TRACE_FILEIO"))
             {
                 // A read on a handle this table never issued: the ADXF/CRI reader opens through the game's own
                 // file server (sid 0x80000597), whose handles live in a different table, so answering -1 here
@@ -672,7 +631,7 @@ namespace
                     result = position < 0 ? -1 : static_cast<int32_t>(position);
                 }
             }
-            if (std::getenv("TOL_TRACE_FILEIO") != nullptr)
+            if (tol::env::present("TOL_TRACE_FILEIO"))
             {
                 static uint32_t sSeeks = 0u;
                 if (sSeeks < 32u)
@@ -763,7 +722,7 @@ namespace
 
     bool traceRpcEnabled()
     {
-        static const bool enabled = std::getenv("TOL_TRACE_RPC") != nullptr;
+        static const bool enabled = tol::env::present("TOL_TRACE_RPC");
         return enabled;
     }
 
@@ -968,7 +927,7 @@ namespace
                     std::fprintf(stderr, "[rpc] ixaudio fn=0x%X -> reply=0x%08X\n", function, reply);
                 }
             }
-            if (std::getenv("TOL_TRACE_IXAUDIO") != nullptr)
+            if (tol::env::present("TOL_TRACE_IXAUDIO"))
             {
                 static uint32_t sDetail = 0u;
                 if (sDetail < 40u)
@@ -1187,7 +1146,7 @@ namespace
             // TOL_TRACE_PRIM=1: the GS context lives in the scratchpad (measured: a0=0x70000000), so the words
             // that decide texturing can be read directly. +0x12FC is the PRIM register (bit 4 = TME), +0x12E8 is
             // the texture-descriptor sentinel that selects the "direct handle" branch in FUN_001593a0.
-            if (std::getenv("TOL_TRACE_PRIM") != nullptr)
+            if (tol::env::present("TOL_TRACE_PRIM"))
             {
                 const uint32_t primA0 = GPR_U32(ctx, 4);
                 const uint8_t *const sp = ps2GetScratchpadHostPtr();
@@ -1248,7 +1207,7 @@ namespace
         };
         // TOL_DUMP_SPR=<addr>:<len>@<pc>  scratchpad dump (0x70000000..0x70004000); the sprite vertex block
         // the card packet is copied from lives at scratchpad+0x1260.
-        if (const char *dumpSpr = std::getenv("TOL_DUMP_SPR"))
+        if (const char *dumpSpr = tol::env::cstr("TOL_DUMP_SPR"))
         {
             const char *at = std::strchr(dumpSpr, '@');
             const unsigned long dumpPc = at != nullptr ? std::strtoul(at + 1, nullptr, 0) : 0ul;
@@ -1277,7 +1236,7 @@ namespace
                 }
             }
         }
-        if (const char *dumpA0 = std::getenv("TOL_DUMP_A0"))
+        if (const char *dumpA0 = tol::env::cstr("TOL_DUMP_A0"))
         {
             const unsigned long dumpPc = std::strtoul(dumpA0, nullptr, 0);
             const char *colon = std::strchr(dumpA0, ':');
@@ -1285,7 +1244,7 @@ namespace
             if (gPcProbeAddr[idx] == dumpPc)
                 dumpRange("a0", GPR_U32(ctx, 4), len);
         }
-        if (const char *dumpMem = std::getenv("TOL_DUMP_MEM"))
+        if (const char *dumpMem = tol::env::cstr("TOL_DUMP_MEM"))
         {
             const char *at = std::strchr(dumpMem, '@');
             const unsigned long dumpPc = at != nullptr ? std::strtoul(at + 1, nullptr, 0) : 0ul;
@@ -1308,7 +1267,7 @@ namespace
 
     void installPcProbes(PS2Runtime &runtime)
     {
-        const char *spec = std::getenv("TOL_TRACE_PC");
+        const char *spec = tol::env::cstr("TOL_TRACE_PC");
         if (spec == nullptr || *spec == '\0')
             return;
 
@@ -1341,7 +1300,7 @@ namespace
 
     bool traceSifEnabled()
     {
-        static const bool enabled = std::getenv("TOL_TRACE_SIF") != nullptr;
+        static const bool enabled = tol::env::present("TOL_TRACE_SIF");
         return enabled;
     }
 
@@ -1381,7 +1340,7 @@ namespace
 
     bool tickTraceEnabled()
     {
-        static const bool enabled = std::getenv("TOL_TRACE_TICK") != nullptr;
+        static const bool enabled = tol::env::present("TOL_TRACE_TICK");
         return enabled;
     }
 
@@ -1515,7 +1474,7 @@ namespace
 
     bool dvciTraceEnabled()
     {
-        static const bool enabled = std::getenv("TOL_TRACE_DVCI") != nullptr;
+        static const bool enabled = tol::env::present("TOL_TRACE_DVCI");
         return enabled;
     }
 
@@ -2227,7 +2186,7 @@ namespace
 
     bool loadTraceEnabled()
     {
-        static const bool enabled = std::getenv("TOL_TRACE_LOAD") != nullptr;
+        static const bool enabled = tol::env::present("TOL_TRACE_LOAD");
         return enabled;
     }
 
@@ -2425,7 +2384,7 @@ namespace
                 {
                     gInStatusWait = true;
                     ++gStatusWaits;
-                    if (std::getenv("TOL_TRACE_LOAD") != nullptr && gStatusWaits <= 8u)
+                    if (tol::env::present("TOL_TRACE_LOAD") && gStatusWaits <= 8u)
                     {
                         std::fprintf(stderr,
                                      "[xfer] status-wait #%u slot=%u status=%u -> pumping guest scheduler\n",
@@ -2492,7 +2451,7 @@ namespace
         if (held != 0u)
         {
             ++gStaleLocksCleared;
-            if (std::getenv("TOL_TRACE_LOAD") != nullptr && gStaleLocksCleared <= 8u)
+            if (tol::env::present("TOL_TRACE_LOAD") && gStaleLocksCleared <= 8u)
             {
                 std::fprintf(stderr, "[load] clearing stale transfer lock (was %u, clear #%u)\n", held,
                              gStaleLocksCleared);
@@ -2557,7 +2516,7 @@ namespace
                 SET_GPR_U32(ctx, 31, savedRa);
                 return;
             }
-            if (std::getenv("TOL_TRACE_LOAD") != nullptr)
+            if (tol::env::present("TOL_TRACE_LOAD"))
             {
                 static uint32_t sLogged = 0u;
                 ++sLogged;
@@ -2576,7 +2535,7 @@ namespace
         // invocation with sp=ra=0, because the pump chain is emitted as direct C++ tail calls.
         // The hold loop before the opening movie spins ~900 frames, so without this the MOVIE.AFS read never
         // retires, its status byte stays 0, and the loop times out instead of starting playback.
-        static const bool sYieldXfer = std::getenv("TOL_YIELD_XFER") == nullptr;
+        static const bool sYieldXfer = !tol::env::present("TOL_YIELD_XFER");
         if (sYieldXfer)
         {
             constexpr uint32_t kXferHandle = 0x00390738u;
@@ -2600,7 +2559,7 @@ namespace
                     runtime->eeScheduler().queueInvocation(std::move(invocation));
                     static uint32_t sQueued = 0u;
                     ++sQueued;
-                    if (std::getenv("TOL_TRACE_LOAD") != nullptr && (sQueued <= 8u || (sQueued % 64u) == 0u))
+                    if (tol::env::present("TOL_TRACE_LOAD") && (sQueued <= 8u || (sQueued % 64u) == 0u))
                     {
                         std::fprintf(stderr, "[xfer] yield-pump-queue #%u dev=0x%08X st=%u done=%u\n",
                                      sQueued, dev, runtime->Load8(rdram, ctx, dev + 1u),
@@ -2628,7 +2587,7 @@ namespace
 
     void yieldQueueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnabled = std::getenv("TOL_YIELD_XFER") == nullptr;
+        static const bool sEnabled = !tol::env::present("TOL_YIELD_XFER");
         if (sEnabled)
         {
             constexpr uint32_t kXferHandle = 0x00390738u;
@@ -2651,7 +2610,7 @@ namespace
                     SET_GPR_U32(&invocation.context, 31, 0u);
                     runtime->eeScheduler().queueInvocation(std::move(invocation));
                     ++gYieldQueueCount;
-                    if (std::getenv("TOL_TRACE_LOAD") != nullptr &&
+                    if (tol::env::present("TOL_TRACE_LOAD") &&
                         (gYieldQueueCount <= 8u || (gYieldQueueCount % 64u) == 0u))
                     {
                         std::fprintf(stderr, "[xfer] yield-queue #%u dev=0x%08X st=%u busy=%u done=%u\n",
@@ -2687,7 +2646,7 @@ namespace
 
     void orderEvent(const char *tag, R5900Context *ctx)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         if (!sEnv)
         {
             return;
@@ -2743,7 +2702,7 @@ namespace
         ++sOrderFrame;
         orderEvent("frame", ctx);
         // TCB health, so "the daemon never runs" can be told apart from "the daemon runs and does nothing".
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         if (sEnv && (sOrderFrame <= 3u || (sOrderFrame % 240u) == 0u))
         {
             std::fprintf(stderr, "[tcb] f%u slot3@0x407790 state=%u prio=%u | slot4@0x4079A0 state=%u prio=%u\n",
@@ -2851,7 +2810,7 @@ namespace
     // (session 158). Reference side: tools/ref_units.py.
     void dumpUnitBoundary(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int mode, bool exiting)
     {
-        static const char *const spec = std::getenv("TOL_DUMP_UNITS");
+        static const char *const spec = tol::env::cstr("TOL_DUMP_UNITS");
         if (spec == nullptr || mode < 1 || mode > 9)
         {
             return;
@@ -2901,7 +2860,7 @@ namespace
     // can be diffed against the reference emulator's at the same milestone instead of compared field by field.
     void dumpRamIfDue(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const char *const spec = std::getenv("TOL_DUMP_RAM");
+        static const char *const spec = tol::env::cstr("TOL_DUMP_RAM");
         if (spec == nullptr)
         {
             return;
@@ -2960,7 +2919,7 @@ namespace
         // 0x152200 is the switch-in: it reads the selector triple (0x3DB1A0 * 0x3DB1B0 + 0x3DB1C0) to pick the
         // context slot, then calls TCB+0x1B4. Logging the triple and the chosen TCB names the dispatch choice,
         // and shows whether the loader thread (TCB 0x4079A0, parked at 0x3661DC) is ever selected.
-        static const bool sSelEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sSelEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sSel = 0u;
         ++sSel;
         const uint32_t a = runtime->Load32(rdram, ctx, 0x003DB1A0u);
@@ -3113,7 +3072,7 @@ namespace
         {
             static uint32_t sPark = 0u;
             ++sPark;
-            static const bool sDumpEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+            static const bool sDumpEnv = tol::env::present("TOL_TRACE_ORDER");
             if (sDumpEnv && (sPark <= 6u || (sPark % 5u) == 0u))
             {
                 const uint32_t obj = objIn;   // $s1 - the app object
@@ -3224,7 +3183,7 @@ namespace
         {
             gChildRetObj = GPR_U32(ctx, 2);   // the object the child step hands back (0x63EB00 when it succeeds)
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         if (!sEnv)
         {
             return;
@@ -3257,7 +3216,7 @@ namespace
         {
             gOrdRescPrev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         if (!sEnv)
         {
             return;
@@ -3296,7 +3255,7 @@ namespace
     void queueWalkProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t type = GPR_U32(ctx, 4);
-        static const bool sEnv = std::getenv("TOL_TRACE_QUEUE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_QUEUE");
         ++gQueueCalls;
         gQueueLastType = type;
         if (sEnv && (gQueueCalls <= 8u || (gQueueCalls % 200u) == 0u))
@@ -3317,7 +3276,7 @@ namespace
             gQueueNextPrev(rdram, ctx, runtime);
         }
         ++gQueueYields;
-        static const bool sEnv = std::getenv("TOL_TRACE_QUEUE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_QUEUE");
         if (sEnv && (gQueueYields % 500u) == 0u)
         {
             // The 233-slot resource table behind *(0x3DB660): slot i's type is (*(u8*)(i*0x18 + base + 0x24) & 0xF)
@@ -3430,7 +3389,7 @@ namespace
             std::memcpy(&ctx->vu0_vf[i], mem + addr, 16u);
             ctx->vi[1] = static_cast<uint16_t>(ctx->vi[1] + 1u);
         }
-        if (std::getenv("TOL_TRACE_VU0MEM") != nullptr)
+        if (tol::env::present("TOL_TRACE_VU0MEM"))
         {
             static bool sDumped = false;
             if (!sDumped)
@@ -3753,7 +3712,7 @@ namespace
         {
             runtime.replaceFunction(0x0015CB70u, &spriteVu0Load11);
         }
-        const char *local = std::getenv("TOL_VU0_LOCAL");
+        const char *local = tol::env::cstr("TOL_VU0_LOCAL");
         if (local != nullptr && local[0] == '0' && local[1] == '\0')
             return;
         struct Entry
@@ -3822,12 +3781,12 @@ namespace
         // parks in SleepThread (0x19A1A0). FUN_00259848 refuses to process the stream entry while manager+0x24 is
         // 1, so the parked thread must be woken each frame - the reference's VBlank does it. Wake it here while the
         // word is set (the GS interrupt runs every frame, independent of the frame tick, which bails after boot).
-        static const bool sWake = std::getenv("TOL_TITLE_WAKE") != nullptr;
+        static const bool sWake = tol::env::present("TOL_TITLE_WAKE");
         if (sWake && runtime->Load32(rdram, ctx, 0x003B9A34u) == 1u)
         {
             auto &ee = runtime->eeScheduler();
             int woken = -1;
-            const int32_t recorded = gBusySleeperTid.load(std::memory_order_relaxed);
+            const int32_t recorded = tol::state::busySleeperTid.load(std::memory_order_relaxed);
             if (recorded > 0)
             {
                 GuestThread *t = ee.thread(recorded);
@@ -3855,7 +3814,7 @@ namespace
                 std::fprintf(stderr, "[titlewake] #%u mgr24=1 -> woke tid=%d (recorded=%d)\n", sWakes, woken,
                              recorded);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint64_t sCalls = 0u;
         static uint64_t sTransfers = 0u;
         ++sCalls;
@@ -3888,7 +3847,7 @@ namespace
     void fadeProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t obj = GPR_U32(ctx, 4);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         ++gFadeCalls;
@@ -3923,7 +3882,7 @@ namespace
         {
             gFadeWaitPrev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 12u || (sCalls % 200u) == 0u))
@@ -3961,7 +3920,7 @@ namespace
         {
             gSceneStep10Prev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         if (sEnv && (gSceneStep10Calls <= 10u || (gSceneStep10Calls % 100u) == 0u))
             std::fprintf(stderr, "[scenestep] vt+10 #%llu a0=0x%08X\n",
                          static_cast<unsigned long long>(gSceneStep10Calls), GPR_U32(ctx, 4));
@@ -3974,7 +3933,7 @@ namespace
         {
             gSceneStep38Prev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         if (sEnv && (gSceneStep38Calls <= 10u || (gSceneStep38Calls % 100u) == 0u))
             std::fprintf(stderr, "[scenestep] vt+38 #%llu a0=0x%08X\n",
                          static_cast<unsigned long long>(gSceneStep38Calls), GPR_U32(ctx, 4));
@@ -3998,7 +3957,7 @@ namespace
         {
             gSceneStep1CPrev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         if (sEnv)
         {
             const bool isScene = (a0 == gSceneObj);
@@ -4097,7 +4056,7 @@ namespace
         {
             gSceneA(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 10u || (sCalls % 100u) == 0u))
@@ -4112,14 +4071,14 @@ namespace
         {
             gSceneB(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 10u || (sCalls % 100u) == 0u))
             sceneStartLog("285e80", sCalls, a0, a1, GPR_U32(ctx, 2), GPR_U32(ctx, 31));
         // One-shot RAM snapshot at the scene start: the same call happens at the same point in the reference
         // emulator, so the two dumps are directly comparable.
-        if (const char *const dumpSpec = std::getenv("TOL_DUMP_RAM_SCENE"))
+        if (const char *const dumpSpec = tol::env::cstr("TOL_DUMP_RAM_SCENE"))
         {
             static bool sDumped = false;
             if (!sDumped)
@@ -4144,7 +4103,7 @@ namespace
         {
             gSceneC(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 10u || (sCalls % 100u) == 0u))
@@ -4162,7 +4121,7 @@ namespace
             sT0 = now;
         }
         ++sN;
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         if (sEnv && sN <= 24u)
             std::fprintf(stderr, "[scenetest] clearManager by %s at t=%llums (global now 0x%08X)\n", tag,
                          static_cast<unsigned long long>(now - sT0), runtime->Load32(rdram, ctx, 0x003DB31Cu));
@@ -4171,7 +4130,7 @@ namespace
     // Shared logger for the create/destroy call sites of the manager at 0x3DB31C.
     void logSceneSite(const char *tag, uint32_t n, uint32_t ra, uint32_t a0, uint32_t mgr)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         if (sEnv && (n <= 10u || (n % 100u) == 0u))
             std::fprintf(stderr, "[scenetest] site %s #%u ra=0x%08X a0=0x%08X mgr=0x%08X\n", tag, n, ra, a0, mgr);
     }
@@ -4199,7 +4158,7 @@ namespace
         tol_state::g_loaderState = st;
         tol_state::g_loaderChan = ch;
         tol_state::g_loaderAlive = al;
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         if (!sEnv)
         {
             return;
@@ -4265,7 +4224,7 @@ namespace
     // consumed them. This answers "which call inside an iteration waits on multiple VBlanks".
     void logVBlankGap(const char *tag)
     {
-        static const bool sEnv = std::getenv("TOL_VBLANK_GAP") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_VBLANK_GAP");
         if (!sEnv)
         {
             return;
@@ -4317,7 +4276,7 @@ namespace
     // writer ever runs: it logs only on change.
     void logEntityState(const char *tag, PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
         if (!sEnv)
         {
             return;
@@ -4346,7 +4305,7 @@ namespace
     // whether it is ever non-zero - i.e. whether anything ever registered scene entries.
     void logSceneRecord(const char *tag, PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
     {
-        static const bool sEnv = std::getenv("TOL_SCENE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_SCENE");
         if (!sEnv)
         {
             return;
@@ -4378,13 +4337,13 @@ namespace
         // when the pump runs.
         if (runtime.lookupFunction(0x00232110u) != nullptr)
         {
-            static const bool sEnv = std::getenv("TOL_TRACE_SCENE") != nullptr;
+            static const bool sEnv = tol::env::present("TOL_TRACE_SCENE");
             static PS2Runtime::RecompiledFunction sPrev = runtime.lookupFunction(0x00232110u);
             static uint32_t sCalls = 0u;
             runtime.replaceFunction(0x00232110u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                         const uint32_t engine = GPR_U32(ctx, 4);
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t calls = 0u;
                                         ++calls;
                                         if (env && (calls <= 12u || (calls % 50u) == 0u))
@@ -4429,7 +4388,7 @@ namespace
             static PS2Runtime::RecompiledFunction sTickPrev = runtime.lookupFunction(0x001EE060u);
             runtime.replaceFunction(0x001EE060u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint64_t first = 0u;
                                         static uint64_t prev = 0u;
                                         static uint32_t calls = 0u;
@@ -4474,7 +4433,7 @@ namespace
                                         {
                                             sStatPrev(rdram, ctx, runtime);
                                         }
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t calls = 0u;
                                         ++calls;
                                         if (env && (calls <= 20u || (calls % 500u) == 0u))
@@ -4535,7 +4494,7 @@ namespace
                                             {
                                                 sCommit0Prev(rdram, ctx, runtime);
                                             }
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sCommit0 <= 8u || (sCommit0 % 200u) == 0u))
                                             {
                                                 float scale = 0.0f;
@@ -4571,7 +4530,7 @@ namespace
                                             {
                                                 sStepPrev(rdram, ctx, runtime);
                                             }
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sStep % 100u) == 0u)
                                                 std::fprintf(stderr,
                                                              "[scenestream] steps=%llu tlpsAccept=%llu "
@@ -4606,7 +4565,7 @@ namespace
                                             {
                                                 sVisPrev(rdram, ctx, runtime);
                                             }
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sVisChecks <= 8u || (sVisChecks % 500u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] vis #%llu obj=0x%08X status(+1)=%u "
@@ -4627,7 +4586,7 @@ namespace
                                             {
                                                 sResetPrev(rdram, ctx, runtime);
                                             }
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sResets <= 6u || (sResets % 200u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] RESET #%llu entry=0x%08X\n",
@@ -4653,7 +4612,7 @@ namespace
                                             f2A8 = runtime->Load8(rdram, ctx, e + 0x2A8u) & 0xFFu;
                                             entry = runtime->Load32(rdram, ctx, e + 0x0Cu);
                                         }
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t calls = 0u;
                                         ++calls;
                                         if (env && (calls <= 10u || (calls % 200u) == 0u))
@@ -4692,7 +4651,7 @@ namespace
                                             f1C = runtime->Load32(rdram, ctx, e + 0x1Cu);
                                             entry = runtime->Load32(rdram, ctx, e + 0x0Cu);
                                         }
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t calls = 0u;
                                         ++calls;
                                         if (env && (calls <= 10u || (calls % 200u) == 0u))
@@ -4725,7 +4684,7 @@ namespace
                 runtime.replaceFunction(0x00285BC0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sReqA;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sReqA <= 5u || (sReqA % 200u) == 0u))
                                                 std::fprintf(stderr, "[scenetest] sceneReq2 #%llu a0=0x%08X\n",
                                                              static_cast<unsigned long long>(sReqA), GPR_U32(ctx, 4));
@@ -4741,7 +4700,7 @@ namespace
                 runtime.replaceFunction(0x00285C90u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sReqB;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sReqB <= 5u || (sReqB % 200u) == 0u))
                                                 std::fprintf(stderr, "[scenetest] sceneReq4 #%llu a0=0x%08X\n",
                                                              static_cast<unsigned long long>(sReqB), GPR_U32(ctx, 4));
@@ -4757,7 +4716,7 @@ namespace
                 runtime.replaceFunction(0x002895F0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sSlot28;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sSlot28 <= 5u || (sSlot28 % 200u) == 0u))
                                                 std::fprintf(stderr, "[scenetest] sceneVt28 #%llu a0=0x%08X\n",
                                                              static_cast<unsigned long long>(sSlot28),
@@ -4789,7 +4748,7 @@ namespace
                                             const uint32_t d = GPR_U32(ctx, 4);
                                             float dt = 0.0f;
                                             std::memcpy(&dt, &d, sizeof(dt));
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sVm <= 6u || (sVm % 200u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] scriptVM #%llu dt=%.5f (0x%08X) %s | "
@@ -4810,7 +4769,7 @@ namespace
                 runtime.replaceFunction(0x00285B60u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sOp18;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sOp18 <= 8u || (sOp18 % 100u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] OPCODE18 lookup #%llu scene=0x%08X "
@@ -4829,7 +4788,7 @@ namespace
                 runtime.replaceFunction(0x0029CE60u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sMap;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sMap <= 8u || (sMap % 100u) == 0u))
                                                 std::fprintf(stderr, "[scenetest] MAP-STREAM #%llu a0=0x%08X a1=0x%08X\n",
                                                              static_cast<unsigned long long>(sMap), GPR_U32(ctx, 4),
@@ -4848,7 +4807,7 @@ namespace
             static PS2Runtime::RecompiledFunction sAccPrev = runtime.lookupFunction(0x00108F50u);
             runtime.replaceFunction(0x00108F50u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t accepts = 0u;
                                         ++accepts;
                                         if (env && accepts <= 6u)
@@ -4890,7 +4849,7 @@ namespace
                 runtime.replaceFunction(0x0027C3F0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sActorCtor;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sActorCtor <= 5u || (sActorCtor % 100u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] actorCtor #%llu this=0x%08X -> vptr "
@@ -4909,7 +4868,7 @@ namespace
                 runtime.replaceFunction(0x0016CFE0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sActorCaller;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sActorCaller <= 5u || (sActorCaller % 100u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] actorCtorCaller #%llu a0=0x%08X "
@@ -4929,7 +4888,7 @@ namespace
                 runtime.replaceFunction(0x0029CC60u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sMapStep;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sMapStep <= 5u || (sMapStep % 100u) == 0u))
                                                 std::fprintf(stderr, "[scenetest] mapStep #%llu self=0x%08X\n",
                                                              static_cast<unsigned long long>(sMapStep),
@@ -4958,7 +4917,7 @@ namespace
                 runtime.replaceFunction(0x00169370u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sFieldInit;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sFieldInit <= 5u || (sFieldInit % 100u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] fieldInit #%llu gate[0x3DB22C]=%u "
@@ -4979,7 +4938,7 @@ namespace
                 runtime.replaceFunction(0x00165150u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sRegister;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sRegister <= 12u || (sRegister % 100u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] register #%llu fn=0x%08X a1=0x%08X\n",
@@ -4997,7 +4956,7 @@ namespace
                 runtime.replaceFunction(0x00168B40u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sFactory;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sFactory <= 5u || (sFactory % 100u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] fieldFactory #%llu (will construct "
@@ -5028,7 +4987,7 @@ namespace
                 runtime.replaceFunction(0x001EA850u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sMgrFactory;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sMgrFactory <= 8u || (sMgrFactory % 100u) == 0u))
                                                 std::fprintf(stderr,
                                                              "[scenetest] mgrFactory #%llu a0=0x%08X a1=0x%08X\n",
@@ -5052,7 +5011,7 @@ namespace
                 runtime.replaceFunction(0x001696C0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sMgrCaller;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sMgrCaller <= 8u || (sMgrCaller % 100u) == 0u))
                                                 std::fprintf(stderr, "[scenetest] mgrCaller1696C0 #%llu a0=0x%08X\n",
                                                              static_cast<unsigned long long>(sMgrCaller),
@@ -5069,7 +5028,7 @@ namespace
                 runtime.replaceFunction(0x001EA8F0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sMgrCtor;
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             if (env && (sMgrCtor <= 8u || (sMgrCtor % 100u) == 0u))
                                                 std::fprintf(stderr, "[scenetest] mgrCtor #%llu this=0x%08X\n",
                                                              static_cast<unsigned long long>(sMgrCtor),
@@ -5135,7 +5094,7 @@ namespace
             static PS2Runtime::RecompiledFunction sDrvPrev = runtime.lookupFunction(0x002055B0u);
             runtime.replaceFunction(0x002055B0u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t calls = 0u;
                                         static uint64_t t0 = 0u;
                                         const uint64_t now = GetTickCount64();
@@ -5252,7 +5211,7 @@ namespace
             static PS2Runtime::RecompiledFunction sDispPrev2 = runtime.lookupFunction(0x00165400u);
             runtime.replaceFunction(0x00165400u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t calls = 0u;
                                         static uint64_t firstT = 0u;
                                         const uint64_t now = GetTickCount64();
@@ -5291,7 +5250,7 @@ namespace
             static PS2Runtime::RecompiledFunction sWrapPrev = runtime.lookupFunction(0x00165210u);
             runtime.replaceFunction(0x00165210u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t calls = 0u;
                                         static uint64_t firstT = 0u;
                                         const uint64_t now = GetTickCount64();
@@ -5330,7 +5289,7 @@ namespace
             static PS2Runtime::RecompiledFunction sDispPrev3 = runtime.lookupFunction(0x00151E90u);
             runtime.replaceFunction(0x00151E90u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t seen[256] = {0};
                                         static uint32_t total = 0u;
                                         static uint64_t t0 = 0u;
@@ -5402,7 +5361,7 @@ namespace
             static PS2Runtime::RecompiledFunction sEnablePrev = runtime.lookupFunction(0x001520A0u);
             runtime.replaceFunction(0x001520A0u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t asked[256] = {0};
                                         static uint32_t total = 0u;
                                         const uint32_t id = GPR_U32(ctx, 4);
@@ -5444,7 +5403,7 @@ namespace
             static PS2Runtime::RecompiledFunction sReqPrev = runtime.lookupFunction(0x00151FF0u);
             runtime.replaceFunction(0x00151FF0u,
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                        static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                         static uint32_t count[256] = {0};
                                         static uint32_t firstRa[256] = {0};
                                         static uint32_t firstT[256] = {0};
@@ -5499,7 +5458,7 @@ namespace
                 sIterPrev = runtime.lookupFunction(0x00152B70u);
                 runtime.replaceFunction(0x00152B70u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             const uint64_t now = GetTickCount64();
                                             if (sT0 == 0u)
                                             {
@@ -5540,7 +5499,7 @@ namespace
                                                 g_maxUs = predUs;
                                                 g_maxTag = "153180.pred";
                                             }
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             const uint64_t iterUs = g_iterStartQpc != 0u
                                                                        ? (loopQpc() - g_iterStartQpc) *
                                                                              1000000ull / loopQpcFreq()
@@ -5598,7 +5557,7 @@ namespace
                                             // resumes it later from FUN_002062a0 -> ... -> FUN_00198b20, a chain this
                                             // port never reaches. Resuming it once after the third load unit tests
                                             // whether that resume is the only thing missing before the title content.
-                                            if (const char *const resumeSpec = std::getenv("TOL_AUTO_RESUME"))
+                                            if (const char *const resumeSpec = tol::env::cstr("TOL_AUTO_RESUME"))
                                             {
                                                 static bool sAutoResumed = false;
                                                 static const int sAutoResumeId = std::atoi(resumeSpec);
@@ -5623,20 +5582,20 @@ namespace
                                             // main loop, once, after the units. The emulator reaches FUN_002062a0 (slot
                                             // +2 of the 0x3D47D0 vtable) through the microkernel run loop; the port never
                                             // does. This tests whether that callback alone is the missing step.
-                                            if (const char *const callSpec = std::getenv("TOL_CALL_PC"))
+                                            if (const char *const callSpec = tol::env::cstr("TOL_CALL_PC"))
                                             {
                                                 static bool sCalled = false;
                                                 static const uint32_t sCallPc =
                                                     static_cast<uint32_t>(std::strtoul(callSpec, nullptr, 0));
                                                 static const uint32_t sCallA0 = [] {
-                                                    const char *const spec = std::getenv("TOL_CALL_PC");
+                                                    const char *const spec = tol::env::cstr("TOL_CALL_PC");
                                                     const char *const comma = spec != nullptr ? std::strchr(spec, ',') : nullptr;
                                                     return comma != nullptr
                                                                ? static_cast<uint32_t>(std::strtoul(comma + 1, nullptr, 0))
                                                                : 0u;
                                                 }();
                                                 static const uint32_t sCallA1 = [] {
-                                                    const char *const spec = std::getenv("TOL_CALL_PC");
+                                                    const char *const spec = tol::env::cstr("TOL_CALL_PC");
                                                     const char *const c1 = spec != nullptr ? std::strchr(spec, ',') : nullptr;
                                                     const char *const c2 = c1 != nullptr ? std::strchr(c1 + 1, ',') : nullptr;
                                                     return c2 != nullptr
@@ -5669,11 +5628,11 @@ namespace
                                             // iteration; the port's guest never delivers one (0x394340 stays at 1 while
                                             // the emulator reaches 0x7864). Re-deliver the wake from here to test whether
                                             // that alone restarts the loop.
-                                            if (const char *const wakeSpec = std::getenv("TOL_AUTO_WAKE"))
+                                            if (const char *const wakeSpec = tol::env::cstr("TOL_AUTO_WAKE"))
                                             {
                                                 static const int sWakeId = std::atoi(wakeSpec);
                                                 static const int sWakeEvery = [] {
-                                                    const char *const spec = std::getenv("TOL_AUTO_WAKE");
+                                                    const char *const spec = tol::env::cstr("TOL_AUTO_WAKE");
                                                     const char *const comma = spec != nullptr ? std::strchr(spec, ',') : nullptr;
                                                     const int n = comma != nullptr ? std::atoi(comma + 1) : 1;
                                                     return n > 0 ? n : 1;
@@ -5688,7 +5647,7 @@ namespace
                                             // alive across a yield" flag) asserted. The port leaves it 0 and the
                                             // emulator has 1; with 0 the run loop does not carry the task over, so the
                                             // loader step restarts at 0x165220 instead of resuming at 0x2057C8.
-                                            if (std::getenv("TOL_POKE_ALIVE") != nullptr)
+                                            if (tol::env::present("TOL_POKE_ALIVE"))
                                             {
                                                 runtime->Store32(rdram, ctx, 0x00407B4Cu, 1u);
                                             }
@@ -5696,12 +5655,12 @@ namespace
                                             // port and 0x0E in the emulator (session 187). The id is the routing key for
                                             // FUN_002DF590, and 0x0D sends the drawing task into FUN_002DF6D0 instead of
                                             // its poll path. Correct it as soon as it appears (one-shot, opt-in).
-                                            if (std::getenv("TOL_JOBFIX") != nullptr)
+                                            if (tol::env::present("TOL_JOBFIX"))
                                             {
                                                 static bool sJobFixed = false;
                                                 if (!sJobFixed && runtime->Load8(rdram, ctx, 0x004E9146u) == 0x0Du)
                                                 {
-                                                    const char *const jobSpec = std::getenv("TOL_JOBFIX");
+                                                    const char *const jobSpec = tol::env::cstr("TOL_JOBFIX");
                                                     const int jobMode = jobSpec != nullptr ? std::atoi(jobSpec) : 1;
                                                     runtime->Store8(rdram, ctx, 0x004E9146u, 0x0Eu);
                                                     // Mode 2: also restore the rest of the entry to the emulator's
@@ -5763,7 +5722,7 @@ namespace
                                             {
                                                 p51cf0(rdram, ctx, runtime);
                                             }
-                                            static const bool env = std::getenv("TOL_TRACE_SCENE") != nullptr;
+                                            static const bool env = tol::env::present("TOL_TRACE_SCENE");
                                             static uint32_t n = 0u;
                                             ++n;
                                             if (env && n <= 12u)
@@ -5802,7 +5761,7 @@ namespace
                                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                         const uint32_t dst = GPR_U32(ctx, 4);
                                         const uint32_t size = GPR_U32(ctx, 6);
-                                        static const bool env = std::getenv("TOL_MEMSET") != nullptr;
+                                        static const bool env = tol::env::present("TOL_MEMSET");
                                         static uint64_t big = 0u, total = 0u;
                                         ++total;
                                         g_tolMemsetCalls.fetch_add(1u, std::memory_order_relaxed);
@@ -5841,7 +5800,7 @@ namespace
                 runtime.replaceFunction(0x0027C3F0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sCtorVm;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sCtorVm <= 5u)
                                                 std::fprintf(stderr, "[ctor] scriptVM-class ctor #%llu this=0x%08X\n",
                                                              static_cast<unsigned long long>(sCtorVm), GPR_U32(ctx, 4));
@@ -5858,7 +5817,7 @@ namespace
                 runtime.replaceFunction(0x0029CA90u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sCtorMap;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sCtorMap <= 5u)
                                                 std::fprintf(stderr, "[ctor] map-class ctor #%llu this=0x%08X\n",
                                                              static_cast<unsigned long long>(sCtorMap), GPR_U32(ctx, 4));
@@ -5887,7 +5846,7 @@ namespace
                 runtime.replaceFunction(0x002988A0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sC988;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sC988 <= 4u)
                                                 std::fprintf(stderr, "[chain] FUN_002988a0 #%llu this=0x%08X\n",
                                                              static_cast<unsigned long long>(sC988), GPR_U32(ctx, 4));
@@ -5904,7 +5863,7 @@ namespace
                 runtime.replaceFunction(0x00298570u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sC985;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sC985 <= 4u)
                                                 std::fprintf(stderr, "[chain] FUN_00298570 #%llu this=0x%08X\n",
                                                              static_cast<unsigned long long>(sC985), GPR_U32(ctx, 4));
@@ -5932,7 +5891,7 @@ namespace
                 runtime.replaceFunction(0x00336650u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sC6650;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sC6650 <= 6u)
                                                 std::fprintf(stderr, "[link] FUN_00336650 #%llu a0=0x%08X ra=0x%08X\n",
                                                              static_cast<unsigned long long>(sC6650), GPR_U32(ctx, 4),
@@ -5950,7 +5909,7 @@ namespace
                 runtime.replaceFunction(0x00338350u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sC8350;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sC8350 <= 6u)
                                                 std::fprintf(stderr, "[link] FUN_00338350 #%llu a0=0x%08X ra=0x%08X\n",
                                                              static_cast<unsigned long long>(sC8350), GPR_U32(ctx, 4),
@@ -5978,7 +5937,7 @@ namespace
                 runtime.replaceFunction(0x00335EC0u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sC9340;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sC9340 <= 6u)
                                                 std::fprintf(stderr, "[depthN] ctor 0x3D9340 #%llu this=0x%08X ra=0x%08X\n",
                                                              static_cast<unsigned long long>(sC9340), GPR_U32(ctx, 4),
@@ -5996,7 +5955,7 @@ namespace
                 runtime.replaceFunction(0x00338200u,
                                         [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
                                             ++sC9360;
-                                            static const bool env = std::getenv("TOL_CTOR") != nullptr;
+                                            static const bool env = tol::env::present("TOL_CTOR");
                                             if (env && sC9360 <= 6u)
                                                 std::fprintf(stderr, "[depthN] ctor 0x3D9360 #%llu this=0x%08X ra=0x%08X\n",
                                                              static_cast<unsigned long long>(sC9360), GPR_U32(ctx, 4),
@@ -6031,7 +5990,7 @@ namespace
                     const uint32_t app = GPR_U32(ctx, 4);
                     const uint32_t sub = rt->Load32(rdram, ctx, app + 0x74u);
                     const uint32_t st = rt->Load32(rdram, ctx, app + 0x80u);
-                    static const bool env = std::getenv("TOL_SCENE") != nullptr;
+                    static const bool env = tol::env::present("TOL_SCENE");
                     if (env && (sub != sLastSub || st != sLastStatus || sSceneCalls <= 4u))
                     {
                         sLastSub = sub;
@@ -6057,7 +6016,7 @@ namespace
                         p2(rdram, ctx, rt);
                     }
                     const uint32_t n = GPR_U32(ctx, 2);
-                    static const bool env = std::getenv("TOL_SCENE") != nullptr;
+                    static const bool env = tol::env::present("TOL_SCENE");
                     if (env && (n != sLastCount || sCountCalls <= 4u))
                     {
                         sLastCount = n;
@@ -6089,7 +6048,7 @@ namespace
                             {
                                 ++sFlagged;
                             }
-                            static const bool env = std::getenv("TOL_SCENE") != nullptr;
+                            static const bool env = tol::env::present("TOL_SCENE");
                             static uint64_t shown = 0u;
                             if (env && shown < 12u)
                             {
@@ -6107,7 +6066,7 @@ namespace
                 p4 = runtime.lookupFunction(0x0027A160u);
                 runtime.replaceFunction(0x0027A160u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
                     ++sA160;
-                    static const bool env = std::getenv("TOL_SCENE") != nullptr;
+                    static const bool env = tol::env::present("TOL_SCENE");
                     if (env && sA160 <= 8u)
                         std::fprintf(stderr, "[scene] FUN_0027a160 #%llu a0=0x%08X\n",
                                      static_cast<unsigned long long>(sA160), GPR_U32(ctx, 4));
@@ -6139,7 +6098,7 @@ namespace
                     {
                         p6(rdram, ctx, rt);
                     }
-                    static const bool env = std::getenv("TOL_SCENE") != nullptr;
+                    static const bool env = tol::env::present("TOL_SCENE");
                     static uint32_t lastRet = 0xDEADBEEFu;
                     const uint32_t ret = GPR_U32(ctx, 2);
                     if (env && (ret != lastRet))
@@ -6178,7 +6137,7 @@ namespace
                         sIoPrev(rdram, ctx, rt);
                     }
                     const uint32_t ret = GPR_U32(ctx, 2);
-                    static const bool env = std::getenv("TOL_IO") != nullptr;
+                    static const bool env = tol::env::present("TOL_IO");
                     static uint64_t shown = 0u;
                     if (env && shown < 14u)
                     {
@@ -6219,7 +6178,7 @@ namespace
                         sRdPrev(rdram, ctx, rt);
                     }
                     const uint32_t ret = GPR_U32(ctx, 2);
-                    static const bool env = std::getenv("TOL_STAGE") != nullptr;
+                    static const bool env = tol::env::present("TOL_STAGE");
                     if (env && sRd <= 8u)
                     {
                         char path[80] = {0};
@@ -6268,7 +6227,7 @@ namespace
     // looping branch means c.lt.s mis-evaluates.
     void fadeLoopProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sHits = 0u;
         ++sHits;
         if (sEnv && (sHits <= 30u || (sHits % 20u) == 0u))
@@ -6304,7 +6263,7 @@ namespace
     // one block) and a slot migration (one $ra, two blocks).
     void ctxMapSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         if (!sEnv)
             return;
         const uint32_t ra = GPR_U32(ctx, 31);
@@ -6356,8 +6315,8 @@ namespace
     // point leaves the fade loop is visible. The running TCB is what the dispatcher stored in its slot.
     void fadeYieldSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr ||
-                                 std::getenv("TOL_TRACE_FADEYIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD") ||
+                                 tol::env::present("TOL_TRACE_FADEYIELD");
         if (!sEnv)
             return;
         const uint32_t idx = runtime->Load32(rdram, ctx, 0x003DB1A0u);
@@ -6402,7 +6361,7 @@ namespace
 
     void yieldTraceProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sCalls = 0u;
         ++sCalls;
         // Every switch, not just the sampled ones: the collapse we are chasing happens at a specific yield.
@@ -6472,7 +6431,7 @@ namespace
 
     void unitWaitResumeProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sEntries = 0u;
         ++sEntries;
         if (sEnv && (sEntries <= 200u || (sEntries % 500u) == 0u))
@@ -6567,7 +6526,7 @@ namespace
 
     void gsFlushProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_GSSTATUS") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_GSSTATUS");
         static uint64_t sCalls = 0u;
         static double sTotalMs = 0.0;
         static double sMaxMs = 0.0;
@@ -6596,7 +6555,7 @@ namespace
 
     void gsStatusProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_GSSTATUS") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_GSSTATUS");
         static uint64_t sCalls = 0u;
         static uint64_t sLastLog = 0u;
         const uint32_t ra = GPR_U32(ctx, 31);
@@ -6616,7 +6575,7 @@ namespace
 
     void unitWaitExitProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sExits = 0u;
         ++sExits;
         if (sEnv && (sExits <= 60u || (sExits % 100u) == 0u))
@@ -6651,9 +6610,9 @@ namespace
 
     void tailCallProbe(TailCallCount *t, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
-        static const bool sHoldChk = std::getenv("TOL_TRACE_HOLDHIT") != nullptr;
-        static const bool sSkipHold = std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
+        static const bool sHoldChk = tol::env::present("TOL_TRACE_HOLDHIT");
+        static const bool sSkipHold = tol::env::present("TOL_SKIP_MOVIE_HOLD");
         const uint32_t savedA0 = GPR_U32(ctx, 4);
         const uint32_t savedRa = GPR_U32(ctx, 31);
         ++t->in;
@@ -6698,7 +6657,7 @@ namespace
     // (the condition that lets the mode==1 scene-start arm at 0x204444 run). Env: TOL_TRACE_YIELD.
     void tailGetProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         if (sEnv)
         {
             static uint64_t sIter = 0u, sWait = 0u, sFade = 0u;
@@ -6743,7 +6702,7 @@ namespace
 
     void tailReturnProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sN = 0u;
         ++sN;
         if (sEnv && sN <= 40u)
@@ -6759,7 +6718,7 @@ namespace
 
     void tailStatusProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sN = 0u;
         ++sN;
         if (sEnv && (sN <= 40u || (sN % 200u) == 0u))
@@ -6780,7 +6739,7 @@ namespace
 
     void dispatchProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sCalls = 0u;
         ++sCalls;
         const uint32_t prio = GPR_U32(ctx, 4);
@@ -6825,7 +6784,7 @@ namespace
     void switchServiceProbe(const char *tag, PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx,
                             PS2Runtime::RecompiledFunction prev)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sCalls[3] = {0u, 0u, 0u};
         const int which = tag[3] == 'A' ? 0 : tag[3] == 'B' ? 1 : 2;
         ++sCalls[which];
@@ -6904,7 +6863,7 @@ namespace
 
     void aliveCheckProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sCalls = 0u;
         ++sCalls;
         const uint32_t tcb = GPR_U32(ctx, 16);
@@ -6925,7 +6884,7 @@ namespace
     // change so the moment the unit advances (or the app job advances it early) is visible.
     void modeChangeSample(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         if (!sEnv)
             return;
         static uint32_t sMode = 0xFFFFFFFFu;
@@ -6946,7 +6905,7 @@ namespace
 
     void teardownProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sN = 0u;
         ++sN;
         if (sEnv && sN <= 20u)
@@ -6968,7 +6927,7 @@ namespace
 
     void fadeResumeProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sN = 0u;
         ++sN;
         if (sEnv && (sN <= 12u || (sN % 100u) == 0u))
@@ -6989,7 +6948,7 @@ namespace
 
     void walkProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         const uint32_t from = GPR_U32(ctx, 4);
         if (gWalkPrev != nullptr)
         {
@@ -7051,7 +7010,7 @@ namespace
 
     void dispEntryProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         static uint64_t sN = 0u;
         ++sN;
         if (sEnv && (sN <= 40u || (sN % 400u) == 0u))
@@ -7069,7 +7028,7 @@ namespace
 
     void gateProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         const uint32_t prio = GPR_U32(ctx, 4);
         if (gGatePrev != nullptr)
             gGatePrev(rdram, ctx, runtime);
@@ -7103,7 +7062,7 @@ namespace
     void requeueProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, PS2Runtime::RecompiledFunction prev,
                       const char *tag)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         if (sEnv)
         {
             static uint64_t sN[2] = {0u, 0u};
@@ -7144,7 +7103,7 @@ namespace
     void estabProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, PS2Runtime::RecompiledFunction prev,
                     const char *tag)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_YIELD") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_YIELD");
         if (sEnv)
         {
             static uint64_t sN[2] = {0u, 0u};
@@ -7189,7 +7148,7 @@ namespace
     void installYieldProbes(PS2Runtime &runtime)
     {
         // TOL_TRACE_ORDER's orderYieldProbe owns 0x15231C when it is on; do not steal the slot from it.
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr && std::getenv("TOL_TRACE_ORDER") == nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD") && !tol::env::present("TOL_TRACE_ORDER"))
         {
             if (runtime.lookupFunction(0x0015231Cu) != nullptr)
             {
@@ -7199,12 +7158,12 @@ namespace
         }
         // The unit-wait probes sit on the yield loop (0x2043F0) and its exit, which run every game frame
         // while a card waits; keep them opt-in so the shipping path pays nothing.
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr && runtime.lookupFunction(0x002043F0u) != nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD") && runtime.lookupFunction(0x002043F0u) != nullptr)
         {
             gUnitWaitPrev = runtime.lookupFunction(0x002043F0u);
             runtime.replaceFunction(0x002043F0u, &unitWaitResumeProbe);
         }
-        if (std::getenv("TOL_TRACE_GSSTATUS") != nullptr)
+        if (tol::env::present("TOL_TRACE_GSSTATUS"))
         {
             PS2Runtime::RecompiledFunction st = runtime.lookupFunction(0x00102DB0u);
             std::fprintf(stderr, "[gsstatus] INSTALL 0x102DB0=%s\n", st != nullptr ? "ok" : "NULL");
@@ -7235,22 +7194,22 @@ namespace
             installTimed(0x001F7A30u, &gTimerDraw, &timedDrawProbe);
             installTimed(0x00281490u, &gTimerAsk, &timedAskProbe);
         }
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr && runtime.lookupFunction(0x00204400u) != nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD") && runtime.lookupFunction(0x00204400u) != nullptr)
         {
             gUnitExitPrev = runtime.lookupFunction(0x00204400u);
             runtime.replaceFunction(0x00204400u, &unitWaitExitProbe);
         }
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr && runtime.lookupFunction(0x002044A0u) != nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD") && runtime.lookupFunction(0x002044A0u) != nullptr)
         {
             gTailReturnPrev = runtime.lookupFunction(0x002044A0u);
             runtime.replaceFunction(0x002044A0u, &tailReturnProbe);
         }
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr && runtime.lookupFunction(0x00204524u) != nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD") && runtime.lookupFunction(0x00204524u) != nullptr)
         {
             gTailStatusPrev = runtime.lookupFunction(0x00204524u);
             runtime.replaceFunction(0x00204524u, &tailStatusProbe);
         }
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD"))
         {
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00151FF0u))
             {
@@ -7261,7 +7220,7 @@ namespace
         // These wrappers are trace-only. Installing them unconditionally perturbed the hot microkernel path
         // and, because two interior addresses shared one prev pointer, 0x165210 (the loader job's vtable+8
         // entry thunk) ended up calling the wrong row instead of FUN_002062A0.
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD"))
         {
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x001652E8u))
             {
@@ -7339,7 +7298,7 @@ namespace
                 runtime.replaceFunction(0x0015253Cu, &svcBProbe);
             }
         }
-        if (std::getenv("TOL_TRACE_YIELD") != nullptr || std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr)
+        if (tol::env::present("TOL_TRACE_YIELD") || tol::env::present("TOL_SKIP_MOVIE_HOLD"))
         {
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x001520C0u))
             {
@@ -7400,7 +7359,7 @@ namespace
         {
             prev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && obj == 0x0063E3D0u && (sCalls <= 24u || (sCalls % 200u) == 0u))
@@ -7444,7 +7403,7 @@ namespace
     void loaderStepProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t arg = GPR_U32(ctx, 4);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         ++gLoaderStepCalls;
@@ -7489,7 +7448,7 @@ namespace
     {
         const uint32_t app = GPR_U32(ctx, 4);
         const bool ok = (app >= 0x00100000u && app + 0x90u < PS2_RAM_SIZE);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         const bool log = sEnv && (sCalls <= 12u || (sCalls % 100u) == 0u);
@@ -7545,7 +7504,7 @@ namespace
         const uint32_t loaderAfter = runtime->Load32(rdram, ctx, 0x0063D850u + 0x14u);
         const bool stateChanged = outerBefore != outerAfter;
         const bool loaderChanged = loaderBefore != loaderAfter;
-        static const bool sEnv = std::getenv("TOL_TRACE_APPSTEP") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_APPSTEP");
         if (sEnv && (stateChanged || loaderChanged || sCalls <= 4u))
         {
             std::fprintf(stderr,
@@ -7574,9 +7533,9 @@ namespace
         const uint32_t loader = GPR_U32(ctx, 4);
         if (loader >= 0x00100000u && loader + 0x18u < PS2_RAM_SIZE)
         {
-            gLoaderStateAddr.store(loader + 0x14u, std::memory_order_relaxed);
+            tol::state::loaderStateAddr.store(loader + 0x14u, std::memory_order_relaxed);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_APPSTEP") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_APPSTEP");
         static uint32_t sCalls = 0u;
         const uint32_t before = (loader >= 0x00100000u && loader + 0x18u < PS2_RAM_SIZE)
                                     ? runtime->Load32(rdram, ctx, loader + 0x14u)
@@ -7604,517 +7563,8 @@ namespace
         }
     }
 
-    // TOL_TRACE_SVC6=1: the graphics/title thread (entry 0x198F38) calls service dispatcher slot 6 every loop
-    // iteration; table 0x49C6A0 slot 6 holds {0x259500, 0} (registered by FUN_00253548). The handler is reached
-    // through jalr, so wrapping FUN_00259500 intercepts every call (the dispatcher itself is called directly and
-    // cannot be replaced). Log the handler's gates and return value:
-    //   *(0x3B9A20) == 1        -> FUN_00259568  (manager +0x10)
-    //   *(0x3B9A0C) == 1        -> the DAT_003B9A0C gate inside FUN_00259780
-    //   FUN_00259780(a0) result -> the dispatcher's OR, i.e. "the thread has work".
-    PS2Runtime::RecompiledFunction gSvc6Prev = nullptr;
-    PS2Runtime *gTolRuntimeInstance = nullptr;
-    uint8_t *gTolRdramBase = nullptr;
-
-    // TOL_TITLE_CHAIN=1: the movie stage's "show" callback (FUN_002062A0, vtable 0x3D47D0+8) is never entered
-    // in the port, so the title chain (FUN_003353C0 -> FUN_002542D0 -> ... -> ResumeThread(6)) never starts
-    // and tid 6 (entry 0x198F38, the reference's title/graphics thread) stays suspended. Start the chain once
-    // when the title phase becomes active, using the scene manager captured from the stage object (+0x14).
-    // Called from both the frame tick and the per-VBlank pump (whichever runs first) so a run that skips the
-    // frame tick during the host movie's last window still starts the chain deterministically.
-    void maybeQueueTitleChain(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx)
-    {
-        static const bool sTitleChain = std::getenv("TOL_TITLE_CHAIN") != nullptr;
-        if (!sTitleChain || !tolTitlePhaseActive())
-            return;
-        bool expected = false;
-        if (!gTitleChainQueued.compare_exchange_strong(expected, true, std::memory_order_relaxed))
-            return;
-        const uint32_t mgr = gMovieSceneManager.load(std::memory_order_relaxed);
-        const bool mgrOk = mgr >= 0x00100000u && mgr + 0x80u < PS2_RAM_SIZE;
-        // Table 0x49C820 (registered by FUN_001B7580): entry 6 is set to 0x198BF8 by the CRI/ADX init
-        // FUN_001997A8; 0x258E88 -> 0x1B75D8(6) -> 0x198BF8 -> FUN_00198B20(thread) -> ResumeThread.
-        std::fprintf(stderr, "[titlechain] table6 fn=0x%08X arg=0x%08X\n",
-                     runtime->Load32(rdram, ctx, 0x0049C820u + 6u * 8u),
-                     runtime->Load32(rdram, ctx, 0x0049C820u + 6u * 8u + 4u));
-        std::fprintf(stderr, "[titlechain] manager=0x%08X +70=%u\n", mgr,
-                     mgrOk ? runtime->Load32(rdram, ctx, mgr + 0x70u) : 0u);
-        if (mgrOk && runtime->lookupFunction(0x003353C0u) != nullptr)
-        {
-            // FUN_003353C0 branches on manager+0x70: 0 -> start the unit chain (FUN_002542D0), 1 -> the
-            // manager+4 vtable[0x18] path. The manager constructor (FUN_00335170) initialises only up to
-            // +0x6c, so +0x70..+0x7c are the allocator's leftovers; the port's block held 0xE700F8 and
-            // took neither path. The reference at the title has 0 here.
-            const uint32_t old70 = runtime->Load32(rdram, ctx, mgr + 0x70u);
-            runtime->Store32(rdram, ctx, mgr + 0x70u, 0u);
-            runtime->Store32(rdram, ctx, mgr + 0x74u, 0u);
-            runtime->Store32(rdram, ctx, mgr + 0x78u, 0u);
-            std::fprintf(stderr, "[titlechain] manager +70 0x%08X -> 0, +74/+78 -> 0\n", old70);
-            GuestInvocation inv{};
-            inv.kind = GuestInvocationKind::Interrupt;
-            inv.context = *ctx;
-            inv.context.pc = 0x003353C0u;
-            SET_GPR_U32(&inv.context, 4, mgr);
-            SET_GPR_U32(&inv.context, 29, 0u);
-            SET_GPR_U32(&inv.context, 31, 0u);
-            runtime->eeScheduler().queueInvocation(std::move(inv));
-            std::fprintf(stderr, "[titlechain] queued FUN_003353C0(0x%08X)\n", mgr);
-            // The chain's last step (FUN_00258F20) sets manager+0x24=1, kicks the graphics threads and
-            // SleepThread()s; the record below is the thread that will park there (the invocation runs on
-            // this thread), so the per-frame wake can find it.
-            gBusySleeperTid.store(runtime->eeScheduler().currentThreadId(), std::memory_order_relaxed);
-            // TOL_TITLE_CLEAR24=1 (diagnostic/fix candidate): the stream manager's busy word
-            // (0x3B9A34) is 1 and never returns to 0, which makes FUN_00259848 skip the only registered
-            // entry. Clearing it lets the next service iteration process the entry.
-            if (std::getenv("TOL_TITLE_CLEAR24") != nullptr)
-            {
-                std::fprintf(stderr, "[titlechain] mgr24 0x%08X -> 0\n",
-                             runtime->Load32(rdram, ctx, 0x003B9A34u));
-                runtime->Store32(rdram, ctx, 0x003B9A34u, 0u);
-            }
-            // TOL_TITLE_SEED24=1 (diagnostic): the movie object (0xB64A40) never receives the CRI
-            // "stream ready" event that sets its +0x4C to 3 (FUN_00253D70 -> 0x253C00 -> 0x268208), so its
-            // state machine stays at 1 and FUN_00268570 never calls 0x268688. Seed the word once and watch
-            // how far the decode chain gets; if it stops at 0x266540/0x267CA0 the IOP read is the only gap.
-            if (std::getenv("TOL_TITLE_SEED24") != nullptr)
-            {
-                std::fprintf(stderr, "[titlechain] movie 0x00B64A40 +0x4C 0x%08X -> 3\n",
-                             runtime->Load32(rdram, ctx, 0x00B64A40u + 0x4Cu));
-                runtime->Store32(rdram, ctx, 0x00B64A40u + 0x4Cu, 3u);
-            }
-            // The reference's service dispatcher (0x1B7688, slot 0) follows the stage start with
-            // 0x259500(stream, 1, workBuffer). The port's pump never reaches that call, which is why the
-            // title loop link is entered once and returns. Queue it after the stage start with the
-            // manager's own stream (+4) and work buffer (+0x60).
-            const uint32_t streamObj = runtime->Load32(rdram, ctx, mgr + 0x04u);
-            const uint32_t workBuf = runtime->Load32(rdram, ctx, mgr + 0x60u);
-            if (runtime->lookupFunction(0x00259500u) != nullptr && streamObj >= 0x00100000u)
-            {
-                GuestInvocation inv2{};
-                inv2.kind = GuestInvocationKind::Interrupt;
-                inv2.context = *ctx;
-                inv2.context.pc = 0x00259500u;
-                SET_GPR_U32(&inv2.context, 4, streamObj);
-                SET_GPR_U32(&inv2.context, 5, 1u);
-                SET_GPR_U32(&inv2.context, 6, workBuf);
-                SET_GPR_U32(&inv2.context, 29, 0u);
-                SET_GPR_U32(&inv2.context, 31, 0u);
-                runtime->eeScheduler().queueInvocation(std::move(inv2));
-                std::fprintf(stderr, "[titlechain] queued 0x259500(0x%08X, 1, 0x%08X)\n", streamObj, workBuf);
-            }
-            // TOL_TITLE_RESUME6=1: the real chain reaches ResumeThread(6) through the service dispatcher
-            // (0x259B20 -> 0x1B75D8 -> 0x198B20), which the port's pump never runs. Once the scene setup
-            // above has run, resume+wake the title/graphics thread (entry 0x198F38) after a short delay.
-            static uint32_t sResumeDelay = 0u;
-            sResumeDelay = 600u;
-            (void)sResumeDelay;
-        }
-    }
-
-    // TOL_TITLE_WAKE=1: per-VBlank pump. The unit start (FUN_00258F20) sets manager+0x24=1, kicks the ADXM
-    // VSync threads and then SleepThread()s; the reference's hardware VBlank wakes it, while the port has no
-    // such wake, so manager+0x24 stays 1 and FUN_00259848 skips the stream entry forever. Wake the sleepers
-    // while the word is set, and nudge the graphics thread (6) so it runs the service once it is clear.
-    void titleVBlankPump()
-    {
-        static const bool env = std::getenv("TOL_TITLE_WAKE") != nullptr;
-        if (!env || gTolRuntimeInstance == nullptr || gTolRdramBase == nullptr || !tolTitlePhaseActive())
-            return;
-        if (!gTitleChainQueued.load(std::memory_order_relaxed))
-        {
-            R5900Context baseCtx{};
-            if (GuestThread *cur = gTolRuntimeInstance->eeScheduler().thread(
-                    gTolRuntimeInstance->eeScheduler().currentThreadId()))
-                baseCtx = cur->context;
-            maybeQueueTitleChain(gTolRuntimeInstance, gTolRdramBase, &baseCtx);
-        }
-        // TOL_PAD_INJECT=1: the loader's "PRESS START" node (FUN_002055B0) tests the guest's cached pad
-        // word at 0x496AD0 (`FUN_00153010(0) & 8`, PAD_START), which the pad service normally refreshes
-        // asynchronously from the IOP. While the EE is parked inside that node nothing polls the pad, so
-        // the word stays 0 and the node always takes its timeout path. Mirroring the held mask into it
-        // per VBlank is what the hardware pad module does for the reference.
-        if (std::getenv("TOL_PAD_INJECT") != nullptr)
-        {
-            const uint32_t held = ps2PadHeldMask();
-            std::memcpy(gTolRdramBase + 0x00496AD0u, &held, sizeof(held));
-            static uint32_t sLastHeld = 0u;
-            if (held != sLastHeld)
-            {
-                sLastHeld = held;
-                std::fprintf(stderr, "[padinject] held -> 0x%04X\n", held);
-            }
-        }
-        uint32_t mgr24 = 0u;
-        std::memcpy(&mgr24, gTolRdramBase + 0x003B9A34u, sizeof(mgr24));
-        auto &ee = gTolRuntimeInstance->eeScheduler();
-        int woke = -1, resumed = -1;
-        if (mgr24 == 1u)
-        {
-            for (int id = 1; id <= 8; ++id)
-            {
-                GuestThread *t = ee.thread(id);
-                if (t == nullptr || t->status != EeThreadStatus::Waiting || t->wait.reason != EeWaitReason::Sleep)
-                    continue;
-                if (ee.wakeupThread(id, false) == 0)
-                {
-                    woke = id;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            // TOL_TITLE_SEED4=1 (diagnostic): the reference at the title has movie+0x48 = 4 and movie+0x4C = 4
-            // (measured in PCSX2: 0xB64A40 +0x48=4 +0x4C=4, and 0x268688 / 0x267CA0 both run). The port's stop
-            // path (0x269970 -> 0x269A10) resets both to 0, so the state machine never leaves 1. Restore the
-            // reference title state while the film is over and let the chain run.
-            if (std::getenv("TOL_TITLE_SEED4") != nullptr)
-            {
-                const uint32_t four = 4u;
-                std::memcpy(gTolRdramBase + 0x00B64A40u + 0x48u, &four, sizeof(four));
-                std::memcpy(gTolRdramBase + 0x00B64A40u + 0x4Cu, &four, sizeof(four));
-                static bool sLogged = false;
-                if (!sLogged)
-                {
-                    sLogged = true;
-                    auto peek = [](uint32_t a) {
-                        uint32_t v = 0u;
-                        std::memcpy(&v, gTolRdramBase + a, sizeof(v));
-                        return v;
-                    };
-                    std::fprintf(stderr,
-                                 "[titlechain] seeded movie 4/4; stream 0xB66A80 +28=0x%08X +2C=0x%08X "
-                                 "+30=0x%08X +34=0x%08X +168=0x%08X\n",
-                                 peek(0x00B66A80u + 0x28u), peek(0x00B66A80u + 0x2Cu), peek(0x00B66A80u + 0x30u),
-                                 peek(0x00B66A80u + 0x34u), peek(0x00B66A80u + 0x168u));
-                }
-            }
-            GuestThread *t6 = ee.thread(6);
-            if (t6 != nullptr)
-            {
-                const int stBefore = static_cast<int>(t6->status);
-                const uint32_t pcBefore = t6->context.pc;
-                if (t6->status == EeThreadStatus::Suspended || t6->status == EeThreadStatus::WaitingSuspended)
-                {
-                    // Its saved pc is after the service dispatch (0x198FD0 / 0x199024 / 0x19902C), so a plain
-                    // resume sleeps again without calling slot 6. Re-enter at the loop head instead.
-                    const uint32_t pc = t6->context.pc;
-                    if (pc == 0x00198FD0u || pc == 0x00199024u || pc == 0x0019902Cu)
-                        t6->context.pc = 0x00198FA0u;
-                    ee.resumeThread(6, false);
-                    resumed = 6;
-                }
-                t6 = ee.thread(6);
-                if (t6 != nullptr && t6->status == EeThreadStatus::Waiting && t6->wait.reason == EeWaitReason::Sleep)
-                {
-                    ee.wakeupThread(6, false);
-                    resumed = 6;
-                }
-                // tid 1 (priority 24) outranks tid 6 (25) and never yields, so a Ready thread 6 is not selected.
-                // Raise it while it has the service to run; the scheduler preempts on a higher priority.
-                if (resumed == 6)
-                {
-                    int oldPri = 0;
-                    ee.changePriority(6, 10, false, oldPri);
-                }
-                static uint32_t sDetail = 0u;
-                if (t6 != nullptr && ++sDetail <= 24u)
-                    std::fprintf(stderr, "[titlewake] t6 st %d->%d pc 0x%08X->0x%08X\n", stBefore,
-                                 static_cast<int>(t6->status), pcBefore, t6->context.pc);
-            }
-        }
-        static uint32_t sTicks = 0u;
-        if (++sTicks <= 8u || (sTicks % 300u) == 0u)
-            std::fprintf(stderr, "[titlewake] #%u vblank mgr24=%u woke=%d resumed6=%d\n", sTicks, mgr24, woke,
-                         resumed);
-        if (const char *vramDir = std::getenv("TOL_DUMP_TITLE_VRAM_DIR"))
-        {
-            if (sTicks == 30u || sTicks == 90u || sTicks == 150u)
-            {
-                if (const uint8_t *v = gTolRuntimeInstance->memory().getGSVRAM())
-                {
-                    char path[512];
-                    std::snprintf(path, sizeof(path), "%s/title_vram_%04u.bin", vramDir, sTicks);
-                    if (std::FILE *fp = std::fopen(path, "wb"))
-                    {
-                        std::fwrite(v, 1u, 4u << 20, fp);
-                        std::fclose(fp);
-                        std::fprintf(stderr, "[titlevramdump] tick=%u -> %s\n", sTicks, path);
-                    }
-                }
-            }
-        }
-        if (std::getenv("TOL_TRACE_TITLEENT") != nullptr && ((sTicks % 120u) == 0u))
-        {
-            auto peek32 = [](uint32_t a) {
-                uint32_t v = 0u;
-                std::memcpy(&v, gTolRdramBase + a, sizeof(v));
-                return v;
-            };
-            const uint32_t node = peek32(0x003DB31Cu);
-            const uint8_t flag = node + 0x28u < PS2_RAM_SIZE ? gTolRdramBase[node + 0x28u] : 0u;
-            std::fprintf(stderr,
-                         "[titlenode] #%u node=0x%08X flag+28=%u vt=0x%08X | globals 28c=%08X 35c=%08X "
-                         "2c8=%08X 3a4=%08X\n",
-                         sTicks, node, static_cast<unsigned>(flag), node + 4u < PS2_RAM_SIZE ? peek32(node) : 0u,
-                         peek32(0x003DB28Cu), peek32(0x003DB35Cu), peek32(0x003DB2C8u), peek32(0x003DB3A4u));
-            if (gTolRuntimeInstance != nullptr)
-            {
-                const uint8_t *vram = gTolRuntimeInstance->memory().getGSVRAM();
-                if (vram != nullptr)
-                {
-                    static uint32_t sPageHash[4] = {0u, 0u, 0u, 0u};
-                    const uint32_t fbList[4] = {0u, 112u, 224u, 336u};
-                    for (int i = 0; i < 4; ++i)
-                    {
-                        const uint32_t base = fbList[i] * 8192u;
-                        uint32_t h = 2166136261u;
-                        for (uint32_t o = 0u; o < 0xE0000u && base + o < (4u << 20); o += 4u)
-                        {
-                            h ^= *reinterpret_cast<const uint32_t *>(vram + base + o);
-                            h *= 16777619u;
-                        }
-                        if (h != sPageHash[i])
-                        {
-                            sPageHash[i] = h;
-                            std::fprintf(stderr, "[titlevram] #%u fbp=%u hash=%08X changed\n", sTicks, fbList[i], h);
-                        }
-                    }
-                    const GS &gs = gTolRuntimeInstance->gs();
-                    const GSFrameReg &f0 = gs.getContextFrame(0);
-                    const GSFrameReg &f1 = gs.getContextFrame(1);
-                    uint64_t dispfb2 = 0u;
-                    std::memcpy(&dispfb2, &gTolRuntimeInstance->memory().gs().dispfb2, sizeof(dispfb2));
-                    std::fprintf(stderr, "[titlevram] #%u ctxFbp=[%u,%u] dispfb2.fbp=%u\n", sTicks, f0.fbp, f1.fbp,
-                                 static_cast<unsigned>(dispfb2 & 0x1FFu));
-                }
-            }
-        }
-    }
-
-    void svc6Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        if (gTolRuntimeInstance == nullptr)
-        {
-            gTolRuntimeInstance = runtime;
-            gTolRdramBase = rdram;
-        }
-        static const bool env = std::getenv("TOL_TRACE_SVC6") != nullptr;
-        const uint32_t a0 = GPR_U32(ctx, 4);
-        const uint32_t gateA = runtime->Load32(rdram, ctx, 0x003B9A20u); // FUN_00259568
-        const uint32_t gateB = runtime->Load32(rdram, ctx, 0x003B9A0Cu); // DAT_003B9A0C
-        static bool sDumped = false;
-        if (!sDumped)
-        {
-            sDumped = true;
-            std::fprintf(stderr, "[svc6] table slot6:");
-            for (uint32_t i = 0u; i < 6u; ++i)
-            {
-                const uint32_t base = 0x0049C6A0u + 6u * 0x30u + i * 8u;
-                std::fprintf(stderr, " [%u]fn=0x%08X arg=0x%08X", i, runtime->Load32(rdram, ctx, base),
-                             runtime->Load32(rdram, ctx, base + 4u));
-            }
-            std::fprintf(stderr, "\n");
-        }
-        if (gSvc6Prev != nullptr)
-            gSvc6Prev(rdram, ctx, runtime);
-        const uint32_t ret = GPR_U32(ctx, 2);
-        static uint32_t sCalls = 0u;
-        static uint32_t sLastKey = 0xFFFFFFFFu;
-        static uint32_t sShown = 0u;
-        ++sCalls;
-        const uint32_t key = (gateA << 17) | (gateB << 9) | (ret & 0x1FFu);
-        if (key != sLastKey && env && ++sShown <= 80u)
-        {
-            sLastKey = key;
-            std::fprintf(stderr, "[svc6] #%u a0=0x%08X gate3B9A20=%u gate3B9A0C=%u -> v0=%u\n", sCalls, a0, gateA,
-                         gateB, ret);
-        }
-    }
-
-    void installSvc6Probe(PS2Runtime &runtime)
-    {
-        if (runtime.lookupFunction(0x00259500u) != nullptr)
-        {
-            gSvc6Prev = runtime.lookupFunction(0x00259500u);
-            runtime.replaceFunction(0x00259500u, &svc6Probe);
-        }
-        // TOL_TITLE_WAKE: per-VBlank pump (see titleVBlankPump).
-        g_tolPerVBlankFn = &titleVBlankPump;
-        // Who suspends the graphics thread? 0x199268 is SuspendIfActive; the caller's $ra names the site.
-        if (runtime.lookupFunction(0x00199268u) != nullptr)
-        {
-            static PS2Runtime::RecompiledFunction sSuspPrev = runtime.lookupFunction(0x00199268u);
-            runtime.replaceFunction(0x00199268u,
-                                    [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        const uint32_t id = GPR_U32(ctx, 4);
-                                        const uint32_t ra = GPR_U32(ctx, 31);
-                                        static const bool env = std::getenv("TOL_TITLE_WAKE") != nullptr;
-                                        static uint32_t sShown = 0u;
-                                        // Thread 4's frame master (FUN_00198D50) parks the VSync thread (id 6) at
-                                        // 0x198DC4 on every iteration. With the per-VBlank pump active that park
-                                        // undoes the resume before thread 6 can run the slot-6 service, so skip
-                                        // exactly that call site.
-                                        if (env && tolTitlePhaseActive() && id == 6u &&
-                                            ra >= 0x00198D50u && ra < 0x00198E40u)
-                                        {
-                                            if (++sShown <= 20u)
-                                                std::fprintf(stderr, "[susp] SKIP SuspendIfActive(6) ra=0x%08X\n", ra);
-                                            return;
-                                        }
-                                        if (sSuspPrev != nullptr)
-                                            sSuspPrev(rdram, ctx, runtime);
-                                        if (env && id == 6u && ++sShown <= 60u)
-                                            std::fprintf(stderr, "[susp] SuspendIfActive(6) ra=0x%08X from tid=%d\n",
-                                                         ra, runtime->eeScheduler().currentThreadId());
-                                    });
-        }
-    }
-
-    // TOL_TRACE_TITLE=1: FUN_00259780 is the stream/movie service body behind slot 6 (reached through jalr from
-    // FUN_00259500). It needs *(0x3B9A0C)==1 and a non-null FUN_00258DD8(0x3B9A68), then walks 8 entries at
-    // 0x3B9A10+0x6C stride 0x2B8 through FUN_00259848. Log those inputs once and on change, plus the per-entry
-    // walk, so "no stream" and "stream present but its gate rejects" are distinguishable.
-    PS2Runtime::RecompiledFunction gStreamSvcPrev = nullptr;
-    PS2Runtime::RecompiledFunction gStreamEntryPrev = nullptr;
-
-    void streamSvcProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        constexpr uint32_t kMgr = 0x003B9A10u;
-        const uint32_t gate0c = runtime->Load32(rdram, ctx, 0x003B9A0Cu);
-        const uint32_t gate20 = runtime->Load32(rdram, ctx, 0x003B9A20u);
-        const uint32_t list = runtime->Load32(rdram, ctx, kMgr + 0x58u);
-        uint32_t entries[8] = {};
-        for (uint32_t i = 0u; i < 8u; ++i)
-            entries[i] = runtime->Load32(rdram, ctx, kMgr + 0x6Cu + i * 0x2B8u);
-        if (gStreamSvcPrev != nullptr)
-            gStreamSvcPrev(rdram, ctx, runtime);
-        static const bool env = std::getenv("TOL_TRACE_TITLE") != nullptr;
-        static uint32_t sCalls = 0u;
-        static uint32_t sLastKey = 0xFFFFFFFFu;
-        static uint32_t sShown = 0u;
-        const uint32_t ret = GPR_U32(ctx, 2);
-        ++sCalls;
-        uint32_t key = (gate0c << 21) ^ (gate20 << 20) ^ (ret << 12) ^ (list != 0u ? 1u : 0u);
-        for (uint32_t i = 0u; i < 8u; ++i)
-            key = key * 31u + (entries[i] != 0u ? 1u : 0u);
-        if (env && key != sLastKey && ++sShown <= 60u)
-        {
-            sLastKey = key;
-            std::fprintf(stderr,
-                         "[stream] #%u gate0C=%u gate20=%u list=0x%08X entries=", sCalls, gate0c, gate20, list);
-            for (uint32_t i = 0u; i < 8u; ++i)
-                std::fprintf(stderr, " %u", entries[i]);
-            std::fprintf(stderr, " -> v0=%u\n", ret);
-        }
-    }
-
-    void installStreamSvcProbe(PS2Runtime &runtime)
-    {
-        if (runtime.lookupFunction(0x00259780u) != nullptr)
-        {
-            gStreamSvcPrev = runtime.lookupFunction(0x00259780u);
-            runtime.replaceFunction(0x00259780u, &streamSvcProbe);
-        }
-        if (runtime.lookupFunction(0x00259848u) != nullptr)
-        {
-            gStreamEntryPrev = runtime.lookupFunction(0x00259848u);
-            runtime.replaceFunction(0x00259848u,
-                                    [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        const uint32_t e = GPR_U32(ctx, 4);
-                                        const uint32_t w0 = runtime->Load32(rdram, ctx, e);
-                                        const uint32_t w4 = e >= 0x00100000u && e + 0x68u < PS2_RAM_SIZE
-                                                                ? runtime->Load32(rdram, ctx, e + 4u)
-                                                                : 0u;
-                                        const uint32_t w64 = e >= 0x00100000u && e + 0x68u < PS2_RAM_SIZE
-                                                                 ? runtime->Load32(rdram, ctx, e + 0x64u)
-                                                                 : 0u;
-                                        const uint32_t mgr24 = runtime->Load32(rdram, ctx, 0x003B9A34u);
-                                        if (gStreamEntryPrev != nullptr)
-                                            gStreamEntryPrev(rdram, ctx, runtime);
-                                        static const bool env = std::getenv("TOL_TRACE_TITLE") != nullptr;
-                                        static uint32_t sCalls = 0u;
-                                        static uint32_t sShown = 0u;
-                                        ++sCalls;
-                                        if (env && w0 != 0u && ++sShown <= 60u)
-                                            std::fprintf(stderr,
-                                                         "[stream] entry #%u e=0x%08X w0=%u w4=%u e64=%u mgr24=%u "
-                                                         "-> v0=%u\n",
-                                                         sCalls, e, w0, w4, w64, mgr24, GPR_U32(ctx, 2));
-                                    });
-        }
-    }
-
-    // TOL_TRACE_TITLE=1: FUN_002598E8 is the per-entry work behind FUN_00259848. It takes the entry's object
-    // (+0x40), runs FUN_002684C0(object) and then checks FUN_00268430(object) != 1. Log the entry fields and the
-    // object-side results so "the update ran but the object had nothing" is visible, together with the movie
-    // object's own gate (FUN_00268570: +0x44 pending, +0x48 state).
-    PS2Runtime::RecompiledFunction gStreamWorkPrev = nullptr;
-    PS2Runtime::RecompiledFunction gObj684C0Prev = nullptr;
-    PS2Runtime::RecompiledFunction gObj570Prev2 = nullptr;
-
-    void streamWorkProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        const uint32_t e = GPR_U32(ctx, 4);
-        const bool ok = e >= 0x00100000u && e + 0x70u < PS2_RAM_SIZE;
-        const uint32_t obj = ok ? runtime->Load32(rdram, ctx, e + 0x40u) : 0u;
-        if (gStreamWorkPrev != nullptr)
-            gStreamWorkPrev(rdram, ctx, runtime);
-        static const bool env = std::getenv("TOL_TRACE_TITLE") != nullptr;
-        static uint32_t sShown = 0u;
-        if (env && ++sShown <= 40u)
-            std::fprintf(stderr, "[work] #%u e=0x%08X obj=0x%08X [+4]=%u [+8]=%u [+6C]=%u -> v0=%u\n", sShown, e, obj,
-                         ok ? runtime->Load32(rdram, ctx, e + 4u) : 0u,
-                         ok ? runtime->Load32(rdram, ctx, e + 8u) : 0u,
-                         ok ? runtime->Load32(rdram, ctx, e + 0x6Cu) : 0u, GPR_U32(ctx, 2));
-    }
-
-    void installStreamWorkProbe(PS2Runtime &runtime)
-    {
-        if (runtime.lookupFunction(0x002598E8u) != nullptr)
-        {
-            gStreamWorkPrev = runtime.lookupFunction(0x002598E8u);
-            runtime.replaceFunction(0x002598E8u, &streamWorkProbe);
-        }
-        if (runtime.lookupFunction(0x002684C0u) != nullptr)
-        {
-            gObj684C0Prev = runtime.lookupFunction(0x002684C0u);
-            runtime.replaceFunction(0x002684C0u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                const uint32_t obj = GPR_U32(ctx, 4);
-                if (gObj684C0Prev != nullptr)
-                    gObj684C0Prev(rdram, ctx, runtime);
-                static const bool env = std::getenv("TOL_TRACE_TITLE") != nullptr;
-                static uint32_t sShown = 0u;
-                if (env && ++sShown <= 40u)
-                    std::fprintf(stderr,
-                                 "[work] 2684C0 obj=0x%08X [+44]=%u [+48]=%u [+1C70]=0x%08X -> v0=%u\n", obj,
-                                 obj >= 0x00100000u && obj + 0x50u < PS2_RAM_SIZE
-                                     ? runtime->Load32(rdram, ctx, obj + 0x44u) : 0u,
-                                 obj >= 0x00100000u && obj + 0x50u < PS2_RAM_SIZE
-                                     ? runtime->Load32(rdram, ctx, obj + 0x48u) : 0u,
-                                 obj >= 0x00100000u && obj + 0x1C74u < PS2_RAM_SIZE
-                                     ? runtime->Load32(rdram, ctx, obj + 0x1C70u) : 0u,
-                                 GPR_U32(ctx, 2));
-            });
-        }
-        if (runtime.lookupFunction(0x00268570u) != nullptr)
-        {
-            gObj570Prev2 = runtime.lookupFunction(0x00268570u);
-            runtime.replaceFunction(0x00268570u, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                const uint32_t obj = GPR_U32(ctx, 4);
-                if (gObj570Prev2 != nullptr)
-                    gObj570Prev2(rdram, ctx, runtime);
-                static const bool env = std::getenv("TOL_TRACE_TITLE") != nullptr;
-                static uint32_t sShown = 0u;
-                if (env && ++sShown <= 40u)
-                    std::fprintf(stderr, "[work] 268570 obj=0x%08X [+44]=%u [+48]=%u -> v0=%u\n", obj,
-                                 obj >= 0x00100000u && obj + 0x50u < PS2_RAM_SIZE
-                                     ? runtime->Load32(rdram, ctx, obj + 0x44u) : 0u,
-                                 obj >= 0x00100000u && obj + 0x50u < PS2_RAM_SIZE
-                                     ? runtime->Load32(rdram, ctx, obj + 0x48u) : 0u,
-                                 GPR_U32(ctx, 2));
-            });
-        }
-    }
+// Title/svc6/stream diagnostics moved to features/title_screen.cpp.
+// The per-VBlank pump is still installed from tol::features::titleScreen::install().
     // FIX (per-address): FUN_001A35F0's epilogue row (0x1A36A0). FUN_001A1498 calls it from the single site
     // 0x1A1524, so the only correct return address is 0x1A152C. At the opening film's end the shallow frame's
     // $ra slot at 0x1FFFF38 is clobbered (TOL_SLOT38 measured the slot holding 1 while frames are recycled and
@@ -8163,7 +7613,7 @@ namespace
                 runtime->Store32(rdram, ctx, sp, returnPc);
             slot = returnPc;
             ++gCriPumpRetRepairs;
-            if (std::getenv("TOL_TRACE_CRIFIX") != nullptr && gCriPumpRetRepairs <= 16u)
+            if (tol::env::present("TOL_TRACE_CRIFIX") && gCriPumpRetRepairs <= 16u)
                 std::fprintf(stderr, "[crifix] %s sp=0x%08X slot -> 0x%08X (#%u)\n", tag, sp, returnPc,
                              gCriPumpRetRepairs);
         }
@@ -8200,7 +7650,7 @@ namespace
     {
         // TOL_TRACE_EE_THREADS_AFTERFILM: expose "the host film has ended" to the scheduler's thread table.
         static const bool sFilmEndedFn = [] {
-            g_tolFilmEndedFn = []() { return gHostMovieEnded.load(std::memory_order_relaxed); };
+            g_tolFilmEndedFn = []() { return tol::state::hostMovieEnded.load(std::memory_order_relaxed); };
             return true;
         }();
         (void)sFilmEndedFn;
@@ -8255,7 +7705,7 @@ namespace
 
     void retChainEntryProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool env = std::getenv("TOL_RETCHAIN") != nullptr;
+        static const bool env = tol::env::present("TOL_RETCHAIN");
         const uint32_t ra = GPR_U32(ctx, 31);
         const uint32_t sp = GPR_U32(ctx, 29);
         if (env)
@@ -8306,7 +7756,7 @@ namespace
 
     void retChainEpilogueProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool env = std::getenv("TOL_RETCHAIN") != nullptr;
+        static const bool env = tol::env::present("TOL_RETCHAIN");
         const uint32_t sp = GPR_U32(ctx, 29);
         const bool frameValid = (sp >= 0x00100000u && sp + 0x1Cu < PS2_RAM_SIZE);
         uint32_t slot = 0u;
@@ -8384,7 +7834,7 @@ namespace
     // coroutine yield) always leaves a dispatchable guest pc, so it is never touched.
     void retChainThunkProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool env = std::getenv("TOL_RETCHAIN") != nullptr;
+        static const bool env = tol::env::present("TOL_RETCHAIN");
         const uint32_t savedRa = GPR_U32(ctx, 31);
         const uint32_t savedPc = ctx->pc;
         if (env)
@@ -8446,11 +7896,6 @@ namespace
     // Nothing in the 0x12xxxx MPEG cluster runs there, so the object and its vtable name what the loop is
     // actually driving (and what it is NOT driving).
     PS2Runtime::RecompiledFunction gMovieLoopPrev = nullptr;
-    // Set by loaderBuildProbe once 0x206000 has installed the movie-phase loader vtable 0x3D47D0.
-    // This is the "the logo cards are over, the opening movie starts" moment: measured in the port, the last
-    // card draw is composed frame 62 and this is set immediately after it (the reference switches to the
-    // movie vtable at t=19.68 s, right after the cards). Atomic because the host movie worker waits on it.
-    std::atomic<bool> gMovieLoaderBuilt{false};
 
     void movieLoopProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -8458,7 +7903,7 @@ namespace
         // 0x407B92) to become 1; the decoder never runs, so it times out after 901 iterations and re-enters.
         // Setting the byte to 1 after N iterations takes the loop's normal exit (0x2057E4 -> 0x205758) so the
         // title/menu and the pad can be tested. Skipping the movie is test-only; the reference plays it.
-        static const bool sSkipHold = std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr;
+        static const bool sSkipHold = tol::env::present("TOL_SKIP_MOVIE_HOLD");
         if (sSkipHold)
         {
             // Debug: mark every green TCB as "movie done" before the loop's first status check, so the normal
@@ -8476,8 +7921,8 @@ namespace
         // the reference uses: redirecting another node would call 0x206310 with the wrong object and clobber
         // its +0x10 vtable slot.
         const uint32_t redirectObj = GPR_U32(ctx, 4);
-        if (gMovieLoaderBuilt && redirectObj == 0x0063D890u &&
-            std::getenv("TOL_FALLBACK_REDIRECT") != nullptr)
+        if (tol::state::movieLoaderBuilt && redirectObj == 0x0063D890u &&
+            tol::env::present("TOL_FALLBACK_REDIRECT"))
         {
             PS2Runtime::RecompiledFunction update = runtime->lookupFunction(0x00206310u);
             if (update != nullptr)
@@ -8491,7 +7936,7 @@ namespace
                 return;
             }
         }
-        static const bool env = std::getenv("TOL_TRACE_MOVIE") != nullptr;
+        static const bool env = tol::env::present("TOL_TRACE_MOVIE");
         static uint32_t sN = 0u;
         ++sN;
         if (env)
@@ -8569,7 +8014,7 @@ namespace
     {
         static uint32_t sN = 0u;
         ++sN;
-        if (std::getenv("TOL_MOVIE_FLAGS") != nullptr)
+        if (tol::env::present("TOL_MOVIE_FLAGS"))
         {
             const uint32_t app = GPR_U32(ctx, 4);
             uint32_t idx = 0xFFFFFFFFu, entry = 0u, e4 = 0u, e14 = 0u;
@@ -8634,7 +8079,7 @@ namespace
     PS2Runtime::RecompiledFunction gSlotGetPrev = nullptr;
     bool slot5Trace()
     {
-        static const bool on = std::getenv("TOL_SLOT5") != nullptr;
+        static const bool on = tol::env::present("TOL_SLOT5");
         return on;
     }
     void slotSetProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -8682,7 +8127,6 @@ namespace
         }
     }
 
-    extern uint32_t gMovieObj; // defined with the 0x268570 probe below
 
     void movieFrameProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -8691,7 +8135,7 @@ namespace
         // TOL_SKIP_MOVIE_HOLD=N (debug): 0x204ED0 is one iteration of the 0x2055B0 wait loop. After N frames,
         // set the current green TCB's +0x1F2 to 1, which is the loop's normal exit condition (0x2057E4).
         static const int sSkip = [] {
-            const char *v = std::getenv("TOL_SKIP_MOVIE_HOLD");
+            const char *v = tol::env::cstr("TOL_SKIP_MOVIE_HOLD");
             return v != nullptr ? std::atoi(v) : 0;
         }();
         // Debug skip: the 0x2055B0 loop exits the big wait when the CURRENT green TCB's +0x1F2 is 1
@@ -8717,7 +8161,7 @@ namespace
         // TOL_HOLD_PHASE test: the next-phase initializer 0x2533D0 registers the scene/movie service callbacks
         // into 0x49C6A0 (via 0x1B7378) and is what the reference runs after the cards. The port never reaches
         // it, so the service table is empty and the frame pump has nothing to call. Invoke it once at the hold.
-        if (std::getenv("TOL_HOLD_PHASE") != nullptr && sN == 1u)
+        if (tol::env::present("TOL_HOLD_PHASE") && sN == 1u)
         {
             if (runtime->lookupFunction(0x002533D0u) != nullptr)
             {
@@ -8732,13 +8176,13 @@ namespace
                 std::fprintf(stderr, "[movie] HOLD-PHASE: queued 0x2533D0(a0=0x63D890)\n");
             }
         }
-        static const bool sHoldPump = std::getenv("TOL_NO_HOLD_PUMP") == nullptr;
-        if (sHoldPump && std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr && (sN == 1u || sN == 15u))
+        static const bool sHoldPump = !tol::env::present("TOL_NO_HOLD_PUMP");
+        if (sHoldPump && tol::env::present("TOL_TRACE_HOLD_PUMP") && (sN == 1u || sN == 15u))
         {
             {
                 const uint32_t dumpState =
-                    (gMovieObj >= 0x00100000u && gMovieObj + 0x1C74u < PS2_RAM_SIZE)
-                        ? runtime->Load32(rdram, ctx, gMovieObj + 0x1C70u)
+                    (tol::state::movieObj >= 0x00100000u && tol::state::movieObj + 0x1C74u < PS2_RAM_SIZE)
+                        ? runtime->Load32(rdram, ctx, tol::state::movieObj + 0x1C70u)
                         : 0u;
                 const uint32_t dumpPic =
                     (dumpState >= 0x00100000u && dumpState + 0x16Cu < PS2_RAM_SIZE)
@@ -8774,7 +8218,7 @@ namespace
             static auto sLastPump = std::chrono::steady_clock::time_point{};
             static uint32_t sPumps = 0u;
             static const auto sPumpPeriodMs = [] {
-                const char *v = std::getenv("TOL_HOLD_PUMP_MS");
+                const char *v = tol::env::cstr("TOL_HOLD_PUMP_MS");
                 const int parsed = v != nullptr ? std::atoi(v) : 0;
                 return parsed > 0 ? parsed : 4;
             }();
@@ -8797,13 +8241,13 @@ namespace
                     // its registered argument (0).
                     // TEST: the reference has [0x3B9A10+0x24] (0x3B9A34) == 0 while the port has 1; 0x259AD8
                     // returns that word and 0x259848 skips 0x2598E8 when it equals the entry state. Clear it.
-                    if (std::getenv("TOL_HOLD_CLEAR24") != nullptr)
+                    if (tol::env::present("TOL_HOLD_CLEAR24"))
                     {
                         runtime->Store32(rdram, ctx, 0x003B9A34u, 0u);
                     }
                     // TEST: 0x268570 consumes movieObject+0x44 (pending) and switches on +0x48 (state 2..4).
                     // The reference movie object is [device+0x40] with state 4; queue the update with those set.
-                    if (std::getenv("TOL_HOLD_MOVIEOBJ") != nullptr)
+                    if (tol::env::present("TOL_HOLD_MOVIEOBJ"))
                     {
                         const uint32_t dev = runtime->Load32(rdram, ctx, 0x003BB060u);
                         if (dev >= 0x00100000u && dev + 0x44u < PS2_RAM_SIZE)
@@ -8818,16 +8262,16 @@ namespace
                     }
                     // TEST: drive the movie update 0x264AE8(a0=movieObj) every pump, bypassing the 0x262870
                     // command state machine. 0x264AE8 is the caller of 0x267CA0 (decode).
-                    if (std::getenv("TOL_FIX_570") != nullptr && gMovieObj >= 0x00100000u &&
-                        gMovieObj < PS2_RAM_SIZE)
+                    if (tol::env::present("TOL_FIX_570") && tol::state::movieObj >= 0x00100000u &&
+                        tol::state::movieObj < PS2_RAM_SIZE)
                     {
-                        const uint32_t state = runtime->Load32(rdram, ctx, gMovieObj + 0x1C70u);
+                        const uint32_t state = runtime->Load32(rdram, ctx, tol::state::movieObj + 0x1C70u);
                         const bool stateOk = state >= 0x00100000u && state + 0x200u < PS2_RAM_SIZE;
                         uint32_t picCount = stateOk ? runtime->Load32(rdram, ctx, state + 0x168u) : 0u;
                         // TOL_SLOT_COPY: Phase-3 fallback. The reference player state at +0x160 carries the
                         // codec mode, the picture count (2) and two 0xDC picture slots. The heap addresses match
                         // the reference, so copy that block once instead of blocking in the bitstream parser.
-                        if (std::getenv("TOL_SLOT_COPY") != nullptr && stateOk && picCount == 0u)
+                        if (tol::env::present("TOL_SLOT_COPY") && stateOk && picCount == 0u)
                         {
                             static bool sLoaded = false;
                             static uint8_t sBlock[0x1E0] = {};
@@ -8835,7 +8279,7 @@ namespace
                             if (!sLoaded)
                             {
                                 sLoaded = true;
-                                const char *path = std::getenv("TOL_SLOT_FILE");
+                                const char *path = tol::env::cstr("TOL_SLOT_FILE");
                                 if (path == nullptr)
                                     path = "logs/ref_slots/movie_slots.bin";
                                 std::ifstream f(path, std::ios::binary);
@@ -8869,13 +8313,13 @@ namespace
                         // TOL_RING_PRELOAD: option-2 test. The CRI ring at 0x926100..0xA3E140 is normally
                         // refilled by the IOP; preload one ring-sized chunk of the real MOVIE.AFS member and
                         // start IPU_TO (DMA channel 4, 0x1000B400) so 0x1296B8 reads real bits from IPU_TOP.
-                        if (std::getenv("TOL_RING_PRELOAD") != nullptr && stateOk && picCount > 0u)
+                        if (tol::env::present("TOL_RING_PRELOAD") && stateOk && picCount > 0u)
                         {
                             static bool sRingDone = false;
                             if (!sRingDone)
                             {
                                 sRingDone = true;
-                                const char *path = std::getenv("TOL_RING_FILE");
+                                const char *path = tol::env::cstr("TOL_RING_FILE");
                                 if (path == nullptr)
                                     path = "logs/ref_slots/movie_chunk.bin";
                                 std::ifstream f(path, std::ios::binary);
@@ -8906,20 +8350,20 @@ namespace
                         // TOL_IPU_HOST_STREAM: option-2 final form. Open the real MOVIE.AFS member on the host
                         // and let IPU_TO (channel 4) pull it sequentially, so the decoder gets a continuous
                         // bitstream even though the port's IOP-side CRI reader never fills RDRAM.
-                        if (std::getenv("TOL_IPU_HOST_STREAM") != nullptr && stateOk)
+                        if (tol::env::present("TOL_IPU_HOST_STREAM") && stateOk)
                         {
                             static bool sHostStarted = false;
                             if (!sHostStarted)
                             {
                                 sHostStarted = true;
-                                const char *path = std::getenv("TOL_IPU_HOST_FILE");
+                                const char *path = tol::env::cstr("TOL_IPU_HOST_FILE");
                                 if (path == nullptr)
                                     path = "data/CD/AFS/MOVIE.AFS";
                                 unsigned long long off = 0x800ull;
-                                if (const char *o = std::getenv("TOL_IPU_HOST_OFFSET"))
+                                if (const char *o = tol::env::cstr("TOL_IPU_HOST_OFFSET"))
                                     off = std::strtoull(o, nullptr, 0);
                                 unsigned long long len = 0ull;
-                                if (const char *l = std::getenv("TOL_IPU_HOST_LENGTH"))
+                                if (const char *l = tol::env::cstr("TOL_IPU_HOST_LENGTH"))
                                     len = std::strtoull(l, nullptr, 0);
                                 ps2x::ipu::host_stream_open(path, off, len);
                                 runtime->Store32(rdram, ctx, 0x1000B410u, 0x00926100u); // D4 MADR (unused in host mode)
@@ -8959,7 +8403,7 @@ namespace
                         // TOL_PIC_SETUP: if the player has no picture slots, run the sequence-header parser
                         // (0x12B290, reached in the reference via 0x12BA38) on the player state once, instead
                         // of the decode. It sets +0x160/+0x164/+0x168/+0x16C from the stream header.
-                        if (std::getenv("TOL_PIC_SETUP") != nullptr && std::getenv("TOL_SLOT_COPY") == nullptr &&
+                        if (tol::env::present("TOL_PIC_SETUP") && !tol::env::present("TOL_SLOT_COPY") &&
                             stateOk && picCount == 0u && runtime->lookupFunction(0x0012B290u) != nullptr)
                         {
                             GuestInvocation pic{};
@@ -8988,7 +8432,7 @@ namespace
                             mv.kind = GuestInvocationKind::Interrupt;
                             mv.context = *ctx;
                             mv.context.pc = 0x00264AE8u;
-                            SET_GPR_U32(&mv.context, 4, gMovieObj);
+                            SET_GPR_U32(&mv.context, 4, tol::state::movieObj);
                             SET_GPR_U32(&mv.context, 29, 0u);
                             SET_GPR_U32(&mv.context, 31, 0u);
                             runtime->eeScheduler().queueInvocation(std::move(mv));
@@ -8996,11 +8440,11 @@ namespace
                     }
                     // TEST: [0x3BB2C0] is the "movie active" flag (reference = 1 at the movie; port = 0).
                     // 0x268570 skips the whole update chain when it is 0. It is set by 0x2674B0(1) from 0x250B50.
-                    if (std::getenv("TOL_HOLD_ACTIVE") != nullptr)
+                    if (tol::env::present("TOL_HOLD_ACTIVE"))
                     {
                         runtime->Store32(rdram, ctx, 0x003BB2C0u, 1u);
                     }
-                    if (std::getenv("TOL_HOLD_SLOT1") != nullptr && runtime->lookupFunction(0x00259780u) != nullptr)
+                    if (tol::env::present("TOL_HOLD_SLOT1") && runtime->lookupFunction(0x00259780u) != nullptr)
                     {
                         // Call the movie update directly with a0=0, bypassing 0x259480's flag gate.
                         GuestInvocation s1{};
@@ -9027,7 +8471,7 @@ namespace
                         runtime->eeScheduler().queueInvocation(std::move(slot5));
                     }
                     ++sPumps;
-                    if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr &&
+                    if (tol::env::present("TOL_TRACE_HOLD_PUMP") &&
                         (sPumps <= 8u || (sPumps % 200u) == 0u))
                     {
                         std::fprintf(stderr, "[movie] HOLD-PUMP #%u (frame %u)\n", sPumps, sN);
@@ -9035,7 +8479,7 @@ namespace
                 }
             }
         }
-        if (std::getenv("TOL_TRACE_MOVIE") != nullptr && (sN <= 3u || (sN % 100u) == 0u))
+        if (tol::env::present("TOL_TRACE_MOVIE") && (sN <= 3u || (sN % 100u) == 0u))
         {
             const uint32_t gp = GPR_U32(ctx, 28);
             const uint32_t objAddr = gp + static_cast<uint32_t>(static_cast<int32_t>(-0x78D4));
@@ -9150,7 +8594,7 @@ namespace
                     break;
                 }
             }
-            static const bool debounce = std::getenv("TOL_WAIT_DEBOUNCE") != nullptr;
+            static const bool debounce = tol::env::present("TOL_WAIT_DEBOUNCE");
             static std::map<uint32_t, std::chrono::steady_clock::time_point> sLastAlive;
             const auto now = std::chrono::steady_clock::now();
             if (foundStateNow == 1u)
@@ -9163,7 +8607,7 @@ namespace
                 if (it != sLastAlive.end() && now - it->second <= std::chrono::milliseconds(5000))
                 {
                     SET_GPR_U32(ctx, 2, 1u); // report the sticky "thread exists" state
-                    if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+                    if (tol::env::present("TOL_TRACE_WAIT"))
                     {
                         std::fprintf(stderr, "[wait] DEBOUNCE id=0x%08X (state 0, seen 1 %lldus ago)\n", id,
                                      static_cast<long long>(
@@ -9177,7 +8621,7 @@ namespace
             // A genuinely finished thread has +0x1AC cleared by the reaper. Without this the creator
             // treats one 0 as "never ready" and irreversibly builds the 0x2055B0 wait node, which is the
             // boot/movie stall (session 206.7).
-            static const bool aliveFix = std::getenv("TOL_NO_WAIT_FIX") == nullptr;
+            static const bool aliveFix = !tol::env::present("TOL_NO_WAIT_FIX");
             if (aliveFix && firstResult == 0u && foundSlotNow != 0xFFFFFFFFu)
             {
                 const uint32_t tcb = 0x00407160u + foundSlotNow * 0x210u;
@@ -9186,7 +8630,7 @@ namespace
                 if (alive1AC == 1u && resume1B4 >= 0x00100000u && resume1B4 < PS2_RAM_SIZE)
                 {
                     SET_GPR_U32(ctx, 2, 1u);
-                    if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+                    if (tol::env::present("TOL_TRACE_WAIT"))
                     {
                         std::fprintf(stderr,
                                      "[wait] ALIVE-FIX id=0x%08X slot=%u resume=0x%08X (state 0 ignored)\n", id,
@@ -9195,7 +8639,7 @@ namespace
                 }
             }
         }
-        static const bool env = std::getenv("TOL_TRACE_WAIT") != nullptr;
+        static const bool env = tol::env::present("TOL_TRACE_WAIT");
         if (env)
         {
             static uint32_t sN = 0u;
@@ -9238,14 +8682,14 @@ namespace
 
     void startFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool enabled = std::getenv("TOL_START_FIX") == nullptr;
+        static const bool enabled = !tol::env::present("TOL_START_FIX");
         const uint32_t obj = GPR_U32(ctx, 4);
         if (gStartPrev != nullptr)
             gStartPrev(rdram, ctx, runtime);
         if (!enabled || obj < 0x00100000u || obj + 4u >= PS2_RAM_SIZE)
             return;
         const uint32_t handle = runtime->Load32(rdram, ctx, obj);
-        if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+        if (tol::env::present("TOL_TRACE_WAIT"))
         {
             std::fprintf(stderr, "[wait] START obj=0x%08X handle=0x%08X\n", obj, handle);
         }
@@ -9256,7 +8700,7 @@ namespace
             const uint32_t tcb = 0x00407160u + slot * 0x210u;
             if (runtime->Load32(rdram, ctx, tcb + 0x200u) != handle)
                 continue;
-            if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+            if (tol::env::present("TOL_TRACE_WAIT"))
             {
                 std::fprintf(stderr, "[wait] START match slot=%u st1F0=%u\n", slot,
                              static_cast<unsigned>(runtime->Load8(rdram, ctx, tcb + 0x1F0u)));
@@ -9264,7 +8708,7 @@ namespace
             if (runtime->Load8(rdram, ctx, tcb + 0x1F0u) == 0u)
             {
                 runtime->Store8(rdram, ctx, tcb + 0x1F0u, 1u);
-                if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+                if (tol::env::present("TOL_TRACE_WAIT"))
                 {
                     std::fprintf(stderr, "[wait] START-FIX obj=0x%08X handle=0x%08X slot=%u -> +1F0=1\n", obj,
                                  handle, slot);
@@ -9284,7 +8728,7 @@ namespace
 
     void vtWriteFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool enabled = std::getenv("TOL_VT_FIX") == nullptr;
+        static const bool enabled = !tol::env::present("TOL_VT_FIX");
         const uint32_t obj = GPR_U32(ctx, 4);
         const uint32_t before =
             (enabled && obj >= 0x00100000u && obj + 0x14u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, obj + 0x10u)
@@ -9298,7 +8742,7 @@ namespace
         {
             runtime->Store32(rdram, ctx, obj + 0x10u, before);
             ++gVtPreserved;
-            if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+            if (tol::env::present("TOL_TRACE_WAIT"))
             {
                 std::fprintf(stderr, "[wait] VT-PRESERVE obj=0x%08X 0x3D4790 -> 0x3D47D0 (#%u)\n", obj,
                              gVtPreserved);
@@ -9323,8 +8767,8 @@ namespace
             gLoaderBuildPrev(rdram, ctx, runtime);
         if (obj == 0x0063D890u && runtime->Load32(rdram, ctx, obj + 0x10u) == 0x003D47D0u)
         {
-            gMovieLoaderBuilt = true;
-            if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+            tol::state::movieLoaderBuilt = true;
+            if (tol::env::present("TOL_TRACE_WAIT"))
                 std::fprintf(stderr, "[wait] MOVIE-LOADER-BUILT obj=0x%08X\n", obj);
         // (TOL_MOVIE_SHOW_FIX is invoked from movieUpdateGuard when the stage update actually starts, so
         // the manager and the 0x4aa4c0 script load are complete before the show callback runs.)
@@ -9337,17 +8781,17 @@ namespace
     void movieUpdateGuard(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_tolMovieUpdateTicks.fetch_add(1u, std::memory_order_relaxed);
-        static const bool enabled = std::getenv("TOL_VT_FIX") == nullptr;
+        static const bool enabled = !tol::env::present("TOL_VT_FIX");
         const uint32_t obj = GPR_U32(ctx, 4);
         // Capture the movie-stage object's scene manager (+0x14, built by FUN_00206000) while the stage is
         // alive: it is what FUN_002062A0 (vtable +8, the "start the next unit / show screen" callback) passes
         // to FUN_003353C0, and the stage object itself is freed/reused at the film's end.
         if (obj == 0x0063D890u && runtime->Load32(rdram, ctx, obj + 0x10u) == 0x003D47D0u)
         {
-            gMovieSceneManager.store(runtime->Load32(rdram, ctx, obj + 0x14u), std::memory_order_relaxed);
+            tol::state::movieSceneManager.store(runtime->Load32(rdram, ctx, obj + 0x14u), std::memory_order_relaxed);
         }
-        static const bool sShowFix = std::getenv("TOL_MOVIE_SHOW_FIX") != nullptr;
-        if (sShowFix && obj == 0x0063D890u && !gMovieShowQueued.exchange(true))
+        static const bool sShowFix = tol::env::present("TOL_MOVIE_SHOW_FIX");
+        if (sShowFix && obj == 0x0063D890u && !tol::state::movieShowQueued.exchange(true))
         {
             const uint32_t mgr = runtime->Load32(rdram, ctx, obj + 0x14u);
             if (mgr >= 0x00100000u && mgr + 0x80u < PS2_RAM_SIZE)
@@ -9374,23 +8818,23 @@ namespace
                     ctx->pc = 0x002062A0u;
                     show(rdram, ctx, runtime);
                     *ctx = saved;
-                    gMovieShowRan.store(true, std::memory_order_relaxed);
+                    tol::state::movieShowRan.store(true, std::memory_order_relaxed);
                     std::fprintf(stderr, "[wait] MOVIE-SHOW-FIX called 0x2062A0(0x%08X)\n", obj);
                 }
             }
             else
             {
-                gMovieShowQueued.store(false, std::memory_order_relaxed);
+                tol::state::movieShowQueued.store(false, std::memory_order_relaxed);
             }
         }
         if (gNodeDispatchPrev != nullptr)
             gNodeDispatchPrev(rdram, ctx, runtime);
-        if (enabled && gMovieLoaderBuilt && obj == 0x0063D890u &&
+        if (enabled && tol::state::movieLoaderBuilt && obj == 0x0063D890u &&
             runtime->Load32(rdram, ctx, obj + 0x10u) == 0x003D4790u)
         {
             runtime->Store32(rdram, ctx, obj + 0x10u, 0x003D47D0u);
             ++gVtGuardCount;
-            if (std::getenv("TOL_TRACE_WAIT") != nullptr && (gVtGuardCount <= 8u || (gVtGuardCount % 100u) == 0u))
+            if (tol::env::present("TOL_TRACE_WAIT") && (gVtGuardCount <= 8u || (gVtGuardCount % 100u) == 0u))
                 std::fprintf(stderr, "[wait] VT-GUARD #%u obj=0x%08X -> 0x3D47D0\n", gVtGuardCount, obj);
         }
     }
@@ -9455,7 +8899,7 @@ namespace
     void holdPumpEntryProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         ++gHoldPumpEntries;
-        if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr &&
+        if (tol::env::present("TOL_TRACE_HOLD_PUMP") &&
             (gHoldPumpEntries <= 8u || (gHoldPumpEntries % 100u) == 0u))
         {
             std::fprintf(stderr, "[movie] 0x19A080 enter #%u ra=0x%08X sp=0x%08X pc=0x%08X\n", gHoldPumpEntries,
@@ -9467,14 +8911,13 @@ namespace
 
     PS2Runtime::RecompiledFunction gObj570Prev = nullptr;
     uint32_t gObj570Entries = 0u;
-    uint32_t gMovieObj = 0u; // last a0 passed to 0x268570 (the real movie object, 0xB64A40 in the reference)
 
     void obj570Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t obj = GPR_U32(ctx, 4);
         const bool ok = obj >= 0x00100000u && obj + 0x50u < PS2_RAM_SIZE;
         if (ok)
-            gMovieObj = obj;
+            tol::state::movieObj = obj;
         ++gObj570Entries;
         if (gObj570Entries <= 12u || (gObj570Entries % 50u) == 0u)
         {
@@ -9488,7 +8931,7 @@ namespace
                          runtime->Load32(rdram, ctx, 0x003BB060u + 0x40u));
         }
         // TOL_FIX_570: set the one-shot pending and the reference state (4) on the ACTUAL object.
-        if (std::getenv("TOL_FIX_570") != nullptr && ok)
+        if (tol::env::present("TOL_FIX_570") && ok)
         {
             runtime->Store32(rdram, ctx, obj + 0x44u, 1u);
             runtime->Store32(rdram, ctx, obj + 0x48u, 4u);
@@ -9497,7 +8940,7 @@ namespace
         }
         if (gObj570Prev != nullptr)
             gObj570Prev(rdram, ctx, runtime);
-        if (std::getenv("TOL_FIX_570") != nullptr && ok && runtime->lookupFunction(0x00264AE8u) != nullptr)
+        if (tol::env::present("TOL_FIX_570") && ok && runtime->lookupFunction(0x00264AE8u) != nullptr)
         {
             static uint32_t sCalls = 0u;
             if (++sCalls <= 8u || (sCalls % 100u) == 0u)
@@ -9624,7 +9067,7 @@ namespace
     {
         if (gMovieStageDonePrev != nullptr)
             gMovieStageDonePrev(rdram, ctx, runtime);
-        if (std::getenv("TOL_TRACE_MOVIE_DONE") != nullptr)
+        if (tol::env::present("TOL_TRACE_MOVIE_DONE"))
         {
             static uint32_t sN = 0u;
             ++sN;
@@ -9653,7 +9096,7 @@ namespace
                                  : 0u);
             }
         }
-        static const bool keep = std::getenv("TOL_MOVIE_STAGE_KEEP") != nullptr;
+        static const bool keep = tol::env::present("TOL_MOVIE_STAGE_KEEP");
         if (keep)
         {
             static uint32_t sN = 0u;
@@ -9665,11 +9108,11 @@ namespace
         // host-presented film. While the host movie is active the stage's done test returns 0 (the
         // 0x206310 loop keeps running); at the real host EOF it returns 1 so the stage exits and the
         // loader proceeds to the next stage in order (logos -> movie -> title).
-        static const bool sSyncHost = std::getenv("TOL_MOVIE_SYNC_HOST") != nullptr;
+        static const bool sSyncHost = tol::env::present("TOL_MOVIE_SYNC_HOST");
         if (sSyncHost)
         {
             static bool sLoggedEnd = false;
-            const bool end = gHostMovieCleared.load(std::memory_order_relaxed);
+            const bool end = tol::state::hostMovieCleared.load(std::memory_order_relaxed);
             if (!end)
             {
                 if (GPR_U32(ctx, 2) != 0u)
@@ -9701,7 +9144,7 @@ namespace
             runtime.replaceFunction(0x00206210u, &movieStageDoneProbe);
         }
 
-        if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr)
+        if (tol::env::present("TOL_TRACE_HOLD_PUMP"))
         {
             if (PS2Runtime::RecompiledFunction p = runtime.lookupFunction(0x001B7688u))
             {
@@ -9713,7 +9156,7 @@ namespace
                 gDevCheckPrev = d;
                 runtime.replaceFunction(0x00259848u, &devCheckProbe);
             }
-            if (std::getenv("TOL_HOLD_CLEAR24") != nullptr)
+            if (tol::env::present("TOL_HOLD_CLEAR24"))
             {
                 if (PS2Runtime::RecompiledFunction a = runtime.lookupFunction(0x00259AD8u))
                 {
@@ -9726,7 +9169,7 @@ namespace
                 gObj570Prev = o;
                 runtime.replaceFunction(0x00268570u, &obj570Probe);
             }
-            if (std::getenv("TOL_TRACE_RING") != nullptr)
+            if (tol::env::present("TOL_TRACE_RING"))
             {
                 if (PS2Runtime::RecompiledFunction r = runtime.lookupFunction(0x0012CB78u))
                 {
@@ -9735,7 +9178,7 @@ namespace
                 }
             }
         }
-        if (std::getenv("TOL_TRACE_HOLD_PUMP") != nullptr)
+        if (tol::env::present("TOL_TRACE_HOLD_PUMP"))
         {
             if (PS2Runtime::RecompiledFunction p = runtime.lookupFunction(0x0019A080u))
             {
@@ -9743,7 +9186,7 @@ namespace
                 runtime.replaceFunction(0x0019A080u, &holdPumpEntryProbe);
             }
         }
-        if (std::getenv("TOL_TRACE_WAIT") != nullptr)
+        if (tol::env::present("TOL_TRACE_WAIT"))
         {
             if (PS2Runtime::RecompiledFunction d = runtime.lookupFunction(0x00151E90u))
             {
@@ -9756,7 +9199,7 @@ namespace
                 runtime.replaceFunction(0x00152030u, &threadSetupProbe);
             }
         }
-        if (std::getenv("TOL_VT_FIX") == nullptr)
+        if (!tol::env::present("TOL_VT_FIX"))
         {
             if (PS2Runtime::RecompiledFunction v = runtime.lookupFunction(0x002052C0u))
             {
@@ -9774,7 +9217,7 @@ namespace
                 runtime.replaceFunction(0x00206310u, &movieUpdateGuard);
             }
         }
-        if (std::getenv("TOL_START_FIX") == nullptr)
+        if (!tol::env::present("TOL_START_FIX"))
         {
             if (PS2Runtime::RecompiledFunction s = runtime.lookupFunction(0x001652A0u))
             {
@@ -9782,7 +9225,7 @@ namespace
                 runtime.replaceFunction(0x001652A0u, &startFix);
             }
         }
-        if (std::getenv("TOL_TRACE_WAIT") != nullptr || std::getenv("TOL_NO_WAIT_FIX") == nullptr)
+        if (tol::env::present("TOL_TRACE_WAIT") || !tol::env::present("TOL_NO_WAIT_FIX"))
         {
             if (PS2Runtime::RecompiledFunction w = runtime.lookupFunction(0x00165420u))
             {
@@ -9791,7 +9234,7 @@ namespace
             }
         }
         PS2Runtime::RecompiledFunction fn = runtime.lookupFunction(0x002055B0u);
-        if (fn != nullptr && std::getenv("TOL_TRACE_MOVIE") != nullptr)
+        if (fn != nullptr && tol::env::present("TOL_TRACE_MOVIE"))
         {
             gMovieLoopPrev = fn;
             runtime.replaceFunction(0x002055B0u, &movieLoopProbe);
@@ -9801,14 +9244,14 @@ namespace
         // that can see the object AFTER the function has initialised it - at ENTER it is still the previous
         // frame's value (measured null on the first call).
         PS2Runtime::RecompiledFunction frame = runtime.lookupFunction(0x00204ED0u);
-        if (frame != nullptr && (std::getenv("TOL_NO_HOLD_PUMP") == nullptr ||
-                                 std::getenv("TOL_TRACE_MOVIE") != nullptr ||
-                                 std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr))
+        if (frame != nullptr && (!tol::env::present("TOL_NO_HOLD_PUMP") ||
+                                 tol::env::present("TOL_TRACE_MOVIE") ||
+                                 tol::env::present("TOL_SKIP_MOVIE_HOLD")))
         {
             gMovieFramePrev = frame;
             runtime.replaceFunction(0x00204ED0u, &movieFrameProbe);
         }
-        if (std::getenv("TOL_MOVIE_FLAGS") != nullptr)
+        if (tol::env::present("TOL_MOVIE_FLAGS"))
         {
             if (PS2Runtime::RecompiledFunction f = runtime.lookupFunction(0x00262870u))
             {
@@ -9817,7 +9260,7 @@ namespace
                 std::fprintf(stderr, "[mflags] probe installed on 0x00262870\n");
             }
         }
-        if (std::getenv("TOL_SLOT5") != nullptr)
+        if (tol::env::present("TOL_SLOT5"))
         {
             if (PS2Runtime::RecompiledFunction s = runtime.lookupFunction(0x0026B520u))
             {
@@ -9832,7 +9275,7 @@ namespace
             std::fprintf(stderr, "[slot5] probes installed (set=%s get=%s)\n",
                          gSlotSetPrev != nullptr ? "ok" : "NULL", gSlotGetPrev != nullptr ? "ok" : "NULL");
         }
-        if (std::getenv("TOL_TRACE_MOVIE") != nullptr)
+        if (tol::env::present("TOL_TRACE_MOVIE"))
         {
             if (PS2Runtime::RecompiledFunction g = runtime.lookupFunction(0x00269BC0u))
             {
@@ -9853,7 +9296,7 @@ namespace
                          gFlagGetPrev != nullptr ? "ok" : "NULL", gFlagSetPrev != nullptr ? "ok" : "NULL",
                          gDecodePrev != nullptr ? "ok" : "NULL");
         }
-        if (std::getenv("TOL_SKIP_MOVIE_HOLD") != nullptr)
+        if (tol::env::present("TOL_SKIP_MOVIE_HOLD"))
         {
             // Installed last so it wins over the trace wrapper. Test-only: the movie is skipped.
             runtime.replaceFunction(0x002055B0u, &movieSkipStub);
@@ -9906,7 +9349,7 @@ namespace
         {
             prev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 12u || (sCalls % 500u) == 0u))
@@ -9946,7 +9389,7 @@ namespace
     // that would explain both the 4096-spin detach hack in the port and the loader stalling here.
     void adxDetachProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 4u || (sCalls % 2000u) == 0u))
@@ -10010,7 +9453,7 @@ namespace
     {
         const uint32_t node = GPR_U32(ctx, 4);
         const uint32_t arg = GPR_U32(ctx, 5);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 10u || (sCalls % 200u) == 0u))
@@ -10035,7 +9478,7 @@ namespace
     void orderOrchProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t obj = GPR_U32(ctx, 4);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 6u || (sCalls % 200u) == 0u))
@@ -10091,7 +9534,7 @@ namespace
     // this probe checks whether the function is being re-entered at an interior pc.
     void orderPmProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         if (sEnv)
         {
@@ -10150,7 +9593,7 @@ namespace
     {
         const uint32_t a0 = GPR_U32(ctx, 4);
         orderEvent("sub2", ctx);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         if (sEnv)
         {
@@ -10169,7 +9612,7 @@ namespace
         // parked PC (0x3661DC) while slot 5 still holds its ENTRY (0x2E09E0) - and +0x1AC is 1 on every working
         // thread but 0 on slot 5. Write the continuation and the flag, then look for the release write at
         // 0x2E0A58: that is the acceptance test for the whole diagnosis.
-        static const bool sTryResume = std::getenv("TOL_TRY_RESUME") != nullptr;
+        static const bool sTryResume = tol::env::present("TOL_TRY_RESUME");
         if (sTryResume && sCalls == 1u)
         {
             runtime->Store32(rdram, ctx, 0x00407BB0u + 0x1B4u, 0x002E0A3Cu);
@@ -10330,7 +9773,7 @@ namespace
         {
             gOrdGatePrev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && sCalls <= 40u)
@@ -10353,7 +9796,7 @@ namespace
         const uint32_t a1 = GPR_U32(ctx, 5);
         const uint32_t ra = GPR_U32(ctx, 31);
         orderEvent("fc0", ctx);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && sCalls <= 20u)
@@ -10388,7 +9831,7 @@ namespace
         {
             gOrdG248Prev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && sCalls <= 20u)
@@ -10410,7 +9853,7 @@ namespace
         {
             gOrdE50Prev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && sCalls <= 10u)
@@ -10429,7 +9872,7 @@ namespace
     {
         const uint32_t entryPc = static_cast<uint32_t>(ctx->pc);
         const uint32_t ra = GPR_U32(ctx, 31);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && sCalls <= 10u)
@@ -10461,7 +9904,7 @@ namespace
     {
         const uint32_t entryPc = static_cast<uint32_t>(ctx->pc);
         const uint32_t ra = GPR_U32(ctx, 31);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         const bool log = sEnv && sCalls <= 10u;
@@ -10515,7 +9958,7 @@ namespace
     void orderD0B0Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t raIn = GPR_U32(ctx, 31);
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && sCalls <= 10u)
@@ -10577,7 +10020,7 @@ namespace
         {
             gJobPokePrev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_JOBTABLE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_JOBTABLE");
         if (!sEnv)
         {
             return;
@@ -10604,7 +10047,7 @@ namespace
         {
             gJobTailPrev(rdram, ctx, runtime);
         }
-        static const bool sEnv = std::getenv("TOL_TRACE_JOBTABLE") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_JOBTABLE");
         if (!sEnv)
         {
             return;
@@ -10688,7 +10131,7 @@ namespace
         {
             gJobObjPrev(rdram, ctx, runtime);
         }
-        static const bool sJobEnv = std::getenv("TOL_TRACE_SCRIPT") != nullptr;
+        static const bool sJobEnv = tol::env::present("TOL_TRACE_SCRIPT");
         if (!sJobEnv)
         {
             return;
@@ -10750,7 +10193,7 @@ namespace
                     sBusy = true;
                     const uint32_t savedRa = GPR_U32(ctx, 31);
                     ++gTransferPumps;
-                    if (std::getenv("TOL_TRACE_LOAD") != nullptr && gTransferPumps <= 8u)
+                    if (tol::env::present("TOL_TRACE_LOAD") && gTransferPumps <= 8u)
                     {
                         std::fprintf(stderr, "[load] pumping transfer queue head=0x%08X (pump %u)\n", head,
                                      gTransferPumps);
@@ -10791,7 +10234,7 @@ namespace
     void ioWaitPrio4Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         static bool sInPump = false;
-        static const bool enabled = std::getenv("TOL_PUMP_PRIO4") != nullptr;
+        static const bool enabled = tol::env::present("TOL_PUMP_PRIO4");
         const uint32_t callerRa = GPR_U32(ctx, 31);
 
         // Pump first, at the call boundary: the microkernel's own pumps run between guest calls, and the wait's
@@ -10808,7 +10251,7 @@ namespace
                 ctx->pc = kPrio4PumpPc;
                 pump(rdram, ctx, runtime);
                 sInPump = false;
-                if (std::getenv("TOL_TRACE_LOAD") != nullptr)
+                if (tol::env::present("TOL_TRACE_LOAD"))
                 {
                     static uint32_t sLogged = 0u;
                     ++sLogged;
@@ -10874,7 +10317,7 @@ namespace
 
     void installGreenPumpBodyProbe(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_STALL_DUMP") == nullptr)
+        if (!tol::env::present("TOL_STALL_DUMP"))
             return;
         PS2Runtime::RecompiledFunction fn = runtime.lookupFunction(kGreenPumpPc);
         if (fn == nullptr)
@@ -10942,7 +10385,7 @@ namespace
 
     void installJobStepReturnProbe(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_STALL_DUMP") == nullptr)
+        if (!tol::env::present("TOL_STALL_DUMP"))
             return;
         PS2Runtime::RecompiledFunction entry = runtime.lookupFunction(0x00366090u);
         if (entry != nullptr)
@@ -10991,7 +10434,7 @@ namespace
 
     bool scriptTraceEnabled()
     {
-        static const bool enabled = std::getenv("TOL_TRACE_SCRIPT") != nullptr;
+        static const bool enabled = tol::env::present("TOL_TRACE_SCRIPT");
         return enabled;
     }
 
@@ -11079,7 +10522,7 @@ namespace
         const uint64_t handle = GPR_U64(ctx, 4);
         static uint32_t sCalls = 0u;
         ++sCalls;
-        if (const char *mixPath = std::getenv("TOL_DUMP_MIX"))
+        if (const char *mixPath = tol::env::cstr("TOL_DUMP_MIX"))
         {
             static bool sMixDumped = false;
             if (!sMixDumped && sCalls == 8u)
@@ -11498,7 +10941,7 @@ namespace
             std::fprintf(stderr, "[heapfree2] tid=%d a0=0x%08X a1=0x%08X ra=0x%08X\n", runtime->eeScheduler().currentThreadId(), arg, arg2, GPR_U32(ctx, 31));
             // Diagnostic: PCSX2 never frees this block. Refusing the free shows whether the delete is
             // the gate that stops the boot.
-            if (std::getenv("TOL_REFUSE_ENGINE_FREE") != nullptr && arg == 0x004E9D70u)
+            if (tol::env::present("TOL_REFUSE_ENGINE_FREE") && arg == 0x004E9D70u)
             {
                 static uint32_t sBlocked = 0u;
                 if (sBlocked < 8u)
@@ -11533,7 +10976,7 @@ namespace
         const uint32_t size = GPR_U32(ctx, 4);
         const uint32_t ra = GPR_U32(ctx, 31);
         // Walk the allocator's free list just before the renderer's first 0x154 buffer request.
-        if (size == 0x154u && std::getenv("TOL_DUMP_FREELIST") != nullptr)
+        if (size == 0x154u && tol::env::present("TOL_DUMP_FREELIST"))
         {
             static bool sDumped = false;
             if (!sDumped)
@@ -11562,7 +11005,7 @@ namespace
         if (gAllocPrev != nullptr)
             gAllocPrev(rdram, ctx, runtime);
         const uint32_t ret = GPR_U32(ctx, 2);
-        if (std::getenv("TOL_TRACE_ALLOC") != nullptr)
+        if (tol::env::present("TOL_TRACE_ALLOC"))
         {
             static uint32_t sLogged = 0u;
             if (sLogged < 400u)
@@ -11626,7 +11069,7 @@ namespace
             gEnginePrev(rdram, ctx, runtime);
         static uint32_t sCalls = 0u;
         ++sCalls;
-        if (std::getenv("TOL_DUMP_LOADER") != nullptr && sCalls >= 2u && sCalls <= 4u)
+        if (tol::env::present("TOL_DUMP_LOADER") && sCalls >= 2u && sCalls <= 4u)
         {
             std::fprintf(stderr, "[tasks] #%u active tasks at 0x407160:", sCalls);
             for (uint32_t i = 0u; i < 64u; ++i)
@@ -11649,7 +11092,7 @@ namespace
             }
             std::fprintf(stderr, "\n");
         }
-        if (const char *dumpPath = std::getenv("TOL_DUMP_ENGINE"))
+        if (const char *dumpPath = tol::env::cstr("TOL_DUMP_ENGINE"))
         {
             static bool sDumped = false;
             if (!sDumped && sCalls >= 1u)
@@ -11667,7 +11110,7 @@ namespace
                 }
             }
         }
-        if (const char *scriptPath = std::getenv("TOL_DUMP_SCRIPT"))
+        if (const char *scriptPath = tol::env::cstr("TOL_DUMP_SCRIPT"))
         {
             static bool sScriptDumped = false;
             if (!sScriptDumped)
@@ -11726,7 +11169,7 @@ namespace
                         std::fprintf(stderr, "[engine] #%u substep%u obj=0x%08X vt=0x%08X step1C=0x%08X\n",
                                      sCalls, k, obj, vt, step);
                     }
-                    if (std::getenv("TOL_DUMP_LOADER") != nullptr && sCalls >= 2u && sCalls <= 4u)
+                    if (tol::env::present("TOL_DUMP_LOADER") && sCalls >= 2u && sCalls <= 4u)
                     {
                         std::fprintf(stderr, "[loader] globals 0x3DB1E0:");
                         for (uint32_t w = 0u; w < 16u; ++w)
@@ -11756,7 +11199,7 @@ namespace
         const uint32_t ret = GPR_U32(ctx, 2);
         static uint32_t sCalls = 0u;
         ++sCalls;
-        if (std::getenv("TOL_FORCE_TASK_IDLE") != nullptr && arg == 0x00407790u)
+        if (tol::env::present("TOL_FORCE_TASK_IDLE") && arg == 0x00407790u)
         {
             static uint32_t sForced = 0u;
             if (sForced < 3u)
@@ -11988,7 +11431,7 @@ namespace
         const uint32_t after = runtime->Load32(rdram, ctx, 0x00393208u);
         if (gPumpCalls == 60u || gPumpCalls == 2000u)
         {
-            if (const char *dumpPath = std::getenv("TOL_DUMP_VRAM"))
+            if (const char *dumpPath = tol::env::cstr("TOL_DUMP_VRAM"))
             {
                 char scriptPath[512];
                 std::snprintf(scriptPath, sizeof(scriptPath), "%s_script.bin", dumpPath);
@@ -12302,7 +11745,7 @@ namespace
         if (handle >= 0x00100000u && handle < 0x02000000u)
             count = runtime->Load32(rdram, ctx, handle + 8u);
         const uint32_t progress = runtime->Load32(rdram, ctx, kDvciProgress);
-        if (std::getenv("TOL_TRACE_DVCI") != nullptr)
+        if (tol::env::present("TOL_TRACE_DVCI"))
         {
             static uint32_t sFixLogs = 0u;
             ++sFixLogs;
@@ -12326,7 +11769,7 @@ namespace
         if (count == 0u || progress < count)
             return;
 
-        if (std::getenv("TOL_TRACE_DVCI") != nullptr)
+        if (tol::env::present("TOL_TRACE_DVCI"))
             std::fprintf(stderr, "[dvci-done] idx=%u count=%u progress=%u\n", index, count, progress);
 
         runtime->Store32(rdram, ctx, kDvciHandlePtr, 0u);
@@ -12469,7 +11912,7 @@ namespace tol
     // the continuation 0x165230 both have table slots and switch cases, so the guest body still runs.
     void taskStepEntryFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool trace = std::getenv("TOL_TRACE_TASKSTEP") != nullptr;
+        static const bool trace = tol::env::present("TOL_TRACE_TASKSTEP");
         static uint32_t sCalls = 0u;
         const uint32_t param = GPR_U32(ctx, 4);
         const uint32_t raIn = GPR_U32(ctx, 31);
@@ -12519,7 +11962,7 @@ namespace tol
     // TOL_LEGACY_WORKER_PUMPS=1 restores the old host pumps for A/B.
     bool legacyWorkerPumpsEnabled()
     {
-        static const bool enabled = std::getenv("TOL_LEGACY_WORKER_PUMPS") != nullptr;
+        static const bool enabled = tol::env::present("TOL_LEGACY_WORKER_PUMPS");
         return enabled;
     }
 
@@ -12625,7 +12068,7 @@ namespace tol
         // TOL_STALL_DUMP=1: the run loop spins *inside* one pump invocation, so a dispatch-entry probe never
         // sees it. FUN_00152200 is called once per green-thread dispatch, which is the cadence we can sample:
         // dump the whole run queue + priority counters every 2 s to see whether the daemon is ever entered.
-        static const bool sStallDumpEnv = std::getenv("TOL_STALL_DUMP") != nullptr;
+        static const bool sStallDumpEnv = tol::env::present("TOL_STALL_DUMP");
         if (sStallDumpEnv)
         {
             using clock = std::chrono::steady_clock;
@@ -12662,7 +12105,7 @@ namespace tol
         // TOL_TRACE_PARK=1: every save/resume of the 0x1B1910 loop, with the register file it stored. The loop
         // resumed on a frame (sp=0x1FFFF20) its prologue never built, so the frame word it loads as $ra is
         // leftover data (1). Log the saved sp/s0/s1 to see where that context came from.
-        static const bool sParkEnv = std::getenv("TOL_TRACE_PARK") != nullptr;
+        static const bool sParkEnv = tol::env::present("TOL_TRACE_PARK");
         static uint32_t sSave1910 = 0u;
         if (sParkEnv && readable)
         {
@@ -12693,13 +12136,13 @@ namespace tol
             std::fprintf(stderr, "[gthreads] yield #%u -> pc=0x%08X ra=0x%08X sp=0x%08X\n", sYields, ctx->pc,
                          GPR_U32(ctx, 31), GPR_U32(ctx, 29));
         }
-        if (sYields <= 12u && std::getenv("TOL_TRACE_GTHREADS") != nullptr)
+        if (sYields <= 12u && tol::env::present("TOL_TRACE_GTHREADS"))
             dumpGreenThreads(rdram, runtime, ctx, "after-yield");
     }
 
     void installGreenThreadProbe(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_GTHREADS") == nullptr && std::getenv("TOL_STALL_DUMP") == nullptr)
+        if (!tol::env::present("TOL_TRACE_GTHREADS") && !tol::env::present("TOL_STALL_DUMP"))
             return;
         PS2Runtime::RecompiledFunction yieldFn = runtime.lookupFunction(kGreenYieldPc);
         if (yieldFn == nullptr)
@@ -12745,7 +12188,7 @@ namespace tol
 
     bool xferTraceEnabled()
     {
-        static const bool enabled = std::getenv("TOL_TRACE_XFER") != nullptr;
+        static const bool enabled = tol::env::present("TOL_TRACE_XFER");
         return enabled;
     }
 
@@ -13165,7 +12608,7 @@ namespace tol
 
     void installDrainProbe(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_DRAIN") == nullptr)
+        if (!tol::env::present("TOL_TRACE_DRAIN"))
             return;
         PS2Runtime::RecompiledFunction drain = runtime.lookupFunction(0x0019EEC8u);
         if (drain == nullptr)
@@ -13192,7 +12635,7 @@ namespace tol
         // drains the armed CRI read. Measured effect: the boot script lands (script count 5/48 readable),
         // the resource table at 0x003DB6BC populates (ids 1,2,3...), and the script engine starts walking
         // commands. Reproducible. Disable with TOL_XFER_NO_TICK=1 to reproduce the old stall.
-        static const bool enabled = std::getenv("TOL_XFER_NO_TICK") == nullptr;
+        static const bool enabled = !tol::env::present("TOL_XFER_NO_TICK");
         return enabled;
     }
 
@@ -13208,11 +12651,11 @@ namespace tol
         // async-load manager and loops while it is non-zero; the port's completion never arrives, so after the
         // opening movie the loop re-creates unit 1 (measured: 4th [cardinit] mode=1, loaderState=1). When the host
         // film ends, clear that state from a guest turn so the loop takes its normal exit (0x204890) instead.
-        static const bool sBootDone = std::getenv("TOL_BOOT_DONE") != nullptr;
-        if (sBootDone && gHostMovieEnded.load(std::memory_order_relaxed))
+        static const bool sBootDone = tol::env::present("TOL_BOOT_DONE");
+        if (sBootDone && tol::state::hostMovieEnded.load(std::memory_order_relaxed))
         {
             static bool sBootDoneWritten = false;
-            const uint32_t stateAddr = gLoaderStateAddr.load(std::memory_order_relaxed);
+            const uint32_t stateAddr = tol::state::loaderStateAddr.load(std::memory_order_relaxed);
             if (!sBootDoneWritten && stateAddr != 0u)
             {
                 sBootDoneWritten = true;
@@ -13224,14 +12667,14 @@ namespace tol
         }
 
         // TOL_TITLE_CHAIN=1: queue the title chain once (see maybeQueueTitleChain; also driven from the VBlank pump).
-        static const bool sTitleChain = std::getenv("TOL_TITLE_CHAIN") != nullptr;
-        if (sTitleChain && tolTitlePhaseActive())
-            maybeQueueTitleChain(runtime, rdram, ctx);
-        if (std::getenv("TOL_TITLE_RESUME6") != nullptr)
+        static const bool sTitleChain = tol::env::present("TOL_TITLE_CHAIN");
+        if (sTitleChain && tol::state::titlePhaseActive())
+            tol::features::titleScreen::maybeQueueTitleChain(runtime, rdram, ctx);
+        if (tol::env::present("TOL_TITLE_RESUME6"))
         {
             static uint32_t sCountdown = 600u;
             static bool sDone = false;
-            if (gHostMovieEnded.load(std::memory_order_relaxed) && !sDone)
+            if (tol::state::hostMovieEnded.load(std::memory_order_relaxed) && !sDone)
             {
                 if (sCountdown > 0u)
                 {
@@ -13249,10 +12692,10 @@ namespace tol
         // TOL_TITLE_WAKE=1: FUN_00258F20 (the unit start's last step) sets manager+0x24=1, kicks the graphics
         // threads and then SleepThread()s. The stream service walk (FUN_00259848) refuses to process its entry
         // while manager+0x24 is 1, so the sleeper must be woken each frame - the reference's VBlank does it.
-        static const bool sTitleWake = std::getenv("TOL_TITLE_WAKE") != nullptr;
+        static const bool sTitleWake = tol::env::present("TOL_TITLE_WAKE");
         if (sTitleWake && runtime->Load32(rdram, ctx, 0x003B9A34u) == 1u)
         {
-            const int32_t sleeper = gBusySleeperTid.load(std::memory_order_relaxed);
+            const int32_t sleeper = tol::state::busySleeperTid.load(std::memory_order_relaxed);
             if (sleeper > 0)
             {
                 const int rc = runtime->eeScheduler().wakeupThread(sleeper, false);
@@ -13364,7 +12807,7 @@ namespace tol
         // is what makes FUN_00199938 set the stream flags. Without it the priority-8 waiter at 0x198C60
         // spins forever and starves the priority 16/18/99 threads, because the EE kernel schedules by
         // absolute priority (09-ps2tek "Thread Scheduler"). TOL_NO_STREAM_RELEASE=1 disables it.
-        if (std::getenv("TOL_NO_STREAM_RELEASE") != nullptr)
+        if (tol::env::present("TOL_NO_STREAM_RELEASE"))
             return;
         PS2Runtime::RecompiledFunction spin = runtime.lookupFunction(0x00198C48u);
         if (spin == nullptr)
@@ -13422,7 +12865,7 @@ namespace tol
 
     void installAdxLifecycleProbe(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_ADX") == nullptr)
+        if (!tol::env::present("TOL_TRACE_ADX"))
             return;
         const struct
         {
@@ -13493,7 +12936,7 @@ namespace tol
 
     void installCreateThreadProbe(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_CREATE") == nullptr)
+        if (!tol::env::present("TOL_TRACE_CREATE"))
             return;
         PS2Runtime::RecompiledFunction fn = runtime.lookupFunction(0x001144E0u);
         if (fn == nullptr)
@@ -13586,7 +13029,7 @@ namespace tol
 
     void installBootTrace(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_BOOT") == nullptr)
+        if (!tol::env::present("TOL_TRACE_BOOT"))
             return;
         const struct
         {
@@ -13645,9 +13088,9 @@ namespace tol
             // the display reads and the framebuffer the draws target can be compared byte for byte.
             // TOL_DUMP_VRAM_FRAMES=<n[,n...]> picks the frame numbers (default 150,400); the logo-card
             // window is around frames 1000..1500, which the default pair never reached.
-            if (const char *dumpPath = std::getenv("TOL_DUMP_VRAM"))
+            if (const char *dumpPath = tol::env::cstr("TOL_DUMP_VRAM"))
             {
-                static const char *const sVramFrames = std::getenv("TOL_DUMP_VRAM_FRAMES");
+                static const char *const sVramFrames = tol::env::cstr("TOL_DUMP_VRAM_FRAMES");
                 bool dumpNow = (gGsHistFrames == 150u || gGsHistFrames == 400u);
                 if (sVramFrames != nullptr)
                 {
@@ -13802,7 +13245,7 @@ namespace tol
                          static_cast<unsigned long long>(it->second.verts), it->second.fbp,
                          it->second.mixed ? " (mixed)" : "");
         }
-        if (std::getenv("TOL_TRACE_GSHIST_DETAIL") != nullptr)
+        if (tol::env::present("TOL_TRACE_GSHIST_DETAIL"))
         {
             uint32_t dumped = 0u;
             for (auto it = history.rbegin(); it != history.rend() && dumped < 48u; ++it, ++dumped)
@@ -13830,7 +13273,7 @@ namespace tol
 
     void installGsHistoryProbe(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_GSHIST") == nullptr && std::getenv("TOL_DUMP_VRAM") == nullptr)
+        if (!tol::env::present("TOL_TRACE_GSHIST") && !tol::env::present("TOL_DUMP_VRAM"))
             return;
         PS2Runtime::RecompiledFunction fn = runtime.lookupFunction(0x00139A20u);
         if (fn == nullptr)
@@ -13901,7 +13344,7 @@ namespace tol
     void criEndFunctionFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t semaphoreId = runtime->Load32(rdram, ctx, 0x00388D38u);
-        static const bool sEnv = std::getenv("TOL_TRACE_RPC") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_RPC");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && sCalls <= 20u)
@@ -13940,7 +13383,7 @@ namespace tol
         const uint32_t vtable = (obj >= 0x00100000u && obj < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, obj) : 0u;
         const uint32_t target =
             (vtable >= 0x00100000u && vtable < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, vtable + 0x18u) : 0u;
-        static const bool sEnv = std::getenv("TOL_TRACE_ORDER") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint32_t sCalls = 0u;
         ++sCalls;
         if (sEnv && (sCalls <= 8u || (sCalls % 500u) == 0u))
@@ -13964,1042 +13407,11 @@ namespace tol
         }
     }
 
-    // One-time bootstrap the movie update needs before 0x264AE8 can reach 0x267CA0: the reference picture
-    // slot block (when the parser has not filled it) and the host IPU stream. Safe to call every frame.
-    void moviePumpBootstrap(PS2Runtime &runtime, uint8_t *rdram, R5900Context *ctx)
-    {
-        // Resolve the movie object the first time. The reference path 0x265688/0x267580 is reached
-        // without going through 0x268570, so gMovieObj may still be 0: the movie object is the one
-        // whose +0x1C70 holds a valid player state.
-        if (gMovieObj < 0x00100000u || gMovieObj + 0x1C74u >= PS2_RAM_SIZE)
-        {
-            constexpr uint32_t kKnownMovieObject = 0x00B64A40u;
-            const uint32_t st = runtime.Load32(rdram, ctx, kKnownMovieObject + 0x1C70u);
-            if (st >= 0x00100000u && st + 0x200u < PS2_RAM_SIZE)
-            {
-                gMovieObj = kKnownMovieObject;
-                std::fprintf(stderr, "[pump-frame] resolved movie object 0x%08X state=0x%08X\n", gMovieObj, st);
-            }
-        }
-        if (gMovieObj < 0x00100000u || gMovieObj + 0x1C74u >= PS2_RAM_SIZE)
-            return;
-        const uint32_t state = runtime.Load32(rdram, ctx, gMovieObj + 0x1C70u);
-        if (state < 0x00100000u || state + 0x200u >= PS2_RAM_SIZE)
-            return;
-        if (std::getenv("TOL_HOLD_ACTIVE") != nullptr)
-            runtime.Store32(rdram, ctx, 0x003BB2C0u, 1u);
-        uint32_t picCount = runtime.Load32(rdram, ctx, state + 0x168u);
-        if (std::getenv("TOL_SLOT_COPY") != nullptr && picCount == 0u)
-        {
-            static bool sLoaded = false;
-            static uint8_t sBlock[0x1E0] = {};
-            static size_t sLen = 0u;
-            if (!sLoaded)
-            {
-                sLoaded = true;
-                const char *path = std::getenv("TOL_SLOT_FILE");
-                if (path == nullptr)
-                    path = "logs/ref_slots/movie_slots.bin";
-                std::ifstream f(path, std::ios::binary);
-                if (f)
-                {
-                    f.read(reinterpret_cast<char *>(sBlock), sizeof(sBlock));
-                    sLen = static_cast<size_t>(f.gcount());
-                }
-            }
-            if (sLen == sizeof(sBlock))
-            {
-                for (size_t i = 0u; i < sLen; ++i)
-                    runtime.Store8(rdram, ctx, state + 0x160u + static_cast<uint32_t>(i), sBlock[i]);
-                runtime.Store32(rdram, ctx, state + 0x16Cu + 0xDCu, 0u);
-                runtime.Store32(rdram, ctx, state + 0x16Cu + 0xDCu + 4u, 0u);
-                picCount = runtime.Load32(rdram, ctx, state + 0x168u);
-                std::fprintf(stderr, "[pump-frame] copied slots count=%u mode160=%u\n", picCount,
-                             runtime.Load32(rdram, ctx, state + 0x160u));
-            }
-        }
-        if (std::getenv("TOL_IPU_HOST_STREAM") != nullptr)
-        {
-            static bool sHost = false;
-            if (!sHost)
-            {
-                sHost = true;
-                const char *path = std::getenv("TOL_IPU_HOST_FILE");
-                if (path == nullptr)
-                    path = "data/CD/AFS/MOVIE.AFS";
-                unsigned long long off = 0x800ull;
-                if (const char *o = std::getenv("TOL_IPU_HOST_OFFSET"))
-                    off = std::strtoull(o, nullptr, 0);
-                unsigned long long len = 0ull;
-                if (const char *l = std::getenv("TOL_IPU_HOST_LENGTH"))
-                    len = std::strtoull(l, nullptr, 0);
-                ps2x::ipu::host_stream_open(path, off, len);
-                runtime.Store32(rdram, ctx, 0x1000B410u, 0x00926100u);
-                runtime.Store32(rdram, ctx, 0x1000B420u, 0x00004000u);
-                runtime.Store32(rdram, ctx, 0x1000B400u, 0x00000100u);
-                std::fprintf(stderr, "[pump-frame] host stream %s off=0x%llx\n", path, off);
-            }
-            // Keep feeding: when the previous chunk completed, start the next one. The host cursor
-            // continues, so the decoder sees one continuous bitstream in ring-sized pieces.
-            if (ps2x::ipu::host_stream_active() &&
-                (runtime.Load32(rdram, ctx, 0x1000B400u) & 0x00000100u) == 0u)
-            {
-                runtime.Store32(rdram, ctx, 0x1000B410u, 0x00926100u);
-                runtime.Store32(rdram, ctx, 0x1000B420u, 0x00004000u);
-                runtime.Store32(rdram, ctx, 0x1000B400u, 0x00000100u);
-            }
-        }
-    }
+// Opening-movie host playback and the guest movie pump moved to features/intro_movie.cpp.
+// The movie-stage probes and fixes above/below stay in this file.
 
-#ifdef TOL_HAS_SDLGPU
-    // TOL_HOST_MOVIE: decode the opening movie (MOVIE.AFS member 0) on the host and hand RGBA frames to the
-    // presenter (tol_host_movie::publish in sdlgpu_backend.cpp). The guest's CRI/Sofdec reader never runs in
-    // this port, so this is the reliable path. Decode only; the guest path is untouched.
-    namespace
-    {
-        // Dynamic FFmpeg. The prebuilt import libs do not resolve under lld-link in this target, so the player
-        // resolves the handful of av* entry points from the staged DLLs at runtime. The headers only provide
-        // types and constants; no FFmpeg symbol is referenced from this translation unit.
-        struct AvDyn
-        {
-            HMODULE avutil = nullptr;
-            HMODULE avcodec = nullptr;
-            HMODULE avformat = nullptr;
-            HMODULE swscale = nullptr;
-            decltype(&av_malloc) p_av_malloc = nullptr;
-            decltype(&av_frame_alloc) p_av_frame_alloc = nullptr;
-            decltype(&av_packet_alloc) p_av_packet_alloc = nullptr;
-            decltype(&av_packet_unref) p_av_packet_unref = nullptr;
-            decltype(&avformat_alloc_context) p_avformat_alloc_context = nullptr;
-            decltype(&avio_alloc_context) p_avio_alloc_context = nullptr;
-            decltype(&avformat_open_input) p_avformat_open_input = nullptr;
-            decltype(&avformat_find_stream_info) p_avformat_find_stream_info = nullptr;
-            decltype(&av_read_frame) p_av_read_frame = nullptr;
-            decltype(&avcodec_find_decoder) p_avcodec_find_decoder = nullptr;
-            decltype(&avcodec_alloc_context3) p_avcodec_alloc_context3 = nullptr;
-            decltype(&avcodec_parameters_to_context) p_avcodec_parameters_to_context = nullptr;
-            decltype(&avcodec_open2) p_avcodec_open2 = nullptr;
-            decltype(&avcodec_send_packet) p_avcodec_send_packet = nullptr;
-            decltype(&avcodec_receive_frame) p_avcodec_receive_frame = nullptr;
-            decltype(&sws_getContext) p_sws_getContext = nullptr;
-            decltype(&sws_scale) p_sws_scale = nullptr;
-            decltype(&sws_freeContext) p_sws_freeContext = nullptr;
-            bool ready = false;
-
-            bool load()
-            {
-                if (ready)
-                    return true;
-                // Load from the executable's own directory explicitly: tol is launched with a different
-                // working directory and the default search does not always include the app dir here.
-                char exePath[MAX_PATH] = {};
-                GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-                std::string exeDir(exePath);
-                const std::size_t slash = exeDir.find_last_of("\\/");
-                if (slash != std::string::npos)
-                    exeDir.resize(slash);
-                auto open = [&exeDir](const char *a, const char *b) -> HMODULE {
-                    const std::string pa = exeDir.empty() ? std::string(a) : exeDir + "\\" + a;
-                    HMODULE h = LoadLibraryA(pa.c_str());
-                    if (h == nullptr && b != nullptr)
-                    {
-                        const std::string pb = exeDir.empty() ? std::string(b) : exeDir + "\\" + b;
-                        h = LoadLibraryA(pb.c_str());
-                    }
-                    if (h == nullptr)
-                        std::fprintf(stderr, "[hostmovie] LoadLibrary %s failed err=%lu (exeDir '%s')\n", a,
-                                     static_cast<unsigned long>(GetLastError()), exeDir.c_str());
-                    return h;
-                };
-                avutil = open("avutil-59.dll", "avutil.dll");
-                avcodec = open("avcodec-61.dll", "avcodec.dll");
-                avformat = open("avformat-61.dll", "avformat.dll");
-                swscale = open("swscale-8.dll", "swscale.dll");
-                if (avutil == nullptr || avcodec == nullptr || avformat == nullptr || swscale == nullptr)
-                    return false;
-                auto get = [](HMODULE m, const char *n) -> void * {
-                    return m != nullptr ? reinterpret_cast<void *>(GetProcAddress(m, n)) : nullptr;
-                };
-                p_av_malloc = reinterpret_cast<decltype(p_av_malloc)>(get(avutil, "av_malloc"));
-                p_av_frame_alloc = reinterpret_cast<decltype(p_av_frame_alloc)>(get(avutil, "av_frame_alloc"));
-                p_av_packet_alloc = reinterpret_cast<decltype(p_av_packet_alloc)>(get(avcodec, "av_packet_alloc"));
-                p_av_packet_unref = reinterpret_cast<decltype(p_av_packet_unref)>(get(avcodec, "av_packet_unref"));
-                p_avformat_alloc_context = reinterpret_cast<decltype(p_avformat_alloc_context)>(
-                    get(avformat, "avformat_alloc_context"));
-                p_avio_alloc_context =
-                    reinterpret_cast<decltype(p_avio_alloc_context)>(get(avformat, "avio_alloc_context"));
-                p_avformat_open_input =
-                    reinterpret_cast<decltype(p_avformat_open_input)>(get(avformat, "avformat_open_input"));
-                p_avformat_find_stream_info = reinterpret_cast<decltype(p_avformat_find_stream_info)>(
-                    get(avformat, "avformat_find_stream_info"));
-                p_av_read_frame = reinterpret_cast<decltype(p_av_read_frame)>(get(avformat, "av_read_frame"));
-                p_avcodec_find_decoder =
-                    reinterpret_cast<decltype(p_avcodec_find_decoder)>(get(avcodec, "avcodec_find_decoder"));
-                p_avcodec_alloc_context3 = reinterpret_cast<decltype(p_avcodec_alloc_context3)>(
-                    get(avcodec, "avcodec_alloc_context3"));
-                p_avcodec_parameters_to_context = reinterpret_cast<decltype(p_avcodec_parameters_to_context)>(
-                    get(avcodec, "avcodec_parameters_to_context"));
-                p_avcodec_open2 = reinterpret_cast<decltype(p_avcodec_open2)>(get(avcodec, "avcodec_open2"));
-                p_avcodec_send_packet =
-                    reinterpret_cast<decltype(p_avcodec_send_packet)>(get(avcodec, "avcodec_send_packet"));
-                p_avcodec_receive_frame =
-                    reinterpret_cast<decltype(p_avcodec_receive_frame)>(get(avcodec, "avcodec_receive_frame"));
-                p_sws_getContext = reinterpret_cast<decltype(p_sws_getContext)>(get(swscale, "sws_getContext"));
-                p_sws_scale = reinterpret_cast<decltype(p_sws_scale)>(get(swscale, "sws_scale"));
-                p_sws_freeContext = reinterpret_cast<decltype(p_sws_freeContext)>(get(swscale, "sws_freeContext"));
-                ready = p_av_malloc && p_av_frame_alloc && p_av_packet_alloc && p_av_packet_unref &&
-                        p_avformat_alloc_context && p_avio_alloc_context && p_avformat_open_input &&
-                        p_avformat_find_stream_info && p_av_read_frame && p_avcodec_find_decoder &&
-                        p_avcodec_alloc_context3 && p_avcodec_parameters_to_context && p_avcodec_open2 &&
-                        p_avcodec_send_packet && p_avcodec_receive_frame && p_sws_getContext && p_sws_scale &&
-                        p_sws_freeContext;
-                if (!ready)
-                    std::fprintf(stderr,
-                                 "[hostmovie] proc load av_malloc=%d frame_alloc=%d open_input=%d "
-                                 "find_decoder=%d open2=%d sws_get=%d\n",
-                                 p_av_malloc != nullptr, p_av_frame_alloc != nullptr,
-                                 p_avformat_open_input != nullptr, p_avcodec_find_decoder != nullptr,
-                                 p_avcodec_open2 != nullptr, p_sws_getContext != nullptr);
-                return ready;
-            }
-        };
-        static AvDyn gAv;
-
-        struct HostMovieState
-        {
-            AVFormatContext *fmt = nullptr;
-            AVCodecContext *dec = nullptr;
-            SwsContext *sws = nullptr;
-            AVFrame *frame = nullptr;
-            AVPacket *packet = nullptr;
-            std::uint8_t *rgba = nullptr;
-            std::FILE *file = nullptr;
-            std::uint64_t base = 0u;
-            std::uint64_t size = 0u;
-            std::uint64_t pos = 0u;
-            int videoIndex = -1;
-            int rgbaW = 0;
-            int rgbaH = 0;
-            double fps = 30.0;
-            double durationSec = 0.0;
-            std::uint64_t framesDecoded = 0u;
-            std::uint64_t published = 0u;
-            bool open = false;
-            bool eof = false;
-            bool started = false;
-            bool cleared = false;
-        };
-
-        static std::uint32_t hostMovieLe32(const std::uint8_t *p)
-        {
-            return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
-                   (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
-        }
-
-        static int hostMovieRead(void *opaque, std::uint8_t *buf, int bufSize)
-        {
-            auto *s = static_cast<HostMovieState *>(opaque);
-            if (s->pos >= s->size)
-                return AVERROR_EOF;
-            const int n = static_cast<int>(
-                std::min<std::uint64_t>(static_cast<std::uint64_t>(bufSize), s->size - s->pos));
-            if (std::fseek(s->file, static_cast<long>(s->base + s->pos), SEEK_SET) != 0)
-                return AVERROR_EOF;
-            const std::size_t r = std::fread(buf, 1, static_cast<std::size_t>(n), s->file);
-            s->pos += r;
-            return static_cast<int>(r);
-        }
-
-        static std::int64_t hostMovieSeek(void *opaque, std::int64_t offset, int whence)
-        {
-            auto *s = static_cast<HostMovieState *>(opaque);
-            if (whence == AVSEEK_SIZE)
-                return static_cast<std::int64_t>(s->size);
-            std::int64_t np = 0;
-            if (whence == SEEK_SET)
-                np = offset;
-            else if (whence == SEEK_CUR)
-                np = static_cast<std::int64_t>(s->pos) + offset;
-            else if (whence == SEEK_END)
-                np = static_cast<std::int64_t>(s->size) + offset;
-            else
-                return -1;
-            if (np < 0)
-                np = 0;
-            if (static_cast<std::uint64_t>(np) > s->size)
-                np = static_cast<std::int64_t>(s->size);
-            s->pos = static_cast<std::uint64_t>(np);
-            return np;
-        }
-
-        static bool hostMovieOpen(HostMovieState &s)
-        {
-            const char *path = std::getenv("TOL_HOST_MOVIE_FILE");
-            if (path == nullptr || *path == '\0')
-                path = "data/CD/AFS/MOVIE.AFS";
-            s.file = std::fopen(path, "rb");
-            if (s.file == nullptr)
-            {
-                std::fprintf(stderr, "[hostmovie] cannot open %s\n", path);
-                return false;
-            }
-            std::uint8_t hdr[16] = {};
-            if (std::fread(hdr, 1, 16, s.file) != 16 || std::memcmp(hdr, "AFS\0", 4) != 0)
-            {
-                std::fprintf(stderr, "[hostmovie] %s is not an AFS archive\n", path);
-                return false;
-            }
-            s.base = hostMovieLe32(hdr + 8);   // member 0 offset
-            s.size = hostMovieLe32(hdr + 12);  // member 0 size
-            s.pos = 0;
-            std::fseek(s.file, 0, SEEK_SET);
-
-            if (!gAv.load())
-            {
-                std::fprintf(stderr, "[hostmovie] FFmpeg DLLs not found\n");
-                return false;
-            }
-            auto *iobuf = static_cast<unsigned char *>(gAv.p_av_malloc(1u << 15));
-            AVIOContext *avio = gAv.p_avio_alloc_context(iobuf, 1 << 15, 0, &s, hostMovieRead, nullptr, hostMovieSeek);
-            if (avio == nullptr)
-                return false;
-            s.fmt = gAv.p_avformat_alloc_context();
-            if (s.fmt == nullptr)
-                return false;
-            s.fmt->pb = avio;
-            s.fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
-            if (gAv.p_avformat_open_input(&s.fmt, nullptr, nullptr, nullptr) < 0)
-            {
-                std::fprintf(stderr, "[hostmovie] avformat_open_input failed\n");
-                return false;
-            }
-            if (gAv.p_avformat_find_stream_info(s.fmt, nullptr) < 0)
-                return false;
-            for (unsigned i = 0; i < s.fmt->nb_streams; ++i)
-            {
-                if (s.fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
-                {
-                    s.videoIndex = static_cast<int>(i);
-                    break;
-                }
-            }
-            if (s.videoIndex < 0)
-                return false;
-            AVStream *videoStream = s.fmt->streams[s.videoIndex];
-            {
-                const AVRational fr = videoStream->avg_frame_rate.num ? videoStream->avg_frame_rate
-                                                                     : videoStream->r_frame_rate;
-                const double f = av_q2d(fr);
-                if (f > 1.0 && f < 240.0)
-                    s.fps = f;
-            }
-            // Content duration, used to release the guest boot loop a couple of seconds before the film ends
-            // (the guest's own decoder reaches EOF slightly ahead of the wall-clock paced host decoder).
-            if (s.fmt->duration != AV_NOPTS_VALUE && s.fmt->duration > 0)
-                s.durationSec = static_cast<double>(s.fmt->duration) / static_cast<double>(AV_TIME_BASE);
-            else if (videoStream->duration != AV_NOPTS_VALUE && videoStream->duration > 0)
-                s.durationSec = static_cast<double>(videoStream->duration) * av_q2d(videoStream->time_base);
-            std::fprintf(stderr, "[hostmovie] duration=%.2fs fps=%.2f\n", s.durationSec, s.fps);
-            AVCodecParameters *par = videoStream->codecpar;
-            const AVCodec *codec = gAv.p_avcodec_find_decoder(par->codec_id);
-            if (codec == nullptr)
-                return false;
-            s.dec = gAv.p_avcodec_alloc_context3(codec);
-            if (s.dec == nullptr || gAv.p_avcodec_parameters_to_context(s.dec, par) < 0 ||
-                gAv.p_avcodec_open2(s.dec, codec, nullptr) < 0)
-                return false;
-            s.packet = gAv.p_av_packet_alloc();
-            s.frame = gAv.p_av_frame_alloc();
-            s.open = s.packet != nullptr && s.frame != nullptr;
-            std::fprintf(stderr, "[hostmovie] %s member0 off=0x%llX size=%llu codec=%s %dx%d\n", path,
-                         static_cast<unsigned long long>(s.base), static_cast<unsigned long long>(s.size),
-                         codec->name != nullptr ? codec->name : "?", par->width, par->height);
-            return s.open;
-        }
-
-        static void hostMoviePublishRgba(HostMovieState &s)
-        {
-            const int w = s.frame->width;
-            const int h = s.frame->height;
-            if (w <= 0 || h <= 0)
-                return;
-            if (s.sws == nullptr || s.rgbaW != w || s.rgbaH != h)
-            {
-                if (s.sws != nullptr)
-                    gAv.p_sws_freeContext(s.sws);
-                s.sws = gAv.p_sws_getContext(w, h, static_cast<AVPixelFormat>(s.frame->format), w, h,
-                                             AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
-                s.rgbaW = w;
-                s.rgbaH = h;
-                if (s.rgba == nullptr)
-                    s.rgba = static_cast<std::uint8_t *>(
-                        gAv.p_av_malloc(static_cast<std::size_t>(w) * h * 4u + 64u));
-            }
-            if (s.sws == nullptr || s.rgba == nullptr)
-                return;
-            std::uint8_t *dst[4] = {s.rgba, nullptr, nullptr, nullptr};
-            int dstStride[4] = {w * 4, 0, 0, 0};
-            gAv.p_sws_scale(s.sws, s.frame->data, s.frame->linesize, 0, h, dst, dstStride);
-            tol_host_movie::publish(s.rgba, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
-            ++s.published;
-            gHostMovieActive.store(true, std::memory_order_relaxed);
-        }
-
-        static bool hostMovieDecodeOne(HostMovieState &s)
-        {
-            for (;;)
-            {
-                const int ret = gAv.p_avcodec_receive_frame(s.dec, s.frame);
-                if (ret == 0)
-                {
-                    hostMoviePublishRgba(s);
-                    return true;
-                }
-                if (ret == AVERROR(EAGAIN))
-                {
-                    if (gAv.p_av_read_frame(s.fmt, s.packet) < 0)
-                    {
-                        s.eof = true;
-                        return false;
-                    }
-                    if (s.packet->stream_index == s.videoIndex)
-                        gAv.p_avcodec_send_packet(s.dec, s.packet);
-                    gAv.p_av_packet_unref(s.packet);
-                    continue;
-                }
-                s.eof = true;
-                return false;
-            }
-        }
-
-        // Wall-clock decode worker: advances the film to the frame that should be on screen now, independent
-        // of the guest VBlank rate (which runs at the emulation speed). Publishes into the backend's buffer;
-        // the runtime present hook then shows it every loop iteration.
-        static void hostMovieWorker()
-        {
-            HostMovieState s;
-            std::chrono::steady_clock::time_point start{};
-            for (;;)
-            {
-                if (!s.started)
-                {
-                    // Start where the game's own opening movie starts: right after the three logo cards, when
-                    // the movie-phase loader node is built. MOVIE.MBS is opened much earlier (during boot), so
-                    // using it would cover the cards. TOL_HOST_MOVIE_NOW=1 starts immediately (test), and
-                    // TOL_HOST_MOVIE_EARLY=1 restores the old MOVIE.MBS-open trigger.
-                    static const bool sNow = std::getenv("TOL_HOST_MOVIE_NOW") != nullptr;
-                    static const bool sEarly = std::getenv("TOL_HOST_MOVIE_EARLY") != nullptr;
-                    const bool ready = sNow || (sEarly ? gHostMovieRequested.load(std::memory_order_relaxed)
-                                                       : gMovieLoaderBuilt.load(std::memory_order_relaxed));
-                    if (!ready)
-                    {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(16));
-                        continue;
-                    }
-                    // Let the guest draw its own "NOW LOADING" screen first: it appears as the movie loader takes
-                    // over, right after the logo cards. TOL_BOOT_LOADING_MS overrides the hold (0 = start at once).
-                    if (!sNow)
-                    {
-                        static const auto sLoadHold = std::chrono::milliseconds([] {
-                            const char *value = std::getenv("TOL_BOOT_LOADING_MS");
-                            const int parsed = value != nullptr ? std::atoi(value) : -1;
-                            return parsed >= 0 ? parsed : 6000;
-                        }());
-                        static std::chrono::steady_clock::time_point sHoldUntil{};
-                        const auto now = std::chrono::steady_clock::now();
-                        if (sHoldUntil.time_since_epoch().count() == 0)
-                            sHoldUntil = now + sLoadHold;
-                        if (now < sHoldUntil)
-                        {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(16));
-                            continue;
-                        }
-                    }
-                    if (!hostMovieOpen(s))
-                    {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                        continue;
-                    }
-                    s.started = true;
-                    start = std::chrono::steady_clock::now();
-                    std::fprintf(stderr, "[hostmovie] decode worker started (fps=%.2f)\n", s.fps);
-                }
-                const double rawElapsed =
-                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-                static const double sSpeed = [] {
-                    const char *value = std::getenv("TOL_HOST_MOVIE_SPEED");
-                    const double parsed = value != nullptr ? std::atof(value) : 1.0;
-                    return parsed > 0.0 ? parsed : 1.0;
-                }();
-                const double elapsed = rawElapsed * sSpeed;
-                const std::uint64_t target = static_cast<std::uint64_t>(elapsed * s.fps);
-                // Release the guest boot loop before the film's last moment: the guest's own CRI decoder reaches
-                // EOF a fraction of a second ahead of the wall-clock paced host decoder, and that is exactly when
-                // it re-enters the unit-1 node (measured: [cardinit] mode=1 at t=106.46s, host EOF right after).
-                if (s.durationSec > 1.0 && elapsed >= s.durationSec - 2.0)
-                    gHostMovieEnded.store(true, std::memory_order_relaxed);
-                // Once a second: content time vs wall clock, and how many frames were published. The publish
-                // rate is the film's real update rate; decoding ahead of the target stops at the wall clock.
-                static auto sLastLog = std::chrono::steady_clock::now();
-                {
-                    const auto now2 = std::chrono::steady_clock::now();
-                    if (std::chrono::duration<double>(now2 - sLastLog).count() >= 1.0)
-                    {
-                        sLastLog = now2;
-                        std::fprintf(stderr,
-                                     "[hostmovie] t=%.2fs target=%llu decoded=%llu published=%llu active=%d\n",
-                                     elapsed, static_cast<unsigned long long>(target),
-                                     static_cast<unsigned long long>(s.framesDecoded),
-                                     static_cast<unsigned long long>(s.published),
-                                     gHostMovieActive.load(std::memory_order_relaxed) ? 1 : 0);
-                        if (std::getenv("TOL_TRACE_MOVIE_CLOCK") != nullptr)
-                        {
-                            uint64_t guestVblank = 0u;
-                            if (gTolRuntimeInstance != nullptr)
-                            {
-                                guestVblank = gTolRuntimeInstance->memory().gs().vsyncTick.load(
-                                    std::memory_order_relaxed);
-                            }
-                            std::fprintf(stderr,
-                                         "[movieclock] wall=%.2f content=%.2f guestVblank=%llu "
-                                         "ipuCmds=%llu framesDecoded=%llu active=%d\n",
-                                         rawElapsed, elapsed, static_cast<unsigned long long>(guestVblank),
-                                         static_cast<unsigned long long>(ps2x::ipu::command_count()),
-                                         static_cast<unsigned long long>(s.framesDecoded),
-                                         gHostMovieActive.load(std::memory_order_relaxed) ? 1 : 0);
-                        }
-                    }
-                }
-                int budget = 240;
-                while (!s.eof && s.framesDecoded < target && budget-- > 0)
-                {
-                    if (!hostMovieDecodeOne(s))
-                        break;
-                    ++s.framesDecoded;
-                }
-                if (s.eof)
-                {
-                    if (!s.cleared)
-                    {
-                        s.cleared = true;
-                        tol_host_movie::clear();
-                        gHostMovieActive.store(false, std::memory_order_relaxed);
-                        gHostMovieEnded.store(true, std::memory_order_relaxed);
-                        gHostMovieCleared.store(true, std::memory_order_relaxed);
-                        std::fprintf(stderr, "[hostmovie] end of movie; returning to the guest renderer\n");
-                    }
-                    return;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(8));
-            }
-        }
-
-        // Predicate the runtime's present loop calls while TOL_HOST_MOVIE is playing.
-        static bool hostMovieActiveFn()
-        {
-            return gHostMovieActive.load(std::memory_order_relaxed);
-        }
-
-        // Runtime presenter hook: draw the newest host frame through the backend's movie path (no guest GS
-        // state), so guest VU1/GS work cannot stall playback. Returns false when no frame is buffered yet.
-        static bool hostMoviePresentFn()
-        {
-            if (!gHostMovieActive.load(std::memory_order_relaxed))
-                return false;
-            try
-            {
-                return tol_host_movie::present();
-            }
-            catch (...)
-            {
-                return false;
-            }
-        }
-
-        // Starts the wall-clock decode worker once. Called from install and from the per-VBlank hook.
-        static void hostMovieTick()
-        {
-            static bool sThreadStarted = false;
-            if (sThreadStarted || !hostMovieEnabled())
-                return;
-            sThreadStarted = true;
-            // Let the runtime present at host rate while the film is on screen.
-            g_tolHostMovieActiveFn = &hostMovieActiveFn;
-            g_tolHostMoviePresentFn = &hostMoviePresentFn;
-            std::thread(hostMovieWorker).detach();
-        }
-    } // namespace
-#endif // TOL_HAS_SDLGPU
-
-    // TOL_MOVIE_PUMP_FRAME: drive the movie update 0x264AE8 from the scheduler's per-VBlank hook instead
-    // of the 0x204ED0 wait node (which only runs once). TOL_MOVIE_NODE_FRAME additionally dispatches the
-    // reference movie-phase node itself (0x206310(a0=0x63D890), vtable 0x3D47D0 slot +0xC) every frame,
-    // which is what the reference scene loop does.
-    void installMovieFramePump(PS2Runtime &runtime)
-    {
-        const bool moviePump = std::getenv("TOL_MOVIE_PUMP_FRAME") != nullptr;
-        const bool appPump = std::getenv("TOL_APP_PUMP_FRAME") != nullptr;
-        const bool hostMovie = hostMovieEnabled();
-        if (!moviePump && !appPump && !hostMovie)
-            return;
-        const bool nodeEveryFrame = std::getenv("TOL_MOVIE_NODE_FRAME") != nullptr;
-        static uint32_t sNodeFrame = 0u;
-        static uint32_t sNodeCalls = 0u;
-        static uint32_t sAppFrames = 0u;
-        runtime.eeScheduler().setHostFrameCallback([&runtime, nodeEveryFrame, moviePump, appPump]() {
-            uint8_t *rdram = runtime.memory().getRDRAM();
-            R5900Context *ctx = &runtime.cpu();
-#ifdef TOL_HAS_SDLGPU
-            // TOL_HOST_MOVIE: decode/present the opening movie every VBlank, even while the guest is busy.
-            hostMovieTick();
-#endif
-            if (moviePump)
-                moviePumpBootstrap(runtime, rdram, ctx);
-            const uint32_t pc = ctx->pc;
-            const bool guestBusy = (pc >= 0x0012A000u && pc < 0x00134000u) ||
-                                   (pc >= 0x001B0000u && pc < 0x001C0000u) ||
-                                   (pc >= 0x0024C000u && pc < 0x00280000u) ||
-                                   (pc >= 0x00300000u && pc < 0x00310000u);
-            if (guestBusy)
-                return;
-            // TOL_APP_PUMP_FRAME: the guest's vblank event stubs (types 5/6 -> 0x1B7870/0x1B7888 ->
-            // FUN_00259780) only fire twice in the port, so the app task loop (and with it the movie
-            // subsystem update) stops. Queue the same entry the event would call, every 4th VBlank, and
-            // never while the app code itself is on the PC.
-            if (appPump)
-            {
-                const bool inApp = (pc >= 0x00259000u && pc < 0x0025A000u) ||
-                                   (pc >= 0x00268000u && pc < 0x00269000u);
-                if (!inApp && (++sAppFrames % 4u) == 0u)
-                {
-                    GuestInvocation app{};
-                    app.kind = GuestInvocationKind::Interrupt;
-                    app.context = *ctx;
-                    app.context.pc = 0x00259780u;
-                    SET_GPR_U32(&app.context, 4, 0x00B64A40u);
-                    SET_GPR_U32(&app.context, 29, 0u);
-                    SET_GPR_U32(&app.context, 31, 0u);
-                    runtime.eeScheduler().queueInvocation(std::move(app));
-                    static uint32_t sAppCalls = 0u;
-                    if ((++sAppCalls % 50u) == 0u)
-                        std::fprintf(stderr, "[appstate] app-loop pump #%u (pc=0x%08X)\n", sAppCalls, pc);
-                    return;
-                }
-            }
-            if (!moviePump)
-                return;
-            // Do not stack another update while the decoder is making progress: 0x12C2D8 runs a deep
-            // call and each queued invocation adds a frame to the EE invocation stack. Only refill after
-            // the IPU command counter has been still for a few frames (chunk finished).
-            {
-                static uint64_t sLastCmds = 0u;
-                static uint32_t sIdleFrames = 0u;
-                const uint64_t cmds = ps2x::ipu::command_count();
-                if (cmds != sLastCmds)
-                {
-                    sLastCmds = cmds;
-                    sIdleFrames = 0u;
-                    return;
-                }
-                if (++sIdleFrames < 20u)
-                    return;
-                sIdleFrames = 0u;
-            }
-            if (nodeEveryFrame && gMovieLoaderBuilt)
-            {
-                // Alternate: reference movie node on even slots, movie update 0x264AE8 on odd ones.
-                if ((++sNodeFrame & 1u) != 0u)
-                {
-                    GuestInvocation node{};
-                    node.kind = GuestInvocationKind::Interrupt;
-                    node.context = *ctx;
-                    node.context.pc = 0x00206310u;
-                    SET_GPR_U32(&node.context, 4, 0x0063D890u);
-                    SET_GPR_U32(&node.context, 29, 0u);
-                    SET_GPR_U32(&node.context, 31, 0u);
-                    runtime.eeScheduler().queueInvocation(std::move(node));
-                    if ((++sNodeCalls % 50u) == 0u)
-                        std::fprintf(stderr, "[movie] node-frame dispatch #%u (pc=0x%08X)\n", sNodeCalls, pc);
-                    return;
-                }
-            }
-            if (gMovieObj < 0x00100000u || gMovieObj + 0x1C74u >= PS2_RAM_SIZE)
-                return;
-            static uint32_t sFrame = 0u;
-            if (((++sFrame) & 1u) == 0u)
-                return;
-            GuestInvocation mv{};
-            mv.kind = GuestInvocationKind::Interrupt;
-            mv.context = *ctx;
-            mv.context.pc = 0x00264AE8u;
-            SET_GPR_U32(&mv.context, 4, gMovieObj);
-            SET_GPR_U32(&mv.context, 29, 0u);
-            SET_GPR_U32(&mv.context, 31, 0u);
-            runtime.eeScheduler().queueInvocation(std::move(mv));
-        });
-#ifdef TOL_HAS_SDLGPU
-        // TOL_HOST_MOVIE: start the wall-clock decode worker right away, so playback is not gated on the
-        // guest VBlank rate (which is ~1/s during boot).
-        if (hostMovie)
-            hostMovieTick();
-#endif
-        std::fprintf(stderr, "[movie] per-frame pump installed (node=%d)\n", nodeEveryFrame ? 1 : 0);
-    }
-
-    // -----------------------------------------------------------------------------------------------
-    // CARD INIT FIX (on by default, TOL_CARD_INIT_FIX=0 disables): the startup card node never runs its
-    // vtable slot-8 init (FUN_00204200) in the port, so node+0x18 -- the buffer the card's compressed
-    // data is decompressed into -- stays 0 and FUN_001f8530 decompresses to address 0x10. The reference
-    // runs it from the entity walker (FUN_00151e90 -> *(tcb+0x1b0) -> slot 8) just before the slot-0xC
-    // entry. Restoring the destination the reference uses lets the guest decompress its own card packet,
-    // which is what writes TEX0_2 = PSMT8 512x512 (0x20074E0665323A80) and draws the panel. The heap
-    // layout is identical between the two sides (descriptor/object addresses match), so the reference's
-    // destination is valid here; measured: the packet lands byte-for-byte and the texture is 100% visible.
-    PS2Runtime::RecompiledFunction gCardEntryPrev = nullptr;
-    uint32_t gCardInitFixes = 0u;
-    constexpr uint32_t kCardEntryPc = 0x00204240u;
-    constexpr uint32_t kCardDataDest = 0x014E29E0u;
-
-    void installCardInitFix(PS2Runtime &runtime)
-    {
-        const char *fixEnv = std::getenv("TOL_CARD_INIT_FIX");
-        if (fixEnv != nullptr && fixEnv[0] == '0' && fixEnv[1] == '\0')
-            return;
-        PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(kCardEntryPc);
-        if (prev == nullptr)
-        {
-            std::fprintf(stderr, "[cardinit] 0x%08X missing from the function table\n", kCardEntryPc);
-            return;
-        }
-        gCardEntryPrev = prev;
-        runtime.replaceFunction(kCardEntryPc, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-            const uint32_t node = GPR_U32(ctx, 4);
-            if (node >= 0x00100000u && node + 0x1Cu < PS2_RAM_SIZE)
-            {
-                if (runtime->Load32(rdram, ctx, node + 0x18u) == 0u)
-                {
-                    runtime->Store32(rdram, ctx, node + 0x18u, kCardDataDest);
-                    if (++gCardInitFixes <= 8u)
-                    {
-                        // Boot-loader bookkeeping: the real loader object/state address is captured by
-                        // loaderLoopProbe (FUN_00204690's own argument); 0x63E3D0 is the app job.
-                        const uint32_t stateAddr = gLoaderStateAddr.load(std::memory_order_relaxed);
-                        const uint32_t loaderState = stateAddr != 0u ? runtime->Load32(rdram, ctx, stateAddr) : 0u;
-                        const uint32_t appBusy = runtime->Load8(rdram, ctx, 0x0063E3D0u + 0x08u);
-                        std::fprintf(stderr,
-                                     "[cardinit] node=0x%08X mode=%u dest 0 -> 0x%08X stateAddr=0x%08X "
-                                     "loaderState=%u appBusy=%u\n",
-                                     node, runtime->Load32(rdram, ctx, node + 0x14u), kCardDataDest, stateAddr,
-                                     loaderState, static_cast<unsigned>(appBusy));
-                    }
-                }
-            }
-            if (gCardEntryPrev != nullptr)
-                gCardEntryPrev(rdram, ctx, runtime);
-        });
-        std::fprintf(stderr, "[cardinit] card entry wrapper installed (TOL_CARD_INIT_FIX)\n");
-    }
-
-    // -----------------------------------------------------------------------------------------------
-    // CARD SPRITE SOURCE PROBE (TOL_TRACE_CARDSPR=1) - diagnostic only.
-    //
-    // The startup panel is drawn by the sprite quad routine FUN_00239d00 (sprite vtable [0x3d4ca0]+0x14),
-    // which builds its packet from the *sprite* object: +0x14/+0x16 (top-left), +0x18/+0x1a (size),
-    // +0x1c..+0x1f (RGBA) and +0x20 (texture object). The card node is 0x0063D890: +0x20 is the entity
-    // (opacity at +0x5C, scale at +0x50..+0x5C) and +0x24 is the sprite. FUN_001ec150 (entity draw) reads
-    // the VU0 macro colour register VF8, multiplies it by entity+0x50..+0x5C, calls the sprite draw, then
-    // restores VF8 - so the drawn alpha is sprite_rgba.a * VF8.a. This probe prints both sides at the
-    // draw, which says whether the stale 0x20/left pose is baked in the sprite fields or arrives in VF8.
-    PS2Runtime::RecompiledFunction gCardSprPrev = nullptr;
-    PS2Runtime::RecompiledFunction gCardEntDrawPrev = nullptr;
-    uint32_t gCardSprLogs = 0u;
-    uint32_t gCardEntDrawLogs = 0u;
-
-    void cardSpriteProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        static const bool sEnv = std::getenv("TOL_TRACE_CARDSPR") != nullptr;
-        if (sEnv && gCardSprLogs < 120u)
-        {
-            const uint32_t sprite = GPR_U32(ctx, 4);
-            const uint32_t nodeSprite = runtime->Load32(rdram, ctx, 0x0063D890u + 0x24u);
-            if (sprite == nodeSprite)
-            {
-                ++gCardSprLogs;
-                const auto readF32 = [&](uint32_t address) {
-                    const uint32_t bits = runtime->Load32(rdram, ctx, address);
-                    float value = 0.0f;
-                    std::memcpy(&value, &bits, 4u);
-                    return value;
-                };
-                const uint32_t entity = runtime->Load32(rdram, ctx, 0x0063D890u + 0x20u);
-                alignas(16) float vf8[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                std::memcpy(vf8, &ctx->vu0_vf[8], 16u);
-                const uint32_t gfxCtx = runtime->Load32(rdram, ctx, GPR_U32(ctx, 28) + 0xFFFF85FCu);
-                const uint32_t loader = gfxCtx >= 0x70000000u && gfxCtx < 0x70004000u
-                                            ? runtime->Load32(rdram, ctx, gfxCtx + 0x1248u)
-                                            : 0u;
-                const uint32_t transform = gfxCtx >= 0x70000000u && gfxCtx < 0x70004000u
-                                               ? runtime->Load32(rdram, ctx, gfxCtx + 0x124Cu)
-                                               : 0u;
-                const uint8_t *vu0 = runtime->memory().getVU0Data();
-                uint32_t q0[4] = {}, q3[4] = {}, q7[4] = {}, q8[4] = {};
-                if (vu0 != nullptr)
-                {
-                    std::memcpy(q0, vu0 + 0x00u, 16u);
-                    std::memcpy(q3, vu0 + 0x30u, 16u);
-                    std::memcpy(q7, vu0 + 0x70u, 16u);
-                    std::memcpy(q8, vu0 + 0x80u, 16u);
-                }
-                std::fprintf(stderr,
-                             "[cardspr] #%u spr=0x%08X xywh=%d,%d,%d,%d rgba=%u,%u,%u,%u tex=0x%08X "
-                             "u=%u,%u,%u,%u | ent=0x%08X pos=(%.2f,%.2f,%.2f,%.2f) "
-                             "scale=(%.3f,%.3f,%.3f) op=%.3f | gfx=0x%08X loader=0x%08X xform=0x%08X | "
-                             "q0=%08X,%08X,%08X,%08X q3=%08X,%08X,%08X,%08X q7=%08X,%08X,%08X,%08X "
-                             "q8=%08X,%08X,%08X,%08X\n",
-                             gCardSprLogs, sprite,
-                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x14u)),
-                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x16u)),
-                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x18u)),
-                             static_cast<int32_t>(runtime->Load16(rdram, ctx, sprite + 0x1au)),
-                             runtime->Load8(rdram, ctx, sprite + 0x1cu), runtime->Load8(rdram, ctx, sprite + 0x1du),
-                             runtime->Load8(rdram, ctx, sprite + 0x1eu), runtime->Load8(rdram, ctx, sprite + 0x1fu),
-                             runtime->Load32(rdram, ctx, sprite + 0x20u),
-                             runtime->Load32(rdram, ctx, sprite + 0x24u), runtime->Load32(rdram, ctx, sprite + 0x28u),
-                             runtime->Load32(rdram, ctx, sprite + 0x2cu), runtime->Load32(rdram, ctx, sprite + 0x30u),
-                             entity,
-                             readF32(entity + 0x40u), readF32(entity + 0x44u), readF32(entity + 0x48u),
-                             readF32(entity + 0x4cu), readF32(entity + 0x50u), readF32(entity + 0x54u),
-                             readF32(entity + 0x58u), readF32(entity + 0x5cu),
-                             gfxCtx, loader, transform,
-                             q0[0], q0[1], q0[2], q0[3], q3[0], q3[1], q3[2], q3[3],
-                             q7[0], q7[1], q7[2], q7[3], q8[0], q8[1], q8[2], q8[3]);
-                (void)vf8;
-            }
-        }
-        if (gCardSprPrev != nullptr)
-            gCardSprPrev(rdram, ctx, runtime);
-    }
-
-    void cardEntityDrawProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        static const bool sEnv = std::getenv("TOL_TRACE_CARDSPR") != nullptr;
-        if (sEnv && gCardEntDrawLogs < 120u)
-        {
-            const uint32_t entity = GPR_U32(ctx, 4);
-            const uint32_t nodeEntity = runtime->Load32(rdram, ctx, 0x0063D890u + 0x20u);
-            if (entity == nodeEntity)
-            {
-                ++gCardEntDrawLogs;
-                const auto readF32 = [&](uint32_t address) {
-                    const uint32_t bits = runtime->Load32(rdram, ctx, address);
-                    float value = 0.0f;
-                    std::memcpy(&value, &bits, 4u);
-                    return value;
-                };
-                alignas(16) float vf8[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                std::memcpy(vf8, &ctx->vu0_vf[8], 16u);
-                std::fprintf(stderr,
-                             "[cardent] #%u ent=0x%08X pos=(%.2f,%.2f,%.2f,%.2f) scale=(%.3f,%.3f,%.3f) "
-                             "op=%.3f flags=0x%04X | vf8=(%.3f,%.3f,%.3f,%.3f) sprite=0x%08X\n",
-                             gCardEntDrawLogs, entity, readF32(entity + 0x40u), readF32(entity + 0x44u),
-                             readF32(entity + 0x48u), readF32(entity + 0x4cu), readF32(entity + 0x50u),
-                             readF32(entity + 0x54u), readF32(entity + 0x58u), readF32(entity + 0x5cu),
-                             runtime->Load16(rdram, ctx, entity + 0x6eu),
-                             vf8[0], vf8[1], vf8[2], vf8[3],
-                             runtime->Load32(rdram, ctx, entity + 0x68u));
-                if ((gCardEntDrawLogs <= 4u) || (gCardEntDrawLogs % 10u) == 0u)
-                {
-                    std::fprintf(stderr, "[cardmtx] #%u", gCardEntDrawLogs);
-                    for (uint32_t offset = 0x10u; offset < 0x50u; offset += 4u)
-                        std::fprintf(stderr, " %g", readF32(entity + offset));
-                    std::fprintf(stderr, " | node:");
-                    for (uint32_t offset = 0x00u; offset < 0x40u; offset += 4u)
-                        std::fprintf(stderr, " %08X", runtime->Load32(rdram, ctx, 0x0063D890u + offset));
-                    std::fprintf(stderr, "\n");
-                }
-            }
-        }
-        if (gCardEntDrawPrev != nullptr)
-            gCardEntDrawPrev(rdram, ctx, runtime);
-    }
-
-    void installCardSpriteProbe(PS2Runtime &runtime)
-    {
-        if (std::getenv("TOL_TRACE_CARDSPR") == nullptr)
-            return;
-        PS2Runtime::RecompiledFunction spr = runtime.lookupFunction(0x00239D00u);
-        if (spr != nullptr)
-        {
-            gCardSprPrev = spr;
-            runtime.replaceFunction(0x00239D00u, &cardSpriteProbe);
-            std::fprintf(stderr, "[cardspr] probe installed on 0x00239D00\n");
-        }
-        PS2Runtime::RecompiledFunction ent = runtime.lookupFunction(0x001EC150u);
-        if (ent != nullptr)
-        {
-            gCardEntDrawPrev = ent;
-            runtime.replaceFunction(0x001EC150u, &cardEntityDrawProbe);
-            std::fprintf(stderr, "[cardspr] probe installed on 0x001EC150\n");
-        }
-    }
-
-    // TITLE ENTITY/SPRITE PROBE (TOL_TRACE_TITLEENT=1) - diagnostic only.
-    // Post-film the loader node builds the title from four 2D wrapper objects (FUN_00305050) whose entities
-    // are drawn through the same renderer path as the startup cards: entity draw FUN_001EC150 and sprite
-    // quad builder FUN_00239D00. Log which entities/sprites are submitted after the film and what texture
-    // object they carry, to separate "never submitted" from "submitted, texture/state wrong".
-    PS2Runtime::RecompiledFunction gTitleEntPrev = nullptr;
-    PS2Runtime::RecompiledFunction gTitleSprPrev = nullptr;
-    uint32_t gTitleEntLogs = 0u;
-    uint32_t gTitleSprLogs = 0u;
-
-    uint32_t gTitleEntSeen[96] = {};
-    uint32_t gTitleSprSeen[128] = {};
-    uint32_t gTitleEntSeenCount = 0u;
-    uint32_t gTitleSprSeenCount = 0u;
-
-    void titleEntityDrawProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        static const bool env = std::getenv("TOL_TRACE_TITLEENT") != nullptr;
-        if (env && gHostMovieEnded.load(std::memory_order_relaxed) && gTitleEntSeenCount < 96u)
-        {
-            const uint32_t ent = GPR_U32(ctx, 4);
-            if (ent >= 0x00100000u && ent + 0x80u < PS2_RAM_SIZE)
-            {
-                bool seen = false;
-                for (uint32_t i = 0u; i < gTitleEntSeenCount; ++i)
-                    seen = seen || (gTitleEntSeen[i] == ent);
-                if (!seen)
-                {
-                    gTitleEntSeen[gTitleEntSeenCount] = ent;
-                    ++gTitleEntSeenCount;
-                    const uint32_t sprite = runtime->Load32(rdram, ctx, ent + 0x68u);
-                    std::fprintf(stderr,
-                                 "[titleent] #%u ent=0x%08X sprite=0x%08X flags=0x%04X pos=(%08X,%08X,%08X,%08X) "
-                                 "scale=(%08X,%08X,%08X) op=%08X\n",
-                                 gTitleEntSeenCount, ent, sprite, runtime->Load16(rdram, ctx, ent + 0x6eu),
-                                 runtime->Load32(rdram, ctx, ent + 0x40u), runtime->Load32(rdram, ctx, ent + 0x44u),
-                                 runtime->Load32(rdram, ctx, ent + 0x48u), runtime->Load32(rdram, ctx, ent + 0x4cu),
-                                 runtime->Load32(rdram, ctx, ent + 0x50u), runtime->Load32(rdram, ctx, ent + 0x54u),
-                                 runtime->Load32(rdram, ctx, ent + 0x58u), runtime->Load32(rdram, ctx, ent + 0x5cu));
-                    std::fprintf(stderr, "[titleent]   mtx:");
-                    for (uint32_t off = 0x10u; off < 0x40u; off += 4u)
-                        std::fprintf(stderr, " %08X", runtime->Load32(rdram, ctx, ent + off));
-                    std::fprintf(stderr, " | vt0=%08X\n", runtime->Load32(rdram, ctx, sprite));
-                }
-            }
-        }
-        if (gTitleEntPrev != nullptr)
-            gTitleEntPrev(rdram, ctx, runtime);
-    }
-
-    uint32_t gTitleSprCalls = 0u;
-
-    void titleSpriteProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        static const bool env = std::getenv("TOL_TRACE_TITLEENT") != nullptr;
-        if (env && gHostMovieEnded.load(std::memory_order_relaxed))
-        {
-            const uint32_t spr = GPR_U32(ctx, 4);
-            if (spr >= 0x00100000u && spr + 0x40u < PS2_RAM_SIZE)
-            {
-                if (gTitleSprCalls < 80u)
-                {
-                    ++gTitleSprCalls;
-                    const uint32_t gfxCtx = runtime->Load32(rdram, ctx, GPR_U32(ctx, 28) + 0xFFFF85FCu);
-                    const uint8_t *const sp = ps2GetScratchpadHostPtr();
-                    uint32_t loader = 0u, xform = 0u, bufIdx = 0u, vcount = 0u, vtotal = 0u, tail = 0u;
-                    uint32_t texDesc = 0u, prim = 0u;
-                    if (sp != nullptr && gfxCtx >= 0x70000000u && gfxCtx < 0x70004000u)
-                    {
-                        const uint32_t base = gfxCtx & 0x3FFFu;
-                        auto rd = [&](uint32_t off) {
-                            uint32_t v = 0u;
-                            std::memcpy(&v, sp + ((base + off) & 0x3FFFu), 4u);
-                            return v;
-                        };
-                        loader = rd(0x1248u);
-                        xform = rd(0x124Cu);
-                        bufIdx = rd(0x1250u);
-                        vcount = rd(0x1254u);
-                        vtotal = rd(0x1258u);
-                        tail = rd(0x125Cu);
-                        texDesc = rd(0x12E0u);
-                        prim = rd(0x12FCu);
-                    }
-                    const uint32_t tex = runtime->Load32(rdram, ctx, spr + 0x20u);
-                    uint32_t q0[4] = {}, q3[4] = {}, q8[4] = {};
-                    if (const uint8_t *vu0 = runtime->memory().getVU0Data())
-                    {
-                        std::memcpy(q0, vu0 + 0x00u, 16u);
-                        std::memcpy(q3, vu0 + 0x30u, 16u);
-                        std::memcpy(q8, vu0 + 0x80u, 16u);
-                    }
-                    std::fprintf(stderr,
-                                 "[titlespr] call#%u spr=0x%08X xywh=%d,%d,%d,%d rgba=%u,%u,%u,%u tex=0x%08X "
-                                 "uv=%u,%u,%u,%u | gfx=0x%08X loader=%08X xform=%08X buf=%u vcnt=%u vtot=%u "
-                                 "tail=%u prim=%08X texDesc=%08X | q0=%08X,%08X,%08X,%08X q3=%08X,%08X,%08X,%08X "
-                                 "q8=%08X,%08X,%08X,%08X\n",
-                                 gTitleSprCalls, spr,
-                                 static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x14u)),
-                                 static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x16u)),
-                                 static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x18u)),
-                                 static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x1au)),
-                                 runtime->Load8(rdram, ctx, spr + 0x1cu), runtime->Load8(rdram, ctx, spr + 0x1du),
-                                 runtime->Load8(rdram, ctx, spr + 0x1eu), runtime->Load8(rdram, ctx, spr + 0x1fu), tex,
-                                 runtime->Load32(rdram, ctx, spr + 0x24u), runtime->Load32(rdram, ctx, spr + 0x28u),
-                                 runtime->Load32(rdram, ctx, spr + 0x2cu), runtime->Load32(rdram, ctx, spr + 0x30u),
-                                 gfxCtx, loader, xform, bufIdx, vcount, vtotal, tail, prim, texDesc,
-                                 q0[0], q0[1], q0[2], q0[3], q3[0], q3[1], q3[2], q3[3],
-                                 q8[0], q8[1], q8[2], q8[3]);
-                }
-                if (gTitleSprSeenCount < 128u)
-                {
-                    bool seen = false;
-                    for (uint32_t i = 0u; i < gTitleSprSeenCount; ++i)
-                        seen = seen || (gTitleSprSeen[i] == spr);
-                    if (!seen)
-                    {
-                        gTitleSprSeen[gTitleSprSeenCount] = spr;
-                        ++gTitleSprSeenCount;
-                        const uint32_t tex = runtime->Load32(rdram, ctx, spr + 0x20u);
-                        std::fprintf(stderr,
-                                     "[titlespr] #%u spr=0x%08X xywh=%d,%d,%d,%d rgba=%u,%u,%u,%u tex=0x%08X "
-                                     "uv=%u,%u,%u,%u\n",
-                                     gTitleSprSeenCount, spr,
-                                     static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x14u)),
-                                     static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x16u)),
-                                     static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x18u)),
-                                     static_cast<int32_t>(runtime->Load16(rdram, ctx, spr + 0x1au)),
-                                     runtime->Load8(rdram, ctx, spr + 0x1cu), runtime->Load8(rdram, ctx, spr + 0x1du),
-                                     runtime->Load8(rdram, ctx, spr + 0x1eu), runtime->Load8(rdram, ctx, spr + 0x1fu), tex,
-                                     runtime->Load32(rdram, ctx, spr + 0x24u), runtime->Load32(rdram, ctx, spr + 0x28u),
-                                     runtime->Load32(rdram, ctx, spr + 0x2cu), runtime->Load32(rdram, ctx, spr + 0x30u));
-                    }
-                }
-            }
-        }
-        if (gTitleSprPrev != nullptr)
-            gTitleSprPrev(rdram, ctx, runtime);
-    }
-
-    void installTitleEntityProbe(PS2Runtime &runtime)
-    {
-        if (std::getenv("TOL_TRACE_TITLEENT") == nullptr)
-            return;
-        if (PS2Runtime::RecompiledFunction ent = runtime.lookupFunction(0x001EC150u))
-        {
-            gTitleEntPrev = ent;
-            runtime.replaceFunction(0x001EC150u, &titleEntityDrawProbe);
-            std::fprintf(stderr, "[titleent] probe installed on 0x001EC150\n");
-        }
-        if (PS2Runtime::RecompiledFunction spr = runtime.lookupFunction(0x00239D00u))
-        {
-            gTitleSprPrev = spr;
-            runtime.replaceFunction(0x00239D00u, &titleSpriteProbe);
-            std::fprintf(stderr, "[titleent] probe installed on 0x00239D00\n");
-        }
-    }
+// Startup-card fix/probes moved to features/boot_logos.cpp.
+// Title entity/sprite probes moved to features/title_screen.cpp.
 
     // TOL_APP_UNLOCK=1 (diagnostic): FUN_00259AD8 returns the global app transition state at 0x3B9A24.
     // FUN_00259A98 mirrors a task field into it around a transition; in the port it is still 1 after the
@@ -15011,12 +13423,12 @@ namespace tol
     {
         if (gAppStatePrev != nullptr)
             gAppStatePrev(rdram, ctx, runtime);
-        if (std::getenv("TOL_APP_UNLOCK") != nullptr)
+        if (tol::env::present("TOL_APP_UNLOCK"))
             SET_GPR_U32(ctx, 2, 0u);
     }
     void installAppUnlock(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_APP_UNLOCK") == nullptr)
+        if (!tol::env::present("TOL_APP_UNLOCK"))
             return;
         PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00259AD8u);
         if (prev == nullptr)
@@ -15035,7 +13447,7 @@ namespace tol
     PS2Runtime::RecompiledFunction gAppFramePrev = nullptr;
     void appFrameStateProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        if (std::getenv("TOL_APP_FORCE_STATE") != nullptr)
+        if (tol::env::present("TOL_APP_FORCE_STATE"))
         {
             const uint32_t app = GPR_U32(ctx, 4);
             if (app >= 0x00100000u && app + 0x4Cu < PS2_RAM_SIZE)
@@ -15061,7 +13473,7 @@ namespace tol
                 }
                 // FUN_0026B6E8(app,5) gates the movie subsystem update (FUN_00261C10). The reference's
                 // stream setup leaves app+0x9B4 = 1; the port's init dispatch never runs, so it is 0.
-                if (std::getenv("TOL_APP_SET_READY") != nullptr &&
+                if (tol::env::present("TOL_APP_SET_READY") &&
                     runtime->Load32(rdram, ctx, app + 0x9B4u) == 0u)
                 {
                     runtime->Store32(rdram, ctx, app + 0x9B4u, 1u);
@@ -15076,7 +13488,7 @@ namespace tol
     }
     void installAppFrameState(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_APP_FORCE_STATE") == nullptr)
+        if (!tol::env::present("TOL_APP_FORCE_STATE"))
             return;
         PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00268570u);
         if (prev == nullptr)
@@ -15099,7 +13511,7 @@ namespace tol
     {
         if (gAppInitPrev != nullptr)
             gAppInitPrev(rdram, ctx, runtime);
-        if (std::getenv("TOL_APP_INIT_OK") != nullptr)
+        if (tol::env::present("TOL_APP_INIT_OK"))
         {
             static uint32_t sForced = 0u;
             if (++sForced <= 8u)
@@ -15110,7 +13522,7 @@ namespace tol
     }
     void installAppInitOk(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_APP_INIT_OK") == nullptr)
+        if (!tol::env::present("TOL_APP_INIT_OK"))
             return;
         PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00269958u);
         if (prev == nullptr)
@@ -15123,52 +13535,7 @@ namespace tol
         std::fprintf(stderr, "[appinit] 0x00269958 success-forcing installed\n");
     }
 
-    // TITLE SCREEN PROBE (TOL_TRACE_TITLESCR=1) - diagnostic only.
-    // The title screen object (vtable 0x3DA320) is stepped by FUN_00365630 (vtable+0x38). Its phase word
-    // obj+0x70 starts at 1 from the constructor and dispatches 1 -> FUN_00365700 (the save-data probe),
-    // 3 -> FUN_00365CD0, 4 -> FUN_00365FD0. obj+0x74 is the sub-phase and obj+0x80 a result/error code.
-    // A phase that never returns non-zero leaves the title on a black screen with nothing drawn.
-    PS2Runtime::RecompiledFunction gTitleScrPrev = nullptr;
-    uint32_t gTitleScrLogs = 0u;
-
-    void titleScreenProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        static const bool sEnv = std::getenv("TOL_TRACE_TITLESCR") != nullptr;
-        if (sEnv && gTitleScrLogs < 240u)
-        {
-            const uint32_t obj = GPR_U32(ctx, 4);
-            if (obj >= 0x00100000u && obj + 0x90u < PS2_RAM_SIZE)
-            {
-                ++gTitleScrLogs;
-                const auto s16 = [&](uint32_t address) {
-                    return static_cast<int>(static_cast<int16_t>(runtime->Load16(rdram, ctx, address)));
-                };
-                std::fprintf(stderr,
-                             "[titlescr] #%u obj=0x%08X phase=%u next=%d sub=%u res=0x%08X inner=0x%08X "
-                             "cardCount=%d max=%d\n",
-                             gTitleScrLogs, obj, runtime->Load16(rdram, ctx, obj + 0x70u), s16(obj + 0x72u),
-                             runtime->Load32(rdram, ctx, obj + 0x74u), runtime->Load32(rdram, ctx, obj + 0x80u),
-                             runtime->Load32(rdram, ctx, obj + 0x04u), s16(0x004E9144u), s16(0x004E914Cu));
-            }
-        }
-        if (gTitleScrPrev != nullptr)
-            gTitleScrPrev(rdram, ctx, runtime);
-    }
-
-    void installTitleScreenProbe(PS2Runtime &runtime)
-    {
-        if (std::getenv("TOL_TRACE_TITLESCR") == nullptr)
-            return;
-        PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00365630u);
-        if (prev == nullptr)
-        {
-            std::fprintf(stderr, "[titlescr] 0x00365630 missing from the function table\n");
-            return;
-        }
-        gTitleScrPrev = prev;
-        runtime.replaceFunction(0x00365630u, &titleScreenProbe);
-        std::fprintf(stderr, "[titlescr] probe installed on 0x00365630\n");
-    }
+// Title-screen probe moved to features/title_screen.cpp.
 
     // TASK/FADE PROBES (TOL_TRACE_TASK=1) - diagnostic only.
     // The loader waits on the current task: 0x2048A8 { FUN_0015231C(); } while (FUN_001521C0(FUN_00152160())
@@ -15183,7 +13550,7 @@ namespace tol
     {
         if (gTaskPrev != nullptr)
             gTaskPrev(rdram, ctx, runtime);
-        static const bool sEnv = std::getenv("TOL_TRACE_TASK") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_TASK");
         if (!sEnv)
             return;
         const uint32_t calls = ++gTaskCalls;
@@ -15204,7 +13571,7 @@ namespace tol
     {
         if (gFadePrev != nullptr)
             gFadePrev(rdram, ctx, runtime);
-        static const bool sEnv = std::getenv("TOL_TRACE_TASK") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_TASK");
         if (!sEnv)
             return;
         const uint32_t calls = ++gFadeCalls;
@@ -15217,7 +13584,7 @@ namespace tol
 
     void installTaskProbes(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_TASK") == nullptr)
+        if (!tol::env::present("TOL_TRACE_TASK"))
             return;
         if (PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00152160u))
         {
@@ -15256,7 +13623,7 @@ namespace tol
 
     void coroSaveProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_CORO") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_CORO");
         const bool filmEnded = g_tolFilmEndedFn != nullptr && g_tolFilmEndedFn();
         if (sEnv && filmEnded)
         {
@@ -15287,7 +13654,7 @@ namespace tol
 
     void coroResumeProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const bool sEnv = std::getenv("TOL_TRACE_CORO") != nullptr;
+        static const bool sEnv = tol::env::present("TOL_TRACE_CORO");
         const bool filmEnded = g_tolFilmEndedFn != nullptr && g_tolFilmEndedFn();
         if (sEnv && filmEnded)
         {
@@ -15318,7 +13685,7 @@ namespace tol
 
     void installCoroProbes(PS2Runtime &runtime)
     {
-        if (std::getenv("TOL_TRACE_CORO") == nullptr)
+        if (!tol::env::present("TOL_TRACE_CORO"))
             return;
         if (PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x0015231Cu))
         {
@@ -15335,6 +13702,12 @@ namespace tol
 
     void installOverrides(PS2Runtime &runtime)
     {
+        // Shared feature state: capture the runtime and its 32 MB RDRAM pointer once so the feature
+        // modules (features/*.h) and the per-VBlank/host-movie threads can use them without waiting
+        // for the first guest callback. See features/feature_state.h for the full state table.
+        tol::state::runtimeInstance = &runtime;
+        tol::state::rdramBase = runtime.memory().getRDRAM();
+
         // 0x0011F400 was overridden here as a "SIF command issuer". That reading was wrong: the registers it
         // touches (0x10001000 / 0x10001010 / 0x10001020) are EE Timer 2's COUNT / MODE / TARGET, per the
         // hardware map (PCSX2 Hw.h: RCNT2_COUNT 0x10001000, RCNT2_MODE 0x10001010, RCNT2_TARGET 0x10001020),
@@ -15346,18 +13719,15 @@ namespace tol
         // The tick-loop probe wraps rather than replaces: it dumps the dispatcher's queue and then runs the real
         // recompiled body, so nothing about guest behaviour changes while the queue is being observed.
         installPcProbes(runtime);
-        installCardInitFix(runtime);
-        installTitleScreenProbe(runtime);
+        tol::features::bootLogos::install(runtime);
         installTaskProbes(runtime);
         installCoroProbes(runtime);
-        installCardSpriteProbe(runtime);
-        installTitleEntityProbe(runtime);
         installAppUnlock(runtime);
         installAppFrameState(runtime);
         installAppInitOk(runtime);
         installSifRpcOverrides(runtime);
         installCriEndFunctionFix(runtime);
-        installMovieFramePump(runtime);
+        tol::features::introMovie::install(runtime);
         // 0x3059B0: the child step is an interior entry with no switch case (see childStepEntryFix).
         installChildStepEntryFix(runtime);
         installXferProbes(runtime);
@@ -15613,12 +13983,9 @@ namespace tol
         installAppStepProbe(runtime);
         // The boot loader's "TTL LOOP" state word, captured from its own argument (see loaderLoopProbe).
         installLoaderLoopProbe(runtime);
-        // Service dispatcher slot 6 (the graphics/title thread's work gate) - see svc6Probe.
-        installSvc6Probe(runtime);
-        // The stream/movie service body and its per-entry walk - see streamSvcProbe (TOL_TRACE_TITLE).
-        installStreamSvcProbe(runtime);
-        // The per-entry work and the object-side gate - see streamWorkProbe (TOL_TRACE_TITLE).
-        installStreamWorkProbe(runtime);
+        // Title screen feature: title chain, per-VBlank wake, PRESS START pad refresh,
+        // service-slot-6/stream/title probes. See features/title_screen.h.
+        tol::features::titleScreen::install(runtime);
         // Post-film crash: FUN_001A35F0's epilogue returning through the clobbered top-of-stack $ra slot.
         installMovieStreamReturnFix(runtime);
         // CRI/DVD service pump epilogue rows: same clobbered saved-$ra class at the 0x198260 frame.
@@ -15646,7 +14013,7 @@ namespace tol
         // EE code writes that memory - measured: no EE store, no VIF0 DMA, no 0x1100xxxx reference
         // anywhere (session 199.13/199.14). The reference image is therefore captured from PCSX2 at the
         // logo-card flush and loaded here. Kept as a file so no game data lives in the source tree.
-        if (const char *seedPath = std::getenv("TOL_VU0_SEED"))
+        if (const char *seedPath = tol::env::cstr("TOL_VU0_SEED"))
         {
             if (std::FILE *fp = std::fopen(seedPath, "rb"))
             {
@@ -15803,7 +14170,7 @@ namespace tol
                                     if (sInWorkerStep)
                                     {
                                         ++sGuardHits;
-                                        if (std::getenv("TOL_TRACE_GS") != nullptr && sGuardHits <= 20u)
+                                        if (tol::env::present("TOL_TRACE_GS") && sGuardHits <= 20u)
                                         {
                                             std::fprintf(stderr,
                                                          "[gs] worker GUARD hit #%u ra=0x%08X entries=%u\n",
@@ -15815,7 +14182,7 @@ namespace tol
                                     sInWorkerStep = true;
                                     ++sEntries;
                                     const uint32_t savedRa = GPR_U32(ctx, 31);
-                                    if (std::getenv("TOL_TRACE_GS") != nullptr)
+                                    if (tol::env::present("TOL_TRACE_GS"))
                                     {
                                         static uint32_t sWorkerSteps = 0;
                                         ++sWorkerSteps;
@@ -15841,7 +14208,7 @@ namespace tol
                                     sInWorkerStep = false;
                                     SET_GPR_U32(ctx, 31, savedRa);
                                     ctx->pc = savedRa;
-                                    if (std::getenv("TOL_TRACE_GS") != nullptr && sEntries <= 20u)
+                                    if (tol::env::present("TOL_TRACE_GS") && sEntries <= 20u)
                                     {
                                         std::fprintf(stderr,
                                                      "[gs] worker entry #%u savedRa=0x%08X afterStep=0x%08X "
@@ -15849,7 +14216,7 @@ namespace tol
                                                      sEntries, savedRa, pcAfterStep, pcAfterSave, savedRa,
                                                      sGuardHits);
                                     }
-                                    if (std::getenv("TOL_TRACE_GS") != nullptr)
+                                    if (tol::env::present("TOL_TRACE_GS"))
                                     {
                                         static uint32_t sFlagLogs = 0;
                                         if (sFlagLogs < 6u && rdram != nullptr)
@@ -15922,7 +14289,7 @@ namespace tol
                 runtime.replaceFunction(kYieldPc, &yieldPump);
             }
         }
-        else if (std::getenv("TOL_YIELD_XFER") != nullptr)
+        else if (tol::env::present("TOL_YIELD_XFER"))
         {
             // Guest microkernel: opt-in only (did not change the movie gate in testing).
             PS2Runtime::RecompiledFunction yieldFn = runtime.lookupFunction(kYieldPc);
@@ -16002,7 +14369,7 @@ namespace tol
 
         // Wait for pending transfers while driving the guest scheduler (see drivePendingTransfer).
         // EXPERIMENTAL / OFF BY DEFAULT: see the note at the status-stub block above.
-        if (std::getenv("TOL_VIF_STATUS_WAIT") != nullptr && std::getenv("TOL_VIF_STATUS_REAL") != nullptr)
+        if (tol::env::present("TOL_VIF_STATUS_WAIT") && tol::env::present("TOL_VIF_STATUS_REAL"))
         {
             PS2Runtime::RecompiledFunction schedEntry = runtime.lookupFunction(kSchedEntryPc);
             PS2Runtime::RecompiledFunction statusThunk = runtime.lookupFunction(kStatusThunkPc);
@@ -16061,7 +14428,7 @@ namespace tol
             // transfer table (0x4A72C0 + (handle & 0x3F) * 0x2C, validated against desc[0x8]) - it is not a
             // hardware register, so answering it with a constant fabricates guest state and makes the waiter
             // proceed before the data lands. Opt in with TOL_VIF_STATUS_STUB=1 to reproduce the old race.
-            if (std::getenv("TOL_VIF_STATUS_STUB") != nullptr)
+            if (tol::env::present("TOL_VIF_STATUS_STUB"))
             {
                 PS2Runtime::RecompiledFunction statusDone =
                     [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *) {
@@ -16181,7 +14548,7 @@ namespace tol
         // Gating them behind the trace made the window fix look timing-dependent - it was simply never installed
         // unless the probes were on. The DVCI size shim that used to live here is gone: the file server's open
         // reply carries the byte size now, so the guest derives the sector count itself.
-        if (std::getenv("TOL_CRI_IO_LATENCY") != nullptr)
+        if (tol::env::present("TOL_CRI_IO_LATENCY"))
         {
             PS2Runtime::RecompiledFunction status = runtime.lookupFunction(kCriDeviceStatusPc);
             if (status != nullptr)
@@ -16206,7 +14573,7 @@ namespace tol
                              kPumpRegisterPc);
             }
         }
-        if (std::getenv("TOL_TRACE_CRI_TIME") != nullptr)
+        if (tol::env::present("TOL_TRACE_CRI_TIME"))
         {
             PS2Runtime::RecompiledFunction original = runtime.lookupFunction(kCriStateMachinePc);
             if (original != nullptr)

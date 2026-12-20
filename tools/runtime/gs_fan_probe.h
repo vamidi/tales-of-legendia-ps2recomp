@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime/tol_env.h"
+
 #include "runtime/gs/gs_backend.h"
 
 #include <cstdio>
@@ -80,7 +82,7 @@ public:
 
 private:
     static uint32_t option(const char *name, uint32_t fallback) {
-        const char *value = std::getenv(name);
+        const char *value = tol::env::cstr(name);
         return value ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : fallback;
     }
 
@@ -122,7 +124,7 @@ private:
 inline std::unique_ptr<GSRasterBackend> wrapGsFanProbe(
     std::unique_ptr<GSRasterBackend> backend, const uint8_t *rdram = nullptr,
     uint32_t ramSize = 0) {
-    if (!std::getenv("TOL_GS_FAN_PROBE")) return backend;
+    if (!tol::env::present("TOL_GS_FAN_PROBE")) return backend;
     return std::make_unique<GsFanProbeBackend>(std::move(backend), rdram, ramSize);
 }
 } // namespace tol::diagnostics

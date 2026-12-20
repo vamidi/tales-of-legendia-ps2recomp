@@ -3,6 +3,7 @@
 // entries. "<seconds>s" times an entry by the wall clock, which pauses do not
 // stop. The commands are the names runStep() matches below.
 #include "ui/ui_overlay.h"
+#include "runtime/tol_env.h"
 
 #include <SDL3/SDL.h>
 
@@ -33,7 +34,7 @@ bool pick(const std::string &name, const char *const (&names)[N], const T (&valu
 } // namespace
 
 void Overlay::loadScript() {
-    const char *value = std::getenv("TOL_UI_SCRIPT");
+    const char *value = tol::env::cstr("TOL_UI_SCRIPT");
     if (!value || !*value)
         return;
     std::string text = value;
