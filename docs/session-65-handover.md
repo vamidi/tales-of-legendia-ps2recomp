@@ -254,7 +254,7 @@ register_functions.cpp:      table[20790] = CreateThread_0x1144e0; // 0x1144e0
 ```
 
 An earlier conclusion in this session ("the guest issues zero thread syscalls") was measuring the wrong thing. Same
-applies to `StartThread`: check `data/output_fixed/<Name>_0x*.cpp` for a stub before concluding the guest never calls
+applies to `StartThread`: check `data/output_dense/<Name>_0x*.cpp` for a stub before concluding the guest never calls
 an API.
 
 ### Threads are implemented AND exercised — nothing to extend

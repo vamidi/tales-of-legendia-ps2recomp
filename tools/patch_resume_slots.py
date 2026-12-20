@@ -25,7 +25,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GEN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "data", "output_fixed")
+GEN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "data", "output_dense")
 REG = os.path.join(GEN, "register_functions.cpp")
 
 ADDRESS_RE = re.compile(r"^// Address: 0x([0-9a-fA-F]+) - 0x([0-9a-fA-F]+)\s*$", re.M)

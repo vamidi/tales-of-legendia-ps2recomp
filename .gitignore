@@ -2,9 +2,9 @@
 /out/
 /data/*
 !/data/README.txt
-# Canonical recompiler config (map: config/map.csv, corpus: data/output_fixed).
+# Canonical recompiler config (map: config/map.csv, corpus: data/output_dense).
 # The corpus itself stays ignored — it is generated output.
-!/data/config_fixed.toml
+!/data/config_dense.toml
 *.iso
 *.cso
 *.bin

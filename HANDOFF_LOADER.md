@@ -29,13 +29,13 @@ port runs thread entries inline, so parking is fatal. **That is the current clas
 ## 0. What this project is — and the framing error behind sessions 84–91
 
 This is a **source port by static recompilation**, not an emulator. The game's MIPS R5900 is translated
-ahead of time into C++ (`data/output_fixed/`, 53,558 TUs) and compiled into a normal Windows
+ahead of time into C++ (`data/output_dense/`, 13,519 TUs) and compiled into a normal Windows
 executable. There is **no CPU interpreter and no faithfulness loop**. Three layers, and only one of
 them is ours:
 
 | Layer | What it is | Rule |
 |---|---|---|
-| `data/output_fixed/*.cpp` | the game's own code, translated | machine output; do not hand-edit; a defect here is a **recompiler** bug |
+| `data/output_dense/*.cpp` | the game's own code, translated | machine output; do not hand-edit; a defect here is a **recompiler** bug |
 | `ps2xRuntime` | the *outside world* the guest talks to: RAM/MMU, DMA, VIF/GIF, GS, SIF, IOP, CDVD, timers, VU | must behave like **hardware**, never fabricate results |
 | `src/runtime`, `src/gfx`, `src/ui` | integration, GS rasteriser, menu | ours to change |
 
@@ -932,7 +932,7 @@ build\tol2\src\runtime\tol.exe .\data\CD\SLUS_212.01 --gs=sdlgpu
 ```
 
 - Disc image `data/CD/CDVD.000`; ELF `data/CD/SLUS_212.01`.
-- `data/output_fixed/` is **git-ignored / generated**. Local edits there are artifacts; durable
+- `data/output_dense/` is **git-ignored / generated**. Local edits there are artifacts; durable
   changes belong in the recompiler (`thirdparty/PS2Recomp/ps2xRecomp`).
 - Full corpus rebuild ≈ 5–10 min (303 objects). Single-file corpus edits rebuild in seconds.
 
@@ -982,7 +982,7 @@ gp = 0x003E2BF0
 
 | # | Fix | Where |
 |---|---|---|
-| 1 | **Jump dispatch fell through** after `dispatchGuestBranch(..., IndirectJump/DirectJump)`, restarting switch case 0 forever (`FUN_0028B010`'s `jr v0` table). Emitter now emits `return;`. 1324 sites / 302 files patched in the generated corpus. | `thirdparty/PS2Recomp/ps2xRecomp/src/lib/control_flow_emitter.cpp`; `data/output_fixed/*` |
+| 1 | **Jump dispatch fell through** after `dispatchGuestBranch(..., IndirectJump/DirectJump)`, restarting switch case 0 forever (`FUN_0028B010`'s `jr v0` table). Emitter now emits `return;`. 1324 sites / 302 files were patched in the retired folded corpus. | `thirdparty/PS2Recomp/ps2xRecomp/src/lib/control_flow_emitter.cpp` (durable) |
 | 2 | **Script null command block** made the dispatcher walk ~1.07e9 indices (`count` read from guest addr 0 = `0x3F800000`). Now reports "finished". Installed on the **thunk `0x1F7340`** — it calls `FUN_001f88f0` by direct C++ call, so overriding `0x1F88F0` never fires. | `scriptStatusProbe` on `0x1F7340` |
 | 3 | **Worker 2 (`0x1F84B0`)** infinite thread loop bounded at its **back edges** (`0x1F8518`, `0x1F8528`) by running the real epilogue, so the loop body executes as guest code. Replaced an earlier host-side coroutine that silently dropped transfers. | `installWorker2BackEdge` |
 | 4 | **Transfer queue never drained** — now pumped from the I/O wait. | `ioPumpProbe` on `0x0019A080` |
@@ -1353,7 +1353,7 @@ then adds `0x10`.
 
 - `src/runtime/tol_overrides.cpp` — all runtime fixes and diagnostics.
 - `thirdparty/PS2Recomp/ps2xRecomp/src/lib/control_flow_emitter.cpp` — jump-dispatch fix (durable).
-- `data/output_fixed/` — 302 files patched locally (git-ignored).
+- the retired folded corpus — 302 files patched locally (git-ignored; no longer present).
 - `PS2_PROJECT_STATE.md` — sessions 78–91.
 
 ---
@@ -1490,7 +1490,7 @@ before touching the renderer".
 
 `TOL_GFX_SCREENSHOT_DIR=<dir> TOL_GFX_SCREENSHOT_EVERY=20` (`gs_frontend.cpp:614`) writes the latched
 host presentation frame as PPM. Over 90 s it wrote ~150 files at 512x448, so the presenter is running and
-the frame loop from �0v is real.
+the frame loop from �0v is real.
 
 ### The picture is black
 

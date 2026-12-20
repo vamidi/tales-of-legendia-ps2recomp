@@ -12,7 +12,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GEN = os.path.join(ROOT, "data", "output_fixed")
+GEN = os.path.join(ROOT, "data", "output_dense")
 
 reg_path = os.path.join(GEN, "register_functions.cpp")
 reg_re = re.compile(r"// 0x([0-9a-fA-F]+)")
