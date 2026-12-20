@@ -81,6 +81,10 @@ namespace tol::state
     // woken each VBlank by TOL_TITLE_WAKE. Shared so the yield probe can report it as well.
     extern std::atomic<int32_t> busySleeperTid;
 
+    // Shared timeline counter: increments once per frame-tick probe call (TOL_TRACE_XFER) and is shown
+    // by the DVCI poll and boot-transfer diagnostics. Touched only on the guest thread.
+    extern uint32_t frameTicks;
+
     // True while the post-film title phase is allowed to start. TOL_TITLE_AFTER_EOF=1 waits for the
     // host decoder's real EOF (hostMovieCleared); otherwise the 2-second early release
     // (hostMovieEnded) is enough. Used by the title chain, the card/title probes and the runtime.

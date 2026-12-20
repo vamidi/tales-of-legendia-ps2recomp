@@ -25,6 +25,8 @@ namespace tol::state
     std::atomic<uint32_t> loaderStateAddr{0u};
     std::atomic<int32_t> busySleeperTid{0};
 
+    uint32_t frameTicks = 0u;
+
     bool titlePhaseActive()
     {
         // TOL_TITLE_AFTER_EOF=1: wait for the real EOF instead of the 2-second early release so the

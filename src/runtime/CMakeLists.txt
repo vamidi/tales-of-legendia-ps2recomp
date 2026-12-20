@@ -9,6 +9,10 @@ add_executable(tol
     features/boot_logos.cpp
     features/intro_movie.cpp
     features/title_screen.cpp
+    features/app_state_gates.cpp
+    features/vu0_sprite_loaders.cpp
+    features/sif_rpc_file_server.cpp
+    features/cri_dvci_io.cpp
 )
 
 # The host-IP profiler needs DbgHelp for symbols. It deliberately does NOT link winmm by hand: winmm.lib is
