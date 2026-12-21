@@ -4,15 +4,17 @@ add_executable(tol
     main.cpp
     tol_overrides.cpp
     host_profiler.cpp
-    # Per-game-stage feature modules (documented in their own headers).
-    features/feature_state.cpp
-    features/boot_logos.cpp
-    features/intro_movie.cpp
-    features/title_screen.cpp
-    features/app_state_gates.cpp
-    features/vu0_sprite_loaders.cpp
-    features/sif_rpc_file_server.cpp
-    features/cri_dvci_io.cpp
+    # Per-game-stage feature modules, grouped by category (documented in their own headers).
+    features/common/feature_state.cpp
+    features/boot/boot_logos.cpp
+    features/movie/intro_movie.cpp
+    features/movie/movie_stage_gate.cpp
+    features/menu/title_screen.cpp
+    features/app/app_state_gates.cpp
+    features/graphics/vu0_sprite_loaders.cpp
+    features/io/sif_rpc_file_server.cpp
+    features/io/cri_dvci_io.cpp
+    features/execution/return_repair.cpp
 )
 
 # The host-IP profiler needs DbgHelp for symbols. It deliberately does NOT link winmm by hand: winmm.lib is

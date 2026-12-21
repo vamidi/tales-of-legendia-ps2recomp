@@ -7,7 +7,7 @@
 #include "ps2_runtime_macros.h"
 #include "ps2_syscalls.h"
 #include "runtime/ee_scheduler.h"
-#include "runtime/features/feature_state.h"
+#include "runtime/features/common/feature_state.h"
 #include "runtime/tol_env.h"
 
 #include <chrono>
@@ -58,6 +58,8 @@ namespace tol::features::sifRpcFileServer
     constexpr uint32_t kGameFilePathOffset = 0x24u;
 
     constexpr int kMaxGameFiles = 32;
+    constexpr int kMaxIomanFiles = 16;
+    constexpr int kMaxRpcClients = 16;
     // The server is SECTOR-addressed, not handle-addressed. Its open returns a BASE SECTOR (word 0 of the
     // reply) and every read names an absolute sector, `base + position`; the ADXF/CRI file device does exactly
     // that arithmetic itself (FUN_001AD850: `offset = entry[+0x20] + entry[+0xC]`, then FUN_001ab4f8 passes it
@@ -69,9 +71,27 @@ namespace tol::features::sifRpcFileServer
     // Bases are therefore one stride apart. The stride must exceed the largest archive in sectors
     // (MOVIE.AFS = 436,462), so 0x100000 sectors (2 GiB) is comfortable and 32 slots cannot overflow.
     constexpr uint32_t kGameFileBaseStride = 0x00100000u;
-    uint32_t gGameFileHandle[kMaxGameFiles] = {};
-    std::FILE *gGameFileStream[kMaxGameFiles] = {};
-    uint64_t gGameFileSize[kMaxGameFiles] = {};
+    // Mutable file-server state shared by the open/read/stat handlers. Grouping it in one
+    // struct keeps the handlers free of loose translation-unit globals.
+    struct SifRpcFileServerState
+    {
+        uint32_t gameFileHandle[kMaxGameFiles] = {};
+        std::FILE *gameFileStream[kMaxGameFiles] = {};
+        uint64_t gameFileSize[kMaxGameFiles] = {};
+        uint32_t gameFileReadCount = 0u;
+
+        uint32_t ixAudioNextHandle = 1u;
+
+        uint32_t iomanFd[kMaxIomanFiles] = {};
+        std::FILE *iomanStream[kMaxIomanFiles] = {};
+        uint64_t iomanSize[kMaxIomanFiles] = {};
+        uint32_t iomanNextFd = 3u; // 0..2 are the standard streams
+
+        uint32_t rpcClientAddr[kMaxRpcClients] = {};
+        uint32_t rpcClientSid[kMaxRpcClients] = {};
+        int rpcClientCount = 0;
+    };
+    SifRpcFileServerState gSifState;
 
     // Opens through the same path translation the runtime's fileio stubs use, so "\AFS\FLIST.DIR;1"
     // lands on cdRoot + AFS/FLIST.DIR with the ISO version suffix stripped. The path was never the
@@ -109,23 +129,23 @@ namespace tol::features::sifRpcFileServer
 
         for (int i = 0; i < kMaxGameFiles; ++i)
         {
-            if (gGameFileHandle[i] == 0u)
+            if (gSifState.gameFileHandle[i] == 0u)
             {
-                gGameFileHandle[i] = static_cast<uint32_t>(i + 1) * kGameFileBaseStride;
-                gGameFileStream[i] = stream;
-                gGameFileSize[i] = 0u;
+                gSifState.gameFileHandle[i] = static_cast<uint32_t>(i + 1) * kGameFileBaseStride;
+                gSifState.gameFileStream[i] = stream;
+                gSifState.gameFileSize[i] = 0u;
                 if (std::fseek(stream, 0, SEEK_END) == 0)
                 {
                     const long size = std::ftell(stream);
                     if (size > 0)
-                        gGameFileSize[i] = static_cast<uint64_t>(size);
+                        gSifState.gameFileSize[i] = static_cast<uint64_t>(size);
                 }
                 std::fseek(stream, 0, SEEK_SET);
                 if (trace)
                     std::fprintf(stderr, "[fileio] gamefile open '%s' -> '%s' ok, %llu bytes (base sector 0x%X)\n",
                                  guestPath.c_str(), hostPath.c_str(),
-                                 static_cast<unsigned long long>(gGameFileSize[i]), gGameFileHandle[i]);
-                return gGameFileHandle[i];
+                                 static_cast<unsigned long long>(gSifState.gameFileSize[i]), gSifState.gameFileHandle[i]);
+                return gSifState.gameFileHandle[i];
             }
         }
         std::fclose(stream);
@@ -155,7 +175,7 @@ namespace tol::features::sifRpcFileServer
     {
         for (int i = 0; i < kMaxGameFiles; ++i)
         {
-            if (gGameFileHandle[i] == handle)
+            if (gSifState.gameFileHandle[i] == handle)
                 return i;
         }
         return -1;
@@ -199,8 +219,6 @@ namespace tol::features::sifRpcFileServer
         runtime->Store32(rdram, ctx, header + 0x10u, flags & ~1u);
     }
 
-    uint32_t gGameFileReadCount = 0u;
-
     // fn 1: {handle, blocks, buffer, info[0], info[1], info[2], desc, countOut}
     bool gameFileRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t request)
     {
@@ -220,10 +238,10 @@ namespace tol::features::sifRpcFileServer
         uint32_t sectorOffset = 0u;
         for (int i = 0; i < kMaxGameFiles; ++i)
         {
-            if (gGameFileHandle[i] == 0u)
+            if (gSifState.gameFileHandle[i] == 0u)
                 continue;
-            const uint32_t base = gGameFileHandle[i];
-            const uint64_t sectors = (gGameFileSize[i] + 0x7FFu) >> 11;
+            const uint32_t base = gSifState.gameFileHandle[i];
+            const uint64_t sectors = (gSifState.gameFileSize[i] + 0x7FFu) >> 11;
             if (sector >= base && static_cast<uint64_t>(sector - base) < (sectors == 0u ? 1u : sectors))
             {
                 slot = i;
@@ -249,7 +267,7 @@ namespace tol::features::sifRpcFileServer
 
         const uint64_t offset = static_cast<uint64_t>(sectorOffset) << kGameDataBlockShift;
         const uint32_t remaining =
-            gGameFileSize[slot] > offset ? static_cast<uint32_t>(gGameFileSize[slot] - offset) : 0u;
+            gSifState.gameFileSize[slot] > offset ? static_cast<uint32_t>(gSifState.gameFileSize[slot] - offset) : 0u;
         if (size > remaining)
             size = remaining;
 
@@ -261,9 +279,9 @@ namespace tol::features::sifRpcFileServer
         const auto beforeRead = std::chrono::steady_clock::now();
         if (size != 0u)
         {
-            if (std::fseek(gGameFileStream[slot], static_cast<long>(offset), SEEK_SET) != 0)
+            if (std::fseek(gSifState.gameFileStream[slot], static_cast<long>(offset), SEEK_SET) != 0)
                 return false;
-            read = std::fread(data.data(), 1, size, gGameFileStream[slot]);
+            read = std::fread(data.data(), 1, size, gSifState.gameFileStream[slot]);
         }
         const auto afterRead = std::chrono::steady_clock::now();
         // The streaming buffer is ordinary EE RAM; copy it in one shot instead of 2048 Store8 calls.
@@ -283,7 +301,7 @@ namespace tol::features::sifRpcFileServer
         const auto afterCopy = std::chrono::steady_clock::now();
         completeGameIo(runtime, rdram, ctx, countOut, static_cast<uint32_t>(read));
         releaseGameIoLock(rdram, ctx, runtime);
-        ++gGameFileReadCount;
+        ++gSifState.gameFileReadCount;
         if (timing)
         {
             static uint32_t sTimingLogs = 0u;
@@ -311,7 +329,6 @@ namespace tol::features::sifRpcFileServer
     // Audio is not produced, but the loading sequence no longer dead-ends on a zero handle.
     constexpr uint32_t kIxAudioSid = 0x90000200u;
     constexpr uint32_t kIxAudioHandleFunctions[] = {0x002u, 0x400u, 0x408u, 0x422u};
-    uint32_t gIxAudioNextHandle = 1u;
 
     // The pad/memory-card service the init step polls used to be answered natively (sid 0x80000593). It is
     // the game's cdvd/pad service and is now served by cdvdfsv on the IOP; see tolSifCallRpc.
@@ -393,17 +410,12 @@ namespace tol::features::sifRpcFileServer
     constexpr uint32_t kIomanSizeOffset = 0x14u;
     constexpr uint32_t kIomanPathOffset = 0x14u;
 
-    constexpr int kMaxIomanFiles = 16;
-    uint32_t gIomanFd[kMaxIomanFiles] = {};
-    std::FILE *gIomanStream[kMaxIomanFiles] = {};
-    uint64_t gIomanSize[kMaxIomanFiles] = {};
-    uint32_t gIomanNextFd = 3u; // 0..2 are the standard streams
 
     int iomanSlot(uint32_t fd)
     {
         for (int i = 0; i < kMaxIomanFiles; ++i)
         {
-            if (gIomanFd[i] == fd)
+            if (gSifState.iomanFd[i] == fd)
                 return i;
         }
         return -1;
@@ -450,19 +462,19 @@ namespace tol::features::sifRpcFileServer
             {
                 for (int i = 0; i < kMaxIomanFiles; ++i)
                 {
-                    if (gIomanFd[i] == 0u)
+                    if (gSifState.iomanFd[i] == 0u)
                     {
-                        gIomanFd[i] = gIomanNextFd++;
-                        gIomanStream[i] = stream;
-                        gIomanSize[i] = 0u;
+                        gSifState.iomanFd[i] = gSifState.iomanNextFd++;
+                        gSifState.iomanStream[i] = stream;
+                        gSifState.iomanSize[i] = 0u;
                         if (std::fseek(stream, 0, SEEK_END) == 0)
                         {
                             const long size = std::ftell(stream);
                             if (size > 0)
-                                gIomanSize[i] = static_cast<uint64_t>(size);
+                                gSifState.iomanSize[i] = static_cast<uint64_t>(size);
                         }
                         std::fseek(stream, 0, SEEK_SET);
-                        result = static_cast<int32_t>(gIomanFd[i]);
+                        result = static_cast<int32_t>(gSifState.iomanFd[i]);
                         break;
                     }
                 }
@@ -480,9 +492,9 @@ namespace tol::features::sifRpcFileServer
             const int slot = iomanSlot(fd);
             if (slot >= 0)
             {
-                std::fclose(gIomanStream[slot]);
-                gIomanFd[slot] = 0u;
-                gIomanStream[slot] = nullptr;
+                std::fclose(gSifState.iomanStream[slot]);
+                gSifState.iomanFd[slot] = 0u;
+                gSifState.iomanStream[slot] = nullptr;
                 result = 0;
             }
         }
@@ -494,7 +506,7 @@ namespace tol::features::sifRpcFileServer
             if (slot >= 0 && buffer != 0u && size != 0u)
             {
                 std::vector<uint8_t> data(size);
-                const size_t read = std::fread(data.data(), 1, size, gIomanStream[slot]);
+                const size_t read = std::fread(data.data(), 1, size, gSifState.iomanStream[slot]);
                 for (size_t i = 0; i < read; ++i)
                 {
                     runtime->Store8(rdram, ctx, buffer + static_cast<uint32_t>(i), data[i]);
@@ -536,9 +548,9 @@ namespace tol::features::sifRpcFileServer
             if (slot >= 0)
             {
                 const int origin = whence == 1u ? SEEK_CUR : (whence == 2u ? SEEK_END : SEEK_SET);
-                if (std::fseek(gIomanStream[slot], offset, origin) == 0)
+                if (std::fseek(gSifState.iomanStream[slot], offset, origin) == 0)
                 {
-                    const long position = std::ftell(gIomanStream[slot]);
+                    const long position = std::ftell(gSifState.iomanStream[slot]);
                     result = position < 0 ? -1 : static_cast<int32_t>(position);
                 }
             }
@@ -571,35 +583,31 @@ namespace tol::features::sifRpcFileServer
     }
 
     // Bind is per client, and the call only carries the client pointer, so the sid is remembered here.
-    constexpr int kMaxRpcClients = 16;
-    uint32_t gRpcClientAddr[kMaxRpcClients] = {};
-    uint32_t gRpcClientSid[kMaxRpcClients] = {};
-    int gRpcClientCount = 0;
 
     void rememberRpcClient(uint32_t client, uint32_t sid)
     {
-        for (int i = 0; i < gRpcClientCount; ++i)
+        for (int i = 0; i < gSifState.rpcClientCount; ++i)
         {
-            if (gRpcClientAddr[i] == client)
+            if (gSifState.rpcClientAddr[i] == client)
             {
-                gRpcClientSid[i] = sid;
+                gSifState.rpcClientSid[i] = sid;
                 return;
             }
         }
-        if (gRpcClientCount < kMaxRpcClients)
+        if (gSifState.rpcClientCount < kMaxRpcClients)
         {
-            gRpcClientAddr[gRpcClientCount] = client;
-            gRpcClientSid[gRpcClientCount] = sid;
-            ++gRpcClientCount;
+            gSifState.rpcClientAddr[gSifState.rpcClientCount] = client;
+            gSifState.rpcClientSid[gSifState.rpcClientCount] = sid;
+            ++gSifState.rpcClientCount;
         }
     }
 
     uint32_t rpcClientSid(uint32_t client)
     {
-        for (int i = 0; i < gRpcClientCount; ++i)
+        for (int i = 0; i < gSifState.rpcClientCount; ++i)
         {
-            if (gRpcClientAddr[i] == client)
-                return gRpcClientSid[i];
+            if (gSifState.rpcClientAddr[i] == client)
+                return gSifState.rpcClientSid[i];
         }
         return 0u;
     }
@@ -773,7 +781,7 @@ namespace tol::features::sifRpcFileServer
                     if (sizeSlot >= 0)
                     {
                         runtime->Store32(rdram, ctx, sendBuffer + 4u,
-                                         static_cast<uint32_t>(gGameFileSize[sizeSlot]));
+                                         static_cast<uint32_t>(gSifState.gameFileSize[sizeSlot]));
                     }
                     if (receiveBuffer != 0u && receiveSize >= 4u)
                     {
@@ -825,7 +833,7 @@ namespace tol::features::sifRpcFileServer
             {
                 if (function == handleFunction)
                 {
-                    reply = gIxAudioNextHandle++;
+                    reply = gSifState.ixAudioNextHandle++;
                 }
             }
             if (receiveBuffer != 0u && receiveSize >= 4u)
@@ -1015,15 +1023,26 @@ namespace tol::features::sifRpcFileServer
         std::fprintf(stderr, "[rpc] native SIF bind/call installed (0x%08X, 0x%08X)\n", kGuestSifBindRpc,
                      kGuestSifCallRpc);
     }
+        class SifRpcFileServerFeature
+        {
+        public:
+            static SifRpcFileServerFeature &instance()
+            {
+                static SifRpcFileServerFeature feature;
+                return feature;
+            }
+
+            void install(PS2Runtime &runtime) { installSifRpcOverrides(runtime); }
+        };
     } // namespace
 
     uint32_t gameFileReadCount()
     {
-        return gGameFileReadCount;
+        return gSifState.gameFileReadCount;
     }
 
     void install(PS2Runtime &runtime)
     {
-        installSifRpcOverrides(runtime);
+        SifRpcFileServerFeature::instance().install(runtime);
     }
 } // namespace tol::features::sifRpcFileServer

@@ -4062,6 +4062,8 @@ void SdlGpuBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes) {
         }
     }
     m_impl->transfer->upload(data, sizeBytes);
+    if (m_impl->textures)
+        m_impl->textures->noteImageUpload(command, data, sizeBytes);
     // TOL_PALETTE_EXPAND16=1 (TEMPORARY DIAGNOSTIC): the card palette arrives as an
     // 8x2 upload (16 entries) while the texture is bound PSMT8, so every index >= 16
     // reads past the written rows and gets 0. The reference uploads the 16x16

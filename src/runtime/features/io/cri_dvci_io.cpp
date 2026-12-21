@@ -5,8 +5,8 @@
 
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
-#include "runtime/features/feature_state.h"
-#include "runtime/features/sif_rpc_file_server.h"
+#include "runtime/features/common/feature_state.h"
+#include "runtime/features/io/sif_rpc_file_server.h"
 #include "runtime/tol_env.h"
 
 #include <chrono>
@@ -65,7 +65,42 @@ namespace tol::features::criDvciIo
     constexpr uint32_t kCriRequestPool = 0x003B1998u;
     constexpr uint32_t kCriRequestInUse = 0x003B199Cu;
 
-    PS2Runtime::RecompiledFunction gDvciPollOriginal = nullptr;
+    struct CriStatusDefer
+    {
+        uint32_t handle = 0u;
+        bool deferred = false;
+    };
+
+    // Mutable probe/original-function state for the DVCI/ADXF/CRI diagnostics and fixes. Kept in
+    // one struct instead of loose translation-unit globals.
+    struct CriDvciIoState
+    {
+        PS2Runtime::RecompiledFunction dvciPollOriginal = nullptr;
+        PS2Runtime::RecompiledFunction dvciErrorPrintOriginal = nullptr;
+        PS2Runtime::RecompiledFunction dvciStartOriginal = nullptr;
+        PS2Runtime::RecompiledFunction adxfStepOriginal = nullptr;
+        uint32_t adxfStepCalls = 0u;
+        uint64_t adxfStepWallNs = 0u;
+        uint64_t adxfStepCpuNs = 0u;
+        PS2Runtime::RecompiledFunction criStateOriginal = nullptr;
+        uint64_t criStateCalls = 0u;
+        uint64_t criStateWallNs = 0u;
+        uint64_t criStateCpuNs = 0u;
+        PS2Runtime::RecompiledFunction dvciTickOriginal = nullptr;
+        PS2Runtime::RecompiledFunction criStatusOriginal = nullptr;
+        CriStatusDefer criStatusDefer[8] = {};
+        PS2Runtime::RecompiledFunction criReadOriginal = nullptr;
+        PS2Runtime::RecompiledFunction adxfReadStepOriginal = nullptr;
+        PS2Runtime::RecompiledFunction adxfArmOriginal = nullptr;
+        PS2Runtime::RecompiledFunction adxfPumpOriginal = nullptr;
+        PS2Runtime::RecompiledFunction ioWaitOriginal = nullptr;
+        uint32_t pumpCalls = 0u;
+        uint32_t pumpBlocked = 0u;
+        PS2Runtime::RecompiledFunction gameReadOriginal = nullptr;
+        PS2Runtime::RecompiledFunction pumpRegisterOriginal = nullptr;
+        PS2Runtime::RecompiledFunction dvciCompletionPrev = nullptr;
+    };
+    CriDvciIoState gIoState;
 
     bool dvciTraceEnabled()
     {
@@ -235,7 +270,6 @@ namespace tol::features::criDvciIo
     // wrapping it and dumping its string argument is what names the failing branch instead of guessing from the
     // decompiler's shape.
     constexpr uint32_t kDvciErrorPrintPc = 0x00195A18u;
-    PS2Runtime::RecompiledFunction gDvciErrorPrintOriginal = nullptr;
 
     std::string guestString(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t address)
     {
@@ -260,12 +294,11 @@ namespace tol::features::criDvciIo
             std::fprintf(stderr, "[dvci] error print ra=0x%08X text='%s'\n", GPR_U32(ctx, 31),
                          guestString(rdram, ctx, runtime, GPR_U32(ctx, 4)).c_str());
         }
-        if (gDvciErrorPrintOriginal != nullptr)
-            gDvciErrorPrintOriginal(rdram, ctx, runtime);
+        if (gIoState.dvciErrorPrintOriginal != nullptr)
+            gIoState.dvciErrorPrintOriginal(rdram, ctx, runtime);
     }
 
     constexpr uint32_t kDvciStartPc = 0x00196058u;
-    PS2Runtime::RecompiledFunction gDvciStartOriginal = nullptr;
 
     void dvciStartProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -273,8 +306,8 @@ namespace tol::features::criDvciIo
         const uint32_t call = ++sStarts;
         const uint32_t index = GPR_U32(ctx, 4);
 
-        if (gDvciStartOriginal != nullptr)
-            gDvciStartOriginal(rdram, ctx, runtime);
+        if (gIoState.dvciStartOriginal != nullptr)
+            gIoState.dvciStartOriginal(rdram, ctx, runtime);
 
         if (call <= 24u)
         {
@@ -302,12 +335,8 @@ namespace tol::features::criDvciIo
     // and, at its tail, calls the read step FUN_0019EF58 when (`state == 2 && stream[0x49] == 1`). Probing the step
     // itself (rather than the DVCI handle from the main thread) shows the flags at the exact moment the worker pumps.
     constexpr uint32_t kAdxfStepPc = 0x0019F298u;
-    PS2Runtime::RecompiledFunction gAdxfStepOriginal = nullptr;
     // Shared counter: the poll freeze is really the question "is anyone still pumping the ADXF streams?", so
     // the poll line reports how many times the stream step has run so far.
-    uint32_t gAdxfStepCalls = 0u;
-    uint64_t gAdxfStepWallNs = 0u;
-    uint64_t gAdxfStepCpuNs = 0u;
     uint64_t threadCpuTimeNs();
 
     void dumpStream(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t stream, const char *when)
@@ -378,35 +407,35 @@ namespace tol::features::criDvciIo
         const uint32_t call = ++sCalls;
         const uint32_t stream = GPR_U32(ctx, 4);
         const bool log = call <= 40u;
-        ++gAdxfStepCalls;
+        ++gIoState.adxfStepCalls;
 
         if (log)
             dumpStream(rdram, ctx, runtime, stream, "step-in ");
 
-        if (gAdxfStepOriginal != nullptr)
+        if (gIoState.adxfStepOriginal != nullptr)
         {
             const auto wall0 = std::chrono::steady_clock::now();
             const uint64_t cpu0 = threadCpuTimeNs();
-            gAdxfStepOriginal(rdram, ctx, runtime);
+            gIoState.adxfStepOriginal(rdram, ctx, runtime);
             const uint64_t cpu1 = threadCpuTimeNs();
             const auto wall1 = std::chrono::steady_clock::now();
-            gAdxfStepWallNs += static_cast<uint64_t>(
+            gIoState.adxfStepWallNs += static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(wall1 - wall0).count());
-            gAdxfStepCpuNs += cpu1 - cpu0;
-            if ((gAdxfStepCalls % 100u) == 0u)
+            gIoState.adxfStepCpuNs += cpu1 - cpu0;
+            if ((gIoState.adxfStepCalls % 100u) == 0u)
             {
-                const double wallMs = static_cast<double>(gAdxfStepWallNs) / 1.0e6;
-                const double cpuMs = static_cast<double>(gAdxfStepCpuNs) / 1.0e6;
-                const double ratio = gAdxfStepWallNs != 0u
-                                         ? static_cast<double>(gAdxfStepCpuNs) / static_cast<double>(gAdxfStepWallNs)
+                const double wallMs = static_cast<double>(gIoState.adxfStepWallNs) / 1.0e6;
+                const double cpuMs = static_cast<double>(gIoState.adxfStepCpuNs) / 1.0e6;
+                const double ratio = gIoState.adxfStepWallNs != 0u
+                                         ? static_cast<double>(gIoState.adxfStepCpuNs) / static_cast<double>(gIoState.adxfStepWallNs)
                                          : 0.0;
                 const double stepsPerRead =
                     tol::features::sifRpcFileServer::gameFileReadCount() != 0u
-                        ? static_cast<double>(gAdxfStepCalls) / static_cast<double>(tol::features::sifRpcFileServer::gameFileReadCount())
+                        ? static_cast<double>(gIoState.adxfStepCalls) / static_cast<double>(tol::features::sifRpcFileServer::gameFileReadCount())
                         : 0.0;
                 std::fprintf(stderr,
                              "[adxf-time] steps=%u wall=%.1fms cpu=%.1fms cpu/wall=%.3f reads=%u steps/read=%.2f\n",
-                             gAdxfStepCalls, wallMs, cpuMs, ratio, tol::features::sifRpcFileServer::gameFileReadCount(), stepsPerRead);
+                             gIoState.adxfStepCalls, wallMs, cpuMs, ratio, tol::features::sifRpcFileServer::gameFileReadCount(), stepsPerRead);
             }
         }
 
@@ -493,38 +522,34 @@ namespace tol::features::criDvciIo
 #endif
 
     constexpr uint32_t kCriStateMachinePc = 0x001AB5C8u;
-    PS2Runtime::RecompiledFunction gCriStateOriginal = nullptr;
-    uint64_t gCriStateCalls = 0u;
-    uint64_t gCriStateWallNs = 0u;
-    uint64_t gCriStateCpuNs = 0u;
 
     void criStateTimeProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const auto wall0 = std::chrono::steady_clock::now();
         const uint64_t cpu0 = threadCpuTimeNs();
-        if (gCriStateOriginal != nullptr)
-            gCriStateOriginal(rdram, ctx, runtime);
+        if (gIoState.criStateOriginal != nullptr)
+            gIoState.criStateOriginal(rdram, ctx, runtime);
         const uint64_t cpu1 = threadCpuTimeNs();
         const auto wall1 = std::chrono::steady_clock::now();
-        gCriStateWallNs += static_cast<uint64_t>(
+        gIoState.criStateWallNs += static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(wall1 - wall0).count());
-        gCriStateCpuNs += cpu1 - cpu0;
-        ++gCriStateCalls;
-        if ((gCriStateCalls % 100u) == 0u)
+        gIoState.criStateCpuNs += cpu1 - cpu0;
+        ++gIoState.criStateCalls;
+        if ((gIoState.criStateCalls % 100u) == 0u)
         {
-            const double wallMs = static_cast<double>(gCriStateWallNs) / 1.0e6;
-            const double cpuMs = static_cast<double>(gCriStateCpuNs) / 1.0e6;
+            const double wallMs = static_cast<double>(gIoState.criStateWallNs) / 1.0e6;
+            const double cpuMs = static_cast<double>(gIoState.criStateCpuNs) / 1.0e6;
             const double ratio =
-                gCriStateWallNs != 0u ? static_cast<double>(gCriStateCpuNs) / static_cast<double>(gCriStateWallNs)
+                gIoState.criStateWallNs != 0u ? static_cast<double>(gIoState.criStateCpuNs) / static_cast<double>(gIoState.criStateWallNs)
                                       : 0.0;
             const double stepsPerRead = tol::features::sifRpcFileServer::gameFileReadCount() != 0u
-                                            ? static_cast<double>(gAdxfStepCalls) /
+                                            ? static_cast<double>(gIoState.adxfStepCalls) /
                                                   static_cast<double>(tol::features::sifRpcFileServer::gameFileReadCount())
                                             : 0.0;
             std::fprintf(stderr,
                          "[cri-time] calls=%llu wall=%.1fms cpu=%.1fms cpu/wall=%.3f | steps=%u reads=%u "
                          "steps/read=%.2f\n",
-                         static_cast<unsigned long long>(gCriStateCalls), wallMs, cpuMs, ratio, gAdxfStepCalls,
+                         static_cast<unsigned long long>(gIoState.criStateCalls), wallMs, cpuMs, ratio, gIoState.adxfStepCalls,
                          tol::features::sifRpcFileServer::gameFileReadCount(), stepsPerRead);
         }
     }
@@ -536,7 +561,6 @@ namespace tol::features::criDvciIo
     constexpr uint32_t kDvciTickPc = 0x001973A8u;
     constexpr uint32_t kDvciHandleTable = 0x00390738u;
     constexpr uint32_t kDvciHandleStride = 0x44u;
-    PS2Runtime::RecompiledFunction gDvciTickOriginal = nullptr;
 
     void dvciTickProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -577,8 +601,8 @@ namespace tol::features::criDvciIo
                 }
             }
         }
-        if (gDvciTickOriginal != nullptr)
-            gDvciTickOriginal(rdram, ctx, runtime);
+        if (gIoState.dvciTickOriginal != nullptr)
+            gIoState.dvciTickOriginal(rdram, ctx, runtime);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -593,28 +617,21 @@ namespace tol::features::criDvciIo
     // This wrapper gives every completed device read one extra poll of latency (reports "busy" once, then "done"),
     // restoring the window the guest's state machine expects.
     constexpr uint32_t kCriDeviceStatusPc = 0x001ADAF8u;
-    PS2Runtime::RecompiledFunction gCriStatusOriginal = nullptr;
 
-    struct CriStatusDefer
-    {
-        uint32_t handle = 0u;
-        bool deferred = false;
-    };
-    CriStatusDefer gCriStatusDefer[8] = {};
 
     void criStatusLatencyProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t handle = GPR_U32(ctx, 4);
 
-        if (gCriStatusOriginal != nullptr)
-            gCriStatusOriginal(rdram, ctx, runtime);
+        if (gIoState.criStatusOriginal != nullptr)
+            gIoState.criStatusOriginal(rdram, ctx, runtime);
 
         const uint32_t status = GPR_U32(ctx, 2);
         if (status != 1u || handle == 0u)
             return;
 
         CriStatusDefer *slot = nullptr;
-        for (CriStatusDefer &entry : gCriStatusDefer)
+        for (CriStatusDefer &entry : gIoState.criStatusDefer)
         {
             if (entry.handle == handle)
             {
@@ -649,7 +666,6 @@ namespace tol::features::criDvciIo
     // credits blocks/bytes when the status it samples is exactly 1; status 3 is its discard branch. Logging the
     // entry state, the return value and the exit state shows whether a read was refused (busy) or accepted.
     constexpr uint32_t kCriDeviceReadPc = 0x001AD850u;
-    PS2Runtime::RecompiledFunction gCriReadOriginal = nullptr;
 
     void criReadProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -659,8 +675,8 @@ namespace tol::features::criDvciIo
         const bool valid = handle >= 0x00100000u && handle < 0x02000000u;
         const uint8_t before = valid ? runtime->Load8(rdram, ctx, handle + 2u) : 0u;
 
-        if (gCriReadOriginal != nullptr)
-            gCriReadOriginal(rdram, ctx, runtime);
+        if (gIoState.criReadOriginal != nullptr)
+            gIoState.criReadOriginal(rdram, ctx, runtime);
 
         const uint32_t ret = GPR_U32(ctx, 2);
         const uint8_t after = valid ? runtime->Load8(rdram, ctx, handle + 2u) : 0u;
@@ -694,7 +710,6 @@ namespace tol::features::criDvciIo
     // object) to actually transfer. Logging entry/exit for the MAP.AFS stream shows which branch returns early.
     constexpr uint32_t kAdxfReadStepPc = 0x0019EF58u;
     constexpr uint32_t kMapAfsStream = 0x0039EE48u;
-    PS2Runtime::RecompiledFunction gAdxfReadStepOriginal = nullptr;
 
     void adxfReadStepProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -721,8 +736,8 @@ namespace tol::features::criDvciIo
         };
 
         snap("in ");
-        if (gAdxfReadStepOriginal != nullptr)
-            gAdxfReadStepOriginal(rdram, ctx, runtime);
+        if (gIoState.adxfReadStepOriginal != nullptr)
+            gIoState.adxfReadStepOriginal(rdram, ctx, runtime);
         snap("out");
     }
 
@@ -735,7 +750,6 @@ namespace tol::features::criDvciIo
     // If handle[0xC] <= handle[0x14] the arm is empty and the handle jumps straight to state 3 without ever
     // arming the stream, which is exactly the "handle done, stream still state 1" combination we saw.
     constexpr uint32_t kAdxfArmPc = 0x00196DB0u;
-    PS2Runtime::RecompiledFunction gAdxfArmOriginal = nullptr;
 
     void adxfArmProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -756,8 +770,8 @@ namespace tol::features::criDvciIo
                          runtime->Load32(rdram, ctx, stream + 8u), runtime->Load32(rdram, ctx, stream + 0x14u),
                          runtime->Load32(rdram, ctx, stream + 0x5Cu), runtime->Load8(rdram, ctx, stream + 0x49u));
         }
-        if (gAdxfArmOriginal != nullptr)
-            gAdxfArmOriginal(rdram, ctx, runtime);
+        if (gIoState.adxfArmOriginal != nullptr)
+            gIoState.adxfArmOriginal(rdram, ctx, runtime);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -772,30 +786,26 @@ namespace tol::features::criDvciIo
     constexpr uint32_t kIoWaitPc = 0x0019A080u;
     constexpr uint32_t kDvciHandle = 0x00390738u;
     constexpr uint32_t kSlot5Table = 0x0049C790u;
-    PS2Runtime::RecompiledFunction gAdxfPumpOriginal = nullptr;
-    PS2Runtime::RecompiledFunction gIoWaitOriginal = nullptr;
-    uint32_t gPumpCalls = 0u;
-    uint32_t gPumpBlocked = 0u;
 
     void adxfPumpProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t guard = runtime->Load32(rdram, ctx, 0x00393208u);
-        ++gPumpCalls;
+        ++gIoState.pumpCalls;
         if (guard != 0u)
-            ++gPumpBlocked;
-        if (gPumpCalls <= 10u || (gPumpCalls % 500u) == 0u)
+            ++gIoState.pumpBlocked;
+        if (gIoState.pumpCalls <= 10u || (gIoState.pumpCalls % 500u) == 0u)
         {
-            std::fprintf(stderr, "[adxf-pump] #%u guard=%u blocked=%u\n", gPumpCalls, guard, gPumpBlocked);
+            std::fprintf(stderr, "[adxf-pump] #%u guard=%u blocked=%u\n", gIoState.pumpCalls, guard, gIoState.pumpBlocked);
         }
-        if (gAdxfPumpOriginal != nullptr)
-            gAdxfPumpOriginal(rdram, ctx, runtime);
+        if (gIoState.adxfPumpOriginal != nullptr)
+            gIoState.adxfPumpOriginal(rdram, ctx, runtime);
 
         // A completed pump walks the guard 1..6 and clears it. Anything else means the pump left the
         // state machine mid-sequence - either a checkpoint bail (the recompiled body returns and the
         // scheduler resumes at ctx->pc later) or a dropped invocation - and every later call then
         // early-returns at `if (DAT_00393208 != 0)`. Log the transitions, not every call.
         const uint32_t after = runtime->Load32(rdram, ctx, 0x00393208u);
-        if (gPumpCalls == 60u || gPumpCalls == 2000u)
+        if (gIoState.pumpCalls == 60u || gIoState.pumpCalls == 2000u)
         {
             if (const char *dumpPath = tol::env::cstr("TOL_DUMP_VRAM"))
             {
@@ -832,7 +842,7 @@ namespace tol::features::criDvciIo
             if (sLeaks < 40u)
             {
                 std::fprintf(stderr, "[adxf-guard] #%u before=%u after=%u pc=0x%08X ra=0x%08X sp=0x%08X\n",
-                             gPumpCalls, guard, after, ctx->pc, GPR_U32(ctx, 31), GPR_U32(ctx, 29));
+                             gIoState.pumpCalls, guard, after, ctx->pc, GPR_U32(ctx, 31), GPR_U32(ctx, 29));
                 ++sLeaks;
             }
             sLastAfter = after;
@@ -876,8 +886,8 @@ namespace tol::features::criDvciIo
                              runtime->Load32(rdram, ctx, s + 0x5Cu), runtime->Load32(rdram, ctx, s + 0x50u));
             }
         }
-        if (gIoWaitOriginal != nullptr)
-            gIoWaitOriginal(rdram, ctx, runtime);
+        if (gIoState.ioWaitOriginal != nullptr)
+            gIoState.ioWaitOriginal(rdram, ctx, runtime);
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -887,7 +897,6 @@ namespace tol::features::criDvciIo
     // FUN_001ab4f8 turns state 1 into state 9 (device error) exactly when this returns anything but 1, and the
     // DVCI completion poll FUN_001ad220 then latches the entry to 3, which is the ADXF "discard" branch.
     constexpr uint32_t kGameReadPc = 0x001029A8u;
-    PS2Runtime::RecompiledFunction gGameReadOriginal = nullptr;
 
     void gameReadProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -897,8 +906,8 @@ namespace tol::features::criDvciIo
         const uint32_t desc = GPR_U32(ctx, 7);
         const uint32_t ra = GPR_U32(ctx, 31);
 
-        if (gGameReadOriginal != nullptr)
-            gGameReadOriginal(rdram, ctx, runtime);
+        if (gIoState.gameReadOriginal != nullptr)
+            gIoState.gameReadOriginal(rdram, ctx, runtime);
 
         const uint32_t ret = GPR_U32(ctx, 2);
         static uint32_t sReads = 0u;
@@ -934,7 +943,6 @@ namespace tol::features::criDvciIo
     constexpr uint32_t kPumpRegisterPc = 0x001B7378u;
     constexpr uint32_t kSjrbfOnlyPump = 0x00198210u;
     constexpr uint32_t kFullMainThreadPump = 0x00198230u;
-    PS2Runtime::RecompiledFunction gPumpRegisterOriginal = nullptr;
 
     void pumpRegisterProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -953,8 +961,8 @@ namespace tol::features::criDvciIo
                              kSjrbfOnlyPump, kFullMainThreadPump);
             }
         }
-        if (gPumpRegisterOriginal != nullptr)
-            gPumpRegisterOriginal(rdram, ctx, runtime);
+        if (gIoState.pumpRegisterOriginal != nullptr)
+            gIoState.pumpRegisterOriginal(rdram, ctx, runtime);
     }
 
     // NOTE: FUN_0019EE18(stream, sectors) used to be wrapped here (TOL_CRI_WINDOW_FIX) to force the stream
@@ -1075,12 +1083,12 @@ namespace tol::features::criDvciIo
                          call, indexAtEntry, static_cast<int32_t>(ptidAtEntry), stateAtEntry, countAtEntry,
                          progressAtEntry, totalAtEntry, consumedAtEntry, streamState, streamTotal, streamDoneBytes,
                          streamBlocks, streamWindow, streamDeviceBase, streamDeviceState, streamBusy, streamOpen,
-                         streamActive, gAdxfStepCalls, abxrGate, slot5Pump, slot4Pump);
+                         streamActive, gIoState.adxfStepCalls, abxrGate, slot5Pump, slot4Pump);
         }
 
         const bool log = call <= 16u || (call % 512u) == 0u || indexAtEntry == 5u;
-        if (gDvciPollOriginal != nullptr)
-            gDvciPollOriginal(rdram, ctx, runtime);
+        if (gIoState.dvciPollOriginal != nullptr)
+            gIoState.dvciPollOriginal(rdram, ctx, runtime);
 
         if (log)
         {
@@ -1095,13 +1103,12 @@ namespace tol::features::criDvciIo
     // loading loop in FUN_001664D0 (`while (FUN_00196460(i) != 3)`) never advances
     // past i=5. Once the table has been parsed (progress >= the request's entry
     // count), finish the load the way FUN_001963a8 does and report done.
-    PS2Runtime::RecompiledFunction gDvciCompletionPrev = nullptr;
 
     void dvciCompletionFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t index = GPR_U32(ctx, 4);
-        if (gDvciCompletionPrev != nullptr)
-            gDvciCompletionPrev(rdram, ctx, runtime);
+        if (gIoState.dvciCompletionPrev != nullptr)
+            gIoState.dvciCompletionPrev(rdram, ctx, runtime);
 
         const int32_t result = static_cast<int32_t>(GPR_U32(ctx, 2));
         const uint32_t active = runtime->Load32(rdram, ctx, kDvciLoadIndex);
@@ -1144,9 +1151,21 @@ namespace tol::features::criDvciIo
         runtime->Store32(rdram, ctx, kDvciBlocks, 0u);
         SET_GPR_S32(ctx, 2, 3);
     }
+
+        class CriDvciIoFeature
+        {
+        public:
+            static CriDvciIoFeature &instance()
+            {
+                static CriDvciIoFeature feature;
+                return feature;
+            }
+
+            void install(PS2Runtime &runtime);
+        };
     } // namespace
 
-    void install(PS2Runtime &runtime)
+    void CriDvciIoFeature::install(PS2Runtime &runtime)
     {
         if (dvciTraceEnabled())
         {
@@ -1157,77 +1176,77 @@ namespace tol::features::criDvciIo
             }
             else
             {
-                gDvciPollOriginal = original;
+                gIoState.dvciPollOriginal = original;
                 runtime.replaceFunction(kDvciPollPc, &dvciPollProbe);
                 std::fprintf(stderr, "[dvci] probe installed on 0x%08X\n", kDvciPollPc);
             }
             PS2Runtime::RecompiledFunction errorPrint = runtime.lookupFunction(kDvciErrorPrintPc);
             if (errorPrint != nullptr)
             {
-                gDvciErrorPrintOriginal = errorPrint;
+                gIoState.dvciErrorPrintOriginal = errorPrint;
                 runtime.replaceFunction(kDvciErrorPrintPc, &dvciErrorPrintProbe);
                 std::fprintf(stderr, "[dvci] error-print probe installed on 0x%08X\n", kDvciErrorPrintPc);
             }
             PS2Runtime::RecompiledFunction start = runtime.lookupFunction(kDvciStartPc);
             if (start != nullptr)
             {
-                gDvciStartOriginal = start;
+                gIoState.dvciStartOriginal = start;
                 runtime.replaceFunction(kDvciStartPc, &dvciStartProbe);
                 std::fprintf(stderr, "[dvci] start probe installed on 0x%08X\n", kDvciStartPc);
             }
             PS2Runtime::RecompiledFunction step = runtime.lookupFunction(kAdxfStepPc);
             if (step != nullptr)
             {
-                gAdxfStepOriginal = step;
+                gIoState.adxfStepOriginal = step;
                 runtime.replaceFunction(kAdxfStepPc, &adxfStepProbe);
                 std::fprintf(stderr, "[adxf] step probe installed on 0x%08X\n", kAdxfStepPc);
             }
             PS2Runtime::RecompiledFunction tick = runtime.lookupFunction(kDvciTickPc);
             if (tick != nullptr)
             {
-                gDvciTickOriginal = tick;
+                gIoState.dvciTickOriginal = tick;
                 runtime.replaceFunction(kDvciTickPc, &dvciTickProbe);
                 std::fprintf(stderr, "[dvci] tick probe installed on 0x%08X\n", kDvciTickPc);
             }
             PS2Runtime::RecompiledFunction read = runtime.lookupFunction(kCriDeviceReadPc);
             if (read != nullptr)
             {
-                gCriReadOriginal = read;
+                gIoState.criReadOriginal = read;
                 runtime.replaceFunction(kCriDeviceReadPc, &criReadProbe);
                 std::fprintf(stderr, "[dvci] device read probe installed on 0x%08X\n", kCriDeviceReadPc);
             }
             PS2Runtime::RecompiledFunction gameRead = runtime.lookupFunction(kGameReadPc);
             if (gameRead != nullptr)
             {
-                gGameReadOriginal = gameRead;
+                gIoState.gameReadOriginal = gameRead;
                 runtime.replaceFunction(kGameReadPc, &gameReadProbe);
                 std::fprintf(stderr, "[dvci] game read probe installed on 0x%08X\n", kGameReadPc);
             }
             PS2Runtime::RecompiledFunction adxfRead = runtime.lookupFunction(kAdxfReadStepPc);
             if (adxfRead != nullptr)
             {
-                gAdxfReadStepOriginal = adxfRead;
+                gIoState.adxfReadStepOriginal = adxfRead;
                 runtime.replaceFunction(kAdxfReadStepPc, &adxfReadStepProbe);
                 std::fprintf(stderr, "[adxf] read step probe installed on 0x%08X\n", kAdxfReadStepPc);
             }
             PS2Runtime::RecompiledFunction adxfArm = runtime.lookupFunction(kAdxfArmPc);
             if (adxfArm != nullptr)
             {
-                gAdxfArmOriginal = adxfArm;
+                gIoState.adxfArmOriginal = adxfArm;
                 runtime.replaceFunction(kAdxfArmPc, &adxfArmProbe);
                 std::fprintf(stderr, "[adxf] arm probe installed on 0x%08X\n", kAdxfArmPc);
             }
             PS2Runtime::RecompiledFunction adxfPump = runtime.lookupFunction(kAdxfPumpPc);
             if (adxfPump != nullptr)
             {
-                gAdxfPumpOriginal = adxfPump;
+                gIoState.adxfPumpOriginal = adxfPump;
                 runtime.replaceFunction(kAdxfPumpPc, &adxfPumpProbe);
                 std::fprintf(stderr, "[adxf] pump probe installed on 0x%08X\n", kAdxfPumpPc);
             }
             PS2Runtime::RecompiledFunction ioWait = runtime.lookupFunction(kIoWaitPc);
             if (ioWait != nullptr)
             {
-                gIoWaitOriginal = ioWait;
+                gIoState.ioWaitOriginal = ioWait;
                 runtime.replaceFunction(kIoWaitPc, &ioWaitProbe);
                 std::fprintf(stderr, "[adxf] io-wait probe installed on 0x%08X\n", kIoWaitPc);
             }
@@ -1235,7 +1254,7 @@ namespace tol::features::criDvciIo
 
         // Unconditional DVCI completion fix (see dvciCompletionFix). Installed after the trace probe, so it wraps
         // the probe when TOL_TRACE_DVCI is on and the plain poll otherwise.
-        gDvciCompletionPrev = runtime.lookupFunction(kDvciPollPc);
+        gIoState.dvciCompletionPrev = runtime.lookupFunction(kDvciPollPc);
         runtime.replaceFunction(kDvciPollPc, &dvciCompletionFix);
 
         // Behaviour-changing replacements live OUTSIDE the TOL_TRACE_DVCI gate; each is enabled by its own variable.
@@ -1247,7 +1266,7 @@ namespace tol::features::criDvciIo
             PS2Runtime::RecompiledFunction status = runtime.lookupFunction(kCriDeviceStatusPc);
             if (status != nullptr)
             {
-                gCriStatusOriginal = status;
+                gIoState.criStatusOriginal = status;
                 runtime.replaceFunction(kCriDeviceStatusPc, &criStatusLatencyProbe);
                 std::fprintf(stderr, "[dvci] io-latency shim installed on 0x%08X\n", kCriDeviceStatusPc);
             }
@@ -1258,7 +1277,7 @@ namespace tol::features::criDvciIo
             PS2Runtime::RecompiledFunction registrar = runtime.lookupFunction(kPumpRegisterPc);
             if (registrar != nullptr)
             {
-                gPumpRegisterOriginal = registrar;
+                gIoState.pumpRegisterOriginal = registrar;
                 runtime.replaceFunction(kPumpRegisterPc, &pumpRegisterProbe);
             }
             else
@@ -1272,7 +1291,7 @@ namespace tol::features::criDvciIo
             PS2Runtime::RecompiledFunction original = runtime.lookupFunction(kCriStateMachinePc);
             if (original != nullptr)
             {
-                gCriStateOriginal = original;
+                gIoState.criStateOriginal = original;
                 runtime.replaceFunction(kCriStateMachinePc, &criStateTimeProbe);
                 std::fprintf(stderr, "[cri] time probe installed on 0x%08X\n", kCriStateMachinePc);
             }
@@ -1282,5 +1301,10 @@ namespace tol::features::criDvciIo
                              kCriStateMachinePc);
             }
         }
+    }
+
+    void install(PS2Runtime &runtime)
+    {
+        CriDvciIoFeature::instance().install(runtime);
     }
 } // namespace tol::features::criDvciIo

@@ -20,6 +20,20 @@
 
 ---
 
+## CURRENT STATUS - updated 2026-12-21 (session 219; READ THIS FIRST, then jump to *Session 219* at the bottom)
+
+> **Session 219 - THE IN-GAME NEW GAME MENU RENDERS; FEATURES ARE CATEGORIZED/CLEAN; SCRIPTED CROSS IS BLOCKED BY THE GAME'S OWN PAD UPDATER.**
+> `src/runtime/features/` is grouped into `common/`, `boot/`, `movie/`, `menu/`, `app/`, `graphics/`,
+> `io/`, `execution/`. The title/menu feature is a `TitleMenuFeature` class that registers its own
+> frame-start and GS-interrupt hooks, so `tol_overrides.cpp` has no title/menu branches. The film-end
+> return repairs and movie-stage sync are their own feature modules (`execution/return_repair`,
+> `movie/movie_stage_gate`). Speed-4 menuspam run PASS; menu screenshot
+> `logs/s218/refactor_check/frame_003600.png`. Scripted CROSS stays on the menu because the game's
+> per-frame pad updater FUN_00152B70 overwrites 0x496AC8/0x496ACC/0x496AD0 from its zero pad read
+> (FUN_0012E968/FUN_0012EA40). Details: *Session 219*.
+
+---
+
 ## CURRENT STATUS - updated 2026-12-18 (session 216; READ THIS FIRST, then jump to *Session 216* at the bottom)
 
 > **Session 216 - REFERENCE TITLE IS WATER/MPEG VIDEO; MISSING FOLIAGE/WATER IS THE IPU VIDEO GATE.**
@@ -17718,3 +17732,47 @@ guest stage ordering is settled; the title video/foliage issue is separate from 
 - script_engine_audio_diag (script/heap/ADX/boot/GS-history/VRAM dumps)
 - app_state_gates (TOL_APP_UNLOCK/FORCE_STATE/SET_READY/INIT_OK)
 - entry_003a3198 data-region stub -> own file
+
+## Session 219 (2026-12-21) - in-game New Game menu verified; feature categories + clean refactor; next blocker is the game's own pad updater
+
+### Verified state (from session 218)
+- Opening film -> title -> in-game start menu (NEW GAME / Continue / Options, description line,
+  cursor and Select/Confirm/Back footer) renders correctly; `logs/s218/refactor_check/frame_003600.png`
+  matches the reference `logs/s218/refmenu4_151117.png`.
+- Rendering fixes retained: VIF1 DIRECT payload packets are assembled and parsed as complete GIF
+  packets; SDL-GPU palette uploads are cached/used as fallback when the glyph-cache T4 clear leaves
+  palette VRAM zero; `GsTargetCache::acquire` keeps colour surfaces `bufferWidth*64` wide.
+- Post-film fixes retained: shallow destructor return repair (FUN_00206080 / FUN_003350F0), host movie
+  stage completion synced to real host EOF, title pad mirror default on.
+
+### Feature categories and clean refactor
+- `src/runtime/features/` is now grouped by category: `common/`, `boot/`, `movie/`, `menu/`, `app/`,
+  `graphics/`, `io/`, `execution/`. Existing modules moved with includes and CMake updated.
+- New `execution/return_repair.{h,cpp}` (`ReturnRepairFeature`): film-end FUN_001A35F0 repair, CRI/DVD
+  pump epilogue repairs and the shallow-destructor row wrappers moved out of `tol_overrides.cpp`.
+- New `movie/movie_stage_gate.{h,cpp}` (`MovieStageGateFeature`): FUN_00206210 completion wrapper and
+  host-film sync moved out of `tol_overrides.cpp`.
+- `menu/title_screen.{h,cpp}` (`TitleMenuFeature`): title chain, pad mirror, per-VBlank/GS-interrupt
+  wake and probes encapsulated; registers generic guest frame-start and GS interrupt hooks through
+  `feature_state`, so `tol_overrides.cpp` has no title/menu branches. Menu-active state is owned by
+  the feature (`isMenuActive()`).
+- `movie/intro_movie.cpp` (`HostMovieDecoder` + `MoviePumpFeature`), `boot/boot_logos.cpp`,
+  `app/app_state_gates.cpp` and `graphics/vu0_sprite_loaders.cpp` are feature classes; IO modules group
+  mutable state in structs/classes and expose one install entry point.
+- Build: `cmake --build build\tol2 --target tol` succeeds. Speed-4 menuspam verification PASS,
+  log `console/runs/20261221T184420Z.log`, menu screenshot `logs/s218/refactor_check/frame_003600.png`.
+
+### Next gameplay blocker: scripted CROSS does not enter New Game
+- Deterministic START/CROSS pulse run (`logs/s218/enter_newgame.txt`,
+  `console/runs/20261221T185004Z.log`) leaves the menu static on New Game
+  (`logs/s218/newgame_probe/frame_004200.png`). Mirroring 0x496AC8 as well as 0x496AD0 at VBlank did
+  not help (`logs/s218/newgame_probe2/frame_004500.png`, `console/runs/20261221T185459Z.log`).
+- Root cause (Ghidra): the game's own per-frame pad updater FUN_00152B70 (called from FUN_00165AD0 and
+  FUN_00206310) rebuilds each port's input block at 0x4969C0 (stride 0x1C0):
+  - +0x108 = 0x496AC8 is held buttons (`FUN_00152FF0(port)` getter); +0x10C is the previous held word;
+  - +0x110 = 0x496AD0 is the pressed edge = held & ~previous (`FUN_00153010(port)` getter).
+  It fills those fields from its static libpad read path (FUN_0012E968 / FUN_0012EA40), which returns
+  no pad in the port, so every frame overwrites the VBlank mirror with zeros.
+- Next fix: feed the host pad at the game's input layer (wrap/patch FUN_00152B70 or its raw read
+  FUN_0012E968/FUN_0012EA40) so held/previous/pressed words are recomputed from ps2PadHeldMask() each
+  frame; then rerun the scripted CROSS test toward New Game.

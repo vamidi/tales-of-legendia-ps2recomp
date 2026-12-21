@@ -18,6 +18,7 @@
 #include <cstdint>
 
 class PS2Runtime;
+struct R5900Context;
 
 namespace tol::state
 {
@@ -89,4 +90,24 @@ namespace tol::state
     // host decoder's real EOF (hostMovieCleared); otherwise the 2-second early release
     // (hostMovieEnded) is enough. Used by the title chain, the card/title probes and the runtime.
     bool titlePhaseActive();
+
+    // -------------------------------------------------------------------------------------------------
+    // Guest frame-start hooks
+    // -------------------------------------------------------------------------------------------------
+    // A feature that needs to act once per guest frame registers a callback here instead of putting
+    // feature-specific switches and guest addresses into the shared frame-start wrapper. Hooks run in
+    // registration order on the guest EE thread, after the frame-start body and before the I/O pump.
+    using GuestFrameStartHook = void (*)(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx);
+
+    // Registers a hook. Returns false when the fixed table is full.
+    bool addGuestFrameStartHook(GuestFrameStartHook hook);
+
+    // Invokes every registered hook in registration order.
+    void runGuestFrameStartHooks(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx);
+
+    // Hooks invoked from the GS interrupt wrapper (guest function 0x00166490). Used by features that must
+    // act on the hardware interrupt path independently of the frame-start tick.
+    using GuestInterruptHook = void (*)(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx);
+    bool addGuestInterruptHook(GuestInterruptHook hook);
+    void runGuestInterruptHooks(PS2Runtime *runtime, uint8_t *rdram, R5900Context *ctx);
 }

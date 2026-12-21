@@ -51,7 +51,7 @@ Window::OpenResult Window::open(gfx::SdlGpuBackend &backend, const ui::Settings 
     }
 
     const auto [width, height] = initialSize(settings);
-    if (!backend.openWindow("TOLRecomp", width, height, error))
+    if (!backend.openWindow("Tales of Legendia", width, height, error))
     {
         return OpenResult::Failed;
     }

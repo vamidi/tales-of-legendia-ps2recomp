@@ -218,8 +218,12 @@ GsSurface *GsTargetCache::acquire(uint32_t base,
                                   uint32_t minHeight,
                                   std::string &error) {
     bufferWidth = std::max<uint32_t>(bufferWidth, 1u);
-    const uint32_t wantWidth =
-        std::clamp(std::max(minWidth, bufferWidth * 64u), 1u, kMaxSurfaceWidth);
+    // A GS colour buffer is always FBW*64 pixels wide: the FBW field is the
+    // page stride, and draws beyond it do not widen the buffer. Growing the
+    // texture past that stride (a 256-wide / fbw=4 atlas view under a 512-wide
+    // scissor, say) breaks the page arithmetic every resolve/import relies on.
+    (void)minWidth;
+    const uint32_t wantWidth = std::clamp<uint32_t>(bufferWidth * 64u, 1u, kMaxSurfaceWidth);
     const uint32_t wantHeight = std::clamp(minHeight, 1u, kMaxSurfaceHeight);
 
     for (auto &candidate : m_surfaces) {

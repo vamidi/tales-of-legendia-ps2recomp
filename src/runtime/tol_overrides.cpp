@@ -1,15 +1,17 @@
 // tol_overrides.cpp - the port's runtime override hub (the remaining code after the feature split).
 //
-// FEATURE MODULES (src/runtime/features/, each header documents the game stage, guest addresses,
-// memory fields, environment switches and diagnostics in detail):
-//   features/boot_logos.{h,cpp}     Startup logo cards (Namco / Moth / Sofdec+IBM) + card-init fix.
-//   features/intro_movie.{h,cpp}    Opening film: host FFmpeg decode/present + guest movie pump.
-//   features/title_screen.{h,cpp}   Title chain, per-VBlank wake, PRESS START pad inject, title probes.
-//   features/app_state_gates.{h,cpp} App state gates (TOL_APP_UNLOCK / FORCE_STATE / SET_READY / INIT_OK).
-//   features/vu0_sprite_loaders.{h,cpp} VU0 sprite macro-mode loaders + VU0 data-memory seed.
-//   features/sif_rpc_file_server.{h,cpp} Native SIF RPC + game file server / ioman layer.
-//   features/cri_dvci_io.{h,cpp}   DVCI / ADXF / CRI I/O probes + completion/pump-placement fixes.
-//   features/feature_state.{h,cpp}  Shared atomic flags/pointers between the features and this file.
+// FEATURE MODULES (src/runtime/features/, grouped by category; each header documents the game stage,
+// guest addresses, memory fields, environment switches and diagnostics in detail):
+//   features/common/feature_state.{h,cpp}          Shared atomic flags, hooks and the frame-start hook table.
+//   features/boot/boot_logos.{h,cpp}               Startup logo cards (Namco / Moth / Sofdec+IBM) + fix.
+//   features/movie/intro_movie.{h,cpp}             Opening film: host FFmpeg decode/present + movie pump.
+//   features/movie/movie_stage_gate.{h,cpp}        Movie-stage completion gate (FUN_00206210) host sync.
+//   features/menu/title_screen.{h,cpp}             In-game title menu: title chain, pad inject, title probes.
+//   features/app/app_state_gates.{h,cpp}           App state gates (TOL_APP_UNLOCK / FORCE_STATE / SET_READY / INIT_OK).
+//   features/graphics/vu0_sprite_loaders.{h,cpp}   VU0 sprite macro-mode loaders + VU0 data-memory seed.
+//   features/io/sif_rpc_file_server.{h,cpp}        Native SIF RPC + game file server / ioman layer.
+//   features/io/cri_dvci_io.{h,cpp}                DVCI / ADXF / CRI I/O probes + completion/pump fixes.
+//   features/execution/return_repair.{h,cpp}       Film-end / CRI-pump / shallow-destructor return repairs.
 //
 // ENVIRONMENT: every TOL_* switch is read through runtime/tol_env.h (getenv_s wrapper, cached).
 //
@@ -30,14 +32,16 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/ps2_pad_host.h"
 #include "runtime/tol_env.h"
-#include "runtime/features/feature_state.h"
-#include "runtime/features/boot_logos.h"
-#include "runtime/features/intro_movie.h"
-#include "runtime/features/title_screen.h"
-#include "runtime/features/app_state_gates.h"
-#include "runtime/features/vu0_sprite_loaders.h"
-#include "runtime/features/sif_rpc_file_server.h"
-#include "runtime/features/cri_dvci_io.h"
+#include "runtime/features/common/feature_state.h"
+#include "runtime/features/boot/boot_logos.h"
+#include "runtime/features/movie/intro_movie.h"
+#include "runtime/features/movie/movie_stage_gate.h"
+#include "runtime/features/menu/title_screen.h"
+#include "runtime/features/app/app_state_gates.h"
+#include "runtime/features/graphics/vu0_sprite_loaders.h"
+#include "runtime/features/io/sif_rpc_file_server.h"
+#include "runtime/features/io/cri_dvci_io.h"
+#include "runtime/features/execution/return_repair.h"
 
 #include <cstdio>
 #include <atomic>
@@ -48,7 +52,7 @@
 #include <vector>
 
 // Host-movie FFmpeg includes and tol_host_movie declarations now live in
-// features/intro_movie.cpp (host-side opening movie feature).
+// features/movie/intro_movie.cpp (host-side opening movie feature).
 
 // Host-level scheduler counters, defined in EeScheduler.cpp at global scope. Reading them from a probe
 // distinguishes "the guest thread is still being entered" from "the executor loop stopped turning".
@@ -73,7 +77,7 @@ extern uint64_t g_tolGuestTransfers;
 extern bool (*g_tolFilmEndedFn)();
 
 // Windows timing APIs used by the probe timers below (GetTickCount64 / QueryPerformanceCounter /
-// GetThreadTimes). Host-movie DLL loading moved to features/intro_movie.cpp.
+// GetThreadTimes). Host-movie DLL loading moved to features/movie/intro_movie.cpp.
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -104,7 +108,7 @@ extern std::atomic<uint64_t> g_tolMemsetBytes;
 
 namespace
 {
-// Host-movie and shared feature state now lives in features/feature_state.h/.cpp
+// Host-movie and shared feature state now lives in features/common/feature_state.h/.cpp
 // (see tol::state::* for the documented flags and pointers).
 
     // Cross-probe counters (see loaderStepProbe / fadeProbe / the [tcb4] sample in orderDispAProbe).
@@ -1671,43 +1675,8 @@ namespace
             gGsIsrPrev(rdram, ctx, runtime);
         }
         const uint64_t after = g_tolGuestTransfers;
-        // TOL_TITLE_WAKE=1: the unit start (FUN_00258F20) sets manager+0x24=1, kicks the graphics threads and then
-        // parks in SleepThread (0x19A1A0). FUN_00259848 refuses to process the stream entry while manager+0x24 is
-        // 1, so the parked thread must be woken each frame - the reference's VBlank does it. Wake it here while the
-        // word is set (the GS interrupt runs every frame, independent of the frame tick, which bails after boot).
-        static const bool sWake = tol::env::present("TOL_TITLE_WAKE");
-        if (sWake && runtime->Load32(rdram, ctx, 0x003B9A34u) == 1u)
-        {
-            auto &ee = runtime->eeScheduler();
-            int woken = -1;
-            const int32_t recorded = tol::state::busySleeperTid.load(std::memory_order_relaxed);
-            if (recorded > 0)
-            {
-                GuestThread *t = ee.thread(recorded);
-                if (t != nullptr && t->status == EeThreadStatus::Waiting && t->wait.reason == EeWaitReason::Sleep &&
-                    ee.wakeupThread(recorded, false) == 0)
-                    woken = recorded;
-            }
-            if (woken < 0)
-            {
-                for (int id = 1; id <= 8; ++id)
-                {
-                    GuestThread *t = ee.thread(id);
-                    if (t == nullptr || t->status != EeThreadStatus::Waiting ||
-                        t->wait.reason != EeWaitReason::Sleep)
-                        continue;
-                    if (ee.wakeupThread(id, false) == 0)
-                    {
-                        woken = id;
-                        break;
-                    }
-                }
-            }
-            static uint32_t sWakes = 0u;
-            if (++sWakes <= 8u || (sWakes % 300u) == 0u)
-                std::fprintf(stderr, "[titlewake] #%u mgr24=1 -> woke tid=%d (recorded=%d)\n", sWakes, woken,
-                             recorded);
-        }
+        // Feature interrupt hooks (e.g. title-screen wake on the GS interrupt path).
+        tol::state::runGuestInterruptHooks(runtime, rdram, ctx);
         static const bool sEnv = tol::env::present("TOL_TRACE_ORDER");
         static uint64_t sCalls = 0u;
         static uint64_t sTransfers = 0u;
@@ -5457,131 +5426,8 @@ namespace
         }
     }
 
-// Title/svc6/stream diagnostics moved to features/title_screen.cpp.
+// Title/svc6/stream diagnostics moved to features/menu/title_screen.cpp.
 // The per-VBlank pump is still installed from tol::features::titleScreen::install().
-    // FIX (per-address): FUN_001A35F0's epilogue row (0x1A36A0). FUN_001A1498 calls it from the single site
-    // 0x1A1524, so the only correct return address is 0x1A152C. At the opening film's end the shallow frame's
-    // $ra slot at 0x1FFFF38 is clobbered (TOL_SLOT38 measured the slot holding 1 while frames are recycled and
-    // 0xCDE/0xCFF at the failure), so `ld ra,0x8(sp)` returns to a small integer and the scheduler parks tid 1
-    // with pc=0xCDx..0xExx. Restore the call site's continuation instead (same pattern as retChainEpilogueProbe).
-    PS2Runtime::RecompiledFunction gMovieRetPrev = nullptr;
-    uint32_t gMovieRetFixes = 0u;
-    constexpr uint32_t kMovieRetEpiloguePc = 0x001A36A0u;
-    constexpr uint32_t kMovieRetReturnPc = 0x001A152Cu;
-
-    void movieRetRepair(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        if (gMovieRetPrev != nullptr)
-            gMovieRetPrev(rdram, ctx, runtime);
-        // Only the main EE thread owns the shallow frame at 0x1FFFF30; the same interior slot is dispatched by
-        // the CRI worker threads too, whose continuation is NOT 0x1A152C.
-        if (runtime->eeScheduler().currentThreadId() != 1)
-            return;
-        if (ctx->pc < 0x00100000u || !runtime->hasFunction(ctx->pc))
-        {
-            if (++gMovieRetFixes <= 12u)
-                std::fprintf(stderr, "[movieret] epilogue returned to 0x%08X -> 0x%08X (#%u)\n", ctx->pc,
-                             kMovieRetReturnPc, gMovieRetFixes);
-            ctx->pc = kMovieRetReturnPc;
-            SET_GPR_U32(ctx, 31, kMovieRetReturnPc);
-        }
-    }
-
-    // CRI/DVD service pump epilogues (FUN_00198260 / FUN_00198280 / FUN_00198210). Their saved-$ra words live
-    // in guest stack slots that are reused by shallower frames when the scheduler re-dispatches the interior
-    // continuation after a call-boundary preemption, so the epilogue row can load 1 (or another small integer)
-    // and jump to it (measured: pc=ra=1 sp=0x423490 s0=0x49c790 in the 0x1B7688 slot-5 pump). Re-express the
-    // epilogue with its known call-site continuation when the loaded word is not a dispatchable guest pc.
-    uint32_t gCriPumpRetRepairs = 0u;
-
-    void criPumpEpilogueRepair(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t returnPc,
-                               const char *tag)
-    {
-        const uint32_t sp = GPR_U32(ctx, 29);
-        const bool spOk = sp >= 0x00100000u && sp + 4u < PS2_RAM_SIZE;
-        uint32_t slot = spOk ? runtime->Load32(rdram, ctx, sp) : 0u;
-        const bool plausible = slot >= 0x00100000u && runtime->hasFunction(slot);
-        if (!plausible)
-        {
-            if (spOk)
-                runtime->Store32(rdram, ctx, sp, returnPc);
-            slot = returnPc;
-            ++gCriPumpRetRepairs;
-            if (tol::env::present("TOL_TRACE_CRIFIX") && gCriPumpRetRepairs <= 16u)
-                std::fprintf(stderr, "[crifix] %s sp=0x%08X slot -> 0x%08X (#%u)\n", tag, sp, returnPc,
-                             gCriPumpRetRepairs);
-        }
-        SET_GPR_U32(ctx, 31, slot);
-        SET_GPR_U32(ctx, 2, 0u);
-        SET_GPR_U32(ctx, 29, sp + 0x10u);
-        ctx->pc = slot;
-    }
-
-    void criPump260EpilogueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        criPumpEpilogueRepair(rdram, ctx, runtime, 0x00198240u, "0x198270");
-    }
-    void criPump280EpilogueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        criPumpEpilogueRepair(rdram, ctx, runtime, 0x00198248u, "0x198290");
-    }
-    void criPump210EpilogueFix(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        criPumpEpilogueRepair(rdram, ctx, runtime, 0x00198250u, "0x198228");
-    }
-
-    void installCriPumpEpilogueFix(PS2Runtime &runtime)
-    {
-        if (runtime.lookupFunction(0x00198270u) != nullptr)
-            runtime.replaceFunction(0x00198270u, &criPump260EpilogueFix);
-        if (runtime.lookupFunction(0x00198290u) != nullptr)
-            runtime.replaceFunction(0x00198290u, &criPump280EpilogueFix);
-        if (runtime.lookupFunction(0x00198228u) != nullptr)
-            runtime.replaceFunction(0x00198228u, &criPump210EpilogueFix);
-    }
-
-    void installMovieStreamReturnFix(PS2Runtime &runtime)
-    {
-        // TOL_TRACE_EE_THREADS_AFTERFILM: expose "the host film has ended" to the scheduler's thread table.
-        static const bool sFilmEndedFn = [] {
-            g_tolFilmEndedFn = []() { return tol::state::hostMovieEnded.load(std::memory_order_relaxed); };
-            return true;
-        }();
-        (void)sFilmEndedFn;
-        PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(kMovieRetEpiloguePc);
-        if (prev == nullptr)
-            return;
-        gMovieRetPrev = prev;
-        runtime.replaceFunction(kMovieRetEpiloguePc, &movieRetRepair);
-        // Also cover a normal entry at the prologue (0x1A35F0): then the epilogue runs inline and never reaches
-        // the wrapper above, but the same clobbered slot still produces a bad pc. Capture the entry $ra.
-        if (PS2Runtime::RecompiledFunction entry = runtime.lookupFunction(0x001A35F0u))
-        {
-            static PS2Runtime::RecompiledFunction sEntryPrev = entry;
-            runtime.replaceFunction(0x001A35F0u,
-                                    [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) {
-                                        const uint32_t entryRa = GPR_U32(ctx, 31);
-                                        sEntryPrev(rdram, ctx, runtime);
-                                        if (runtime->eeScheduler().currentThreadId() != 1)
-                                            return;
-                                        if (ctx->pc < 0x00100000u || !runtime->hasFunction(ctx->pc))
-                                        {
-                                            const uint32_t target =
-                                                (entryRa >= 0x00100000u && runtime->hasFunction(entryRa))
-                                                    ? entryRa
-                                                    : kMovieRetReturnPc;
-                                            if (++gMovieRetFixes <= 12u)
-                                                std::fprintf(stderr,
-                                                             "[movieret] entry returned to 0x%08X -> 0x%08X (#%u)\n",
-                                                             ctx->pc, target, gMovieRetFixes);
-                                            ctx->pc = target;
-                                            SET_GPR_U32(ctx, 31, target);
-                                        }
-                                    });
-        }
-        std::fprintf(stderr, "[movieret] return fix installed on 0x%08X\n", kMovieRetEpiloguePc);
-    }
-
     // ---------------------------------------------------------------------------------------------------------
     // TOL_RETCHAIN: the main EE thread (tid=1, entry crt0) died with pc = ra = 0x38. The scheduler's dispatch ring
     // names 0x001B4458 (FUN_001B43E0's tail-jump epilogue) as the last non-zero pc, and that epilogue restores $ra
@@ -6721,8 +6567,20 @@ namespace
                 tol::state::movieShowQueued.store(false, std::memory_order_relaxed);
             }
         }
+        const uint32_t entryS3 = GPR_U32(ctx, 19);
+        const uint32_t entryRa = GPR_U32(ctx, 31);
         if (gNodeDispatchPrev != nullptr)
             gNodeDispatchPrev(rdram, ctx, runtime);
+        if (tol::env::present("TOL_TRACE_MOVIE_DONE"))
+        {
+            static uint32_t sUpd = 0u;
+            ++sUpd;
+            if (sUpd <= 8u || (sUpd % 200u) == 0u)
+                std::fprintf(stderr,
+                             "[movieupd] #%u in a0=0x%08X s3=0x%08X ra=0x%08X | out a0=0x%08X s3=0x%08X pc=0x%08X ra=0x%08X\n",
+                             sUpd, obj, entryS3, entryRa, GPR_U32(ctx, 4), GPR_U32(ctx, 19), ctx->pc,
+                             GPR_U32(ctx, 31));
+        }
         if (enabled && tol::state::movieLoaderBuilt && obj == 0x0063D890u &&
             runtime->Load32(rdram, ctx, obj + 0x10u) == 0x003D4790u)
         {
@@ -6955,89 +6813,9 @@ namespace
             gPumpSlotPrev(rdram, ctx, runtime);
     }
 
-    PS2Runtime::RecompiledFunction gMovieStageDonePrev = nullptr;
-
-    void movieStageDoneProbe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        if (gMovieStageDonePrev != nullptr)
-            gMovieStageDonePrev(rdram, ctx, runtime);
-        if (tol::env::present("TOL_TRACE_MOVIE_DONE"))
-        {
-            static uint32_t sN = 0u;
-            ++sN;
-            if (sN <= 24u || (sN % 200u) == 0u)
-            {
-                const uint32_t a0 = GPR_U32(ctx, 4);
-                const uint32_t mgr = (a0 >= 0x00100000u && a0 + 0x18u < PS2_RAM_SIZE)
-                                         ? runtime->Load32(rdram, ctx, a0 + 0x14u)
-                                         : 0u;
-                std::fprintf(stderr,
-                             "[moviedone] #%u a0=0x%08X v0=%u mgr=0x%08X sub4=0x%08X +70=%u +74=%u +78=%u +5C=%u\n",
-                             sN, a0, GPR_U32(ctx, 2), mgr,
-                             (mgr >= 0x100000u && mgr + 8u < PS2_RAM_SIZE) ? runtime->Load32(rdram, ctx, mgr + 4u)
-                                                                             : 0u,
-                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
-                                 ? runtime->Load32(rdram, ctx, mgr + 0x70u)
-                                 : 0u,
-                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
-                                 ? runtime->Load32(rdram, ctx, mgr + 0x74u)
-                                 : 0u,
-                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
-                                 ? runtime->Load32(rdram, ctx, mgr + 0x78u)
-                                 : 0u,
-                             (mgr >= 0x100000u && mgr + 0x80u < PS2_RAM_SIZE)
-                                 ? runtime->Load32(rdram, ctx, mgr + 0x5Cu)
-                                 : 0u);
-            }
-        }
-        static const bool keep = tol::env::present("TOL_MOVIE_STAGE_KEEP");
-        if (keep)
-        {
-            static uint32_t sN = 0u;
-            if (sN++ < 8u)
-                std::fprintf(stderr, "[moviestage] keep: done=%u -> 0\n", GPR_U32(ctx, 2));
-            SET_GPR_U32(ctx, 2, 0u);
-        }
-        // TOL_MOVIE_SYNC_HOST=1 (experiment): make the guest movie stage live exactly as long as the
-        // host-presented film. While the host movie is active the stage's done test returns 0 (the
-        // 0x206310 loop keeps running); at the real host EOF it returns 1 so the stage exits and the
-        // loader proceeds to the next stage in order (logos -> movie -> title).
-        static const bool sSyncHost = tol::env::present("TOL_MOVIE_SYNC_HOST");
-        if (sSyncHost)
-        {
-            static bool sLoggedEnd = false;
-            const bool end = tol::state::hostMovieCleared.load(std::memory_order_relaxed);
-            if (!end)
-            {
-                if (GPR_U32(ctx, 2) != 0u)
-                    SET_GPR_U32(ctx, 2, 0u);
-            }
-            else
-            {
-                SET_GPR_U32(ctx, 2, 1u);
-                if (!sLoggedEnd)
-                {
-                    sLoggedEnd = true;
-                    std::fprintf(stderr, "[moviestage] sync-host: host film ended -> stage done=1\n");
-                }
-            }
-        }
-    }
-
-
 
     void installMovieProbe(PS2Runtime &runtime)
     {
-        // TOL_MOVIE_STAGE_KEEP=1: FUN_00206210 is the movie-stage node's "is the stage finished" test; it goes
-        // true (state 4) when the opening movie ends, and the loader then leaves the stage. In the reference the
-        // title screen is still driven from inside this stage (the title background is IPU video), so keeping the
-        // stage alive after the film is how the title loop is reached without leaving the node.
-        if (runtime.lookupFunction(0x00206210u) != nullptr)
-        {
-            gMovieStageDonePrev = runtime.lookupFunction(0x00206210u);
-            runtime.replaceFunction(0x00206210u, &movieStageDoneProbe);
-        }
-
         if (tol::env::present("TOL_TRACE_HOLD_PUMP"))
         {
             if (PS2Runtime::RecompiledFunction p = runtime.lookupFunction(0x001B7688u))
@@ -10176,44 +9954,8 @@ namespace tol
             }
         }
 
-        // TOL_TITLE_CHAIN=1: queue the title chain once (see maybeQueueTitleChain; also driven from the VBlank pump).
-        static const bool sTitleChain = tol::env::present("TOL_TITLE_CHAIN");
-        if (sTitleChain && tol::state::titlePhaseActive())
-            tol::features::titleScreen::maybeQueueTitleChain(runtime, rdram, ctx);
-        if (tol::env::present("TOL_TITLE_RESUME6"))
-        {
-            static uint32_t sCountdown = 600u;
-            static bool sDone = false;
-            if (tol::state::hostMovieEnded.load(std::memory_order_relaxed) && !sDone)
-            {
-                if (sCountdown > 0u)
-                {
-                    --sCountdown;
-                }
-                else
-                {
-                    sDone = true;
-                    const int rc1 = runtime->eeScheduler().resumeThread(6, false);
-                    const int rc2 = runtime->eeScheduler().wakeupThread(6, false);
-                    std::fprintf(stderr, "[titlechain] resume+wake tid 6 rc=%d/%d\n", rc1, rc2);
-                }
-            }
-        }
-        // TOL_TITLE_WAKE=1: FUN_00258F20 (the unit start's last step) sets manager+0x24=1, kicks the graphics
-        // threads and then SleepThread()s. The stream service walk (FUN_00259848) refuses to process its entry
-        // while manager+0x24 is 1, so the sleeper must be woken each frame - the reference's VBlank does it.
-        static const bool sTitleWake = tol::env::present("TOL_TITLE_WAKE");
-        if (sTitleWake && runtime->Load32(rdram, ctx, 0x003B9A34u) == 1u)
-        {
-            const int32_t sleeper = tol::state::busySleeperTid.load(std::memory_order_relaxed);
-            if (sleeper > 0)
-            {
-                const int rc = runtime->eeScheduler().wakeupThread(sleeper, false);
-                static uint32_t sWakes = 0u;
-                if (++sWakes <= 8u || (sWakes % 300u) == 0u)
-                    std::fprintf(stderr, "[titlewake] #%u wake tid=%d rc=%d (mgr24=1)\n", sWakes, sleeper, rc);
-            }
-        }
+        // Guest-frame hooks registered by features (title chain/wake, ...).
+        tol::state::runGuestFrameStartHooks(runtime, rdram, ctx);
 
         // Gate: the device exists and the pump is not inside itself. Deliberately NOT keyed on the
         // handle/device state: those flip 2 -> 0 -> 3 between ticks (measured), so any state test makes
@@ -10917,16 +10659,16 @@ namespace tol
         }
     }
 
-// Opening-movie host playback and the guest movie pump moved to features/intro_movie.cpp.
+// Opening-movie host playback and the guest movie pump moved to features/movie/intro_movie.cpp.
 // The movie-stage probes and fixes above/below stay in this file.
 
-// Startup-card fix/probes moved to features/boot_logos.cpp.
-// Title entity/sprite probes moved to features/title_screen.cpp.
+// Startup-card fix/probes moved to features/boot/boot_logos.cpp.
+// Title entity/sprite probes moved to features/menu/title_screen.cpp.
 
     // TOL_APP_UNLOCK / TOL_APP_FORCE_STATE / TOL_APP_SET_READY / TOL_APP_INIT_OK moved to
-    // features/app_state_gates.cpp.
+    // features/app/app_state_gates.cpp.
 
-// Title-screen probe moved to features/title_screen.cpp.
+// Title-screen probe moved to features/menu/title_screen.cpp.
 
     // TASK/FADE PROBES (TOL_TRACE_TASK=1) - diagnostic only.
     // The loader waits on the current task: 0x2048A8 { FUN_0015231C(); } while (FUN_001521C0(FUN_00152160())
@@ -11095,7 +10837,7 @@ namespace tol
     {
         // Shared feature state: capture the runtime and its 32 MB RDRAM pointer once so the feature
         // modules (features/*.h) and the per-VBlank/host-movie threads can use them without waiting
-        // for the first guest callback. See features/feature_state.h for the full state table.
+        // for the first guest callback. See features/common/feature_state.h for the full state table.
         tol::state::runtimeInstance = &runtime;
         tol::state::rdramBase = runtime.memory().getRDRAM();
 
@@ -11117,6 +10859,8 @@ namespace tol
         tol::features::sifRpcFileServer::install(runtime);
         installCriEndFunctionFix(runtime);
         tol::features::introMovie::install(runtime);
+        // Movie-stage completion gate (FUN_00206210): follows the host film's real EOF.
+        tol::features::movieStageGate::install(runtime);
         // 0x3059B0: the child step is an interior entry with no switch case (see childStepEntryFix).
         installChildStepEntryFix(runtime);
         installXferProbes(runtime);
@@ -11373,12 +11117,10 @@ namespace tol
         // The boot loader's "TTL LOOP" state word, captured from its own argument (see loaderLoopProbe).
         installLoaderLoopProbe(runtime);
         // Title screen feature: title chain, per-VBlank wake, PRESS START pad refresh,
-        // service-slot-6/stream/title probes. See features/title_screen.h.
+        // service-slot-6/stream/title probes. See features/menu/title_screen.h.
         tol::features::titleScreen::install(runtime);
-        // Post-film crash: FUN_001A35F0's epilogue returning through the clobbered top-of-stack $ra slot.
-        installMovieStreamReturnFix(runtime);
-        // CRI/DVD service pump epilogue rows: same clobbered saved-$ra class at the 0x198260 frame.
-        installCriPumpEpilogueFix(runtime);
+        // Film-end / CRI pump / shallow-destructor return-address repairs (features/execution/return_repair.h).
+        tol::features::returnRepair::install(runtime);
         // The main thread's fatal tail-jump epilogue (see retChainEntryProbe).
         installRetChainProbes(runtime);
         // The movie-phase loop object/vtable (see movieLoopProbe). Env: TOL_TRACE_MOVIE.

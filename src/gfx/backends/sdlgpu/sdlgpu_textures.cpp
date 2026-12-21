@@ -214,7 +214,54 @@ void GsTextureCache::reset() {
         }
     }
     m_entries.clear();
+    m_paletteUploadCount = 0u;
     releaseUploadPool();
+}
+
+void GsTextureCache::noteImageUpload(const GSTransferCommand &command, const uint8_t *data,
+                                     uint32_t sizeBytes) {
+    if (!data || command.direction != 0u)
+        return;
+    const uint32_t dpsm = command.bitbltbuf.dpsm & 0x3fu;
+    const uint32_t rrw = command.trxreg.rrw;
+    const uint32_t rrh = command.trxreg.rrh;
+    const uint32_t pixels = rrw * rrh;
+    if (pixels != 16u && pixels != 256u)
+        return;
+    if (command.trxpos.dsax != 0u || command.trxpos.dsay != 0u)
+        return;
+    uint32_t bpp = 0u;
+    if (dpsm == GS_PSM_CT32)
+        bpp = 4u;
+    else if (dpsm == GS_PSM_CT16 || dpsm == GS_PSM_CT16S)
+        bpp = 2u;
+    else
+        return;
+    if (sizeBytes < pixels * bpp)
+        return;
+    PaletteUpload *slot = nullptr;
+    for (uint32_t i = 0u; i < m_paletteUploadCount; ++i)
+        if (m_paletteUploads[i].dbp == command.bitbltbuf.dbp && m_paletteUploads[i].dpsm == dpsm) {
+            slot = &m_paletteUploads[i];
+            break;
+        }
+    if (slot == nullptr) {
+        if (m_paletteUploadCount >= 32u)
+            return;
+        slot = &m_paletteUploads[m_paletteUploadCount++];
+        slot->dbp = command.bitbltbuf.dbp;
+        slot->dpsm = dpsm;
+    }
+    slot->count = pixels;
+    for (uint32_t i = 0u; i < pixels; ++i) {
+        if (bpp == 4u) {
+            std::memcpy(&slot->entries[i], data + static_cast<size_t>(i) * 4u, 4u);
+        } else {
+            uint16_t v = 0u;
+            std::memcpy(&v, data + static_cast<size_t>(i) * 2u, 2u);
+            slot->entries[i] = v;
+        }
+    }
 }
 
 void GsTextureCache::invalidate(const GsPageSet &pages, InvalidationSource source) {
@@ -349,12 +396,39 @@ void GsTextureCache::buildPalette(const GsTextureKey &key) {
     const uint32_t clutOriginV = (key.texclut >> 16u) & 0xffffu;
     const uint32_t psm = key.psm & 0x3fu;
     const bool fourBit = psm == GS_PSM_T4 || psm == GS_PSM_T4HL || psm == GS_PSM_T4HH;
-    m_clutRgba.resize(fourBit ? 16u : 256u);
-    for (uint32_t raw = 0u; raw < m_clutRgba.size(); ++raw) {
+    const uint32_t count = fourBit ? 16u : 256u;
+    m_clutRgba.resize(count);
+
+    uint32_t rawValues[256] = {};
+    uint32_t nonzero = 0u;
+    for (uint32_t raw = 0u; raw < count; ++raw) {
         const uint32_t clutIndex = resolveClutIndex(raw, key.cpsm, key.csm, key.csa, key.psm);
-        const uint32_t clutX = clutOriginU + (clutIndex & 0x0fu);
-        const uint32_t clutY = clutOriginV + (clutIndex >> 4u);
-        const uint32_t entryValue = m_vram.read(key.cpsm, key.cbp, clutWidth, clutX, clutY);
+        const uint32_t entryX = clutIndex & 0x0fu;
+        const uint32_t entryY = clutIndex >> 4u;
+        const uint32_t clutX = clutOriginU + entryX;
+        const uint32_t clutY = clutOriginV + entryY;
+        rawValues[raw] = m_vram.read(key.cpsm, key.cbp, clutWidth, clutX, clutY);
+        if (rawValues[raw] != 0u)
+            ++nonzero;
+    }
+    if (nonzero == 0u) {
+        for (uint32_t i = 0u; i < m_paletteUploadCount; ++i) {
+            const PaletteUpload &up = m_paletteUploads[i];
+            if (up.dbp == key.cbp && up.dpsm == (key.cpsm & 0x3fu) && up.count >= count) {
+                uint32_t cachedNonzero = 0u;
+                for (uint32_t raw = 0u; raw < count; ++raw)
+                    if (up.entries[raw] != 0u)
+                        ++cachedNonzero;
+                if (cachedNonzero != 0u) {
+                    for (uint32_t raw = 0u; raw < count; ++raw)
+                        rawValues[raw] = up.entries[raw];
+                }
+                break;
+            }
+        }
+    }
+    for (uint32_t raw = 0u; raw < count; ++raw) {
+        const uint32_t entryValue = rawValues[raw];
         uint32_t color = 0u;
         switch (key.cpsm & 0x3fu) {
         case GS_PSM_CT16:
@@ -462,21 +536,7 @@ uint64_t GsTextureCache::expand(const GsTextureKey &key, const GsRegion &region)
             uint32_t color = 0u;
 
             if (indexed) {
-                const uint32_t clutIndex =
-                    resolveClutIndex(raw, key.cpsm, key.csm, key.csa, key.psm);
-                const uint32_t clutX = clutOriginU + (clutIndex & 0x0fu);
-                const uint32_t clutY = clutOriginV + (clutIndex >> 4u);
-                const uint32_t entryValue =
-                    m_vram.read(key.cpsm, key.cbp, clutWidth, clutX, clutY);
-                switch (key.cpsm & 0x3fu) {
-                case GS_PSM_CT16:
-                case GS_PSM_CT16S:
-                    color = applyTexa(texa, key.cpsm, rgba5551To8888(entryValue));
-                    break;
-                default:
-                    color = applyTexa(texa, key.cpsm, entryValue);
-                    break;
-                }
+                color = m_clutRgba[raw % m_clutRgba.size()];
             } else {
                 switch (psm) {
                 case GS_PSM_CT16:

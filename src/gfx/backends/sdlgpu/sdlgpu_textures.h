@@ -108,6 +108,13 @@ public:
     // Marks entries stale; repeated tile writes coalesce until the next acquire.
     void invalidate(const GsPageSet &pages, InvalidationSource source);
 
+    // Records a complete small palette-format image upload (16 or 256 entries,
+    // CT32/CT16) in linear entry order. The GS keeps a CLUT cache keyed by
+    // TEX0/CBP; T4 texture uploads can overlap the palette VRAM area without
+    // making the already-loaded palette disappear, so keep the last uploaded
+    // palette as a fallback when the VRAM bytes read as all zero.
+    void noteImageUpload(const GSTransferCommand &command, const uint8_t *data, uint32_t sizeBytes);
+
     const GsTextureCacheStats &stats() const { return m_stats; }
     void resetStats() { m_stats = {}; }
     size_t size() const { return m_entries.size(); }
@@ -150,6 +157,15 @@ private:
         // Created as a colour target too, so it can be built on the GPU.
         bool renderable = false;
     };
+
+    struct PaletteUpload {
+        uint32_t dbp = 0u;
+        uint32_t dpsm = 0u;
+        uint32_t count = 0u;
+        uint32_t entries[256] = {};
+    };
+    PaletteUpload m_paletteUploads[32];
+    uint32_t m_paletteUploadCount = 0u;
 
     bool build(const GsTextureKey &key, Entry &entry, std::string &error);
     bool resolveSource(const GsTextureKey &key, const GsRegion &region, std::string &error);
