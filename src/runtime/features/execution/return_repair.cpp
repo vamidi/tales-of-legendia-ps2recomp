@@ -24,10 +24,12 @@ namespace tol::features::returnRepair
         constexpr uint32_t kCriPump280EntryPc = 0x00198290u;
         constexpr uint32_t kCriPump210EntryPc = 0x00198228u;
 
-        constexpr size_t kShallowSiteCount = 2u;
+        constexpr size_t kShallowSiteCount = 13u;
         constexpr uint32_t kShallowFrameSize = 0x30u;
         constexpr uint32_t kShallowWrapSpan = 0x200u;
-        constexpr size_t kShadowReturnSlots = 16u;
+        constexpr size_t kShadowReturnSlots = 32u;
+
+        constexpr size_t kShallowAliasCount = 3u;
 
         // Wraps every instruction row the dense recompiler emitted for one guest function, so a
         // thread resumed at a continuation row (not just the entry row) records/repairs its return.
@@ -44,15 +46,27 @@ namespace tol::features::returnRepair
             {
                 installMovieReturnRepair(runtime);
                 installCriPumpEpilogueRepair(runtime);
-                installShallowDestructorReturnRepair(runtime);
+                installShallowReturnRepair(runtime);
             }
 
         private:
             struct ShallowReturnSite
             {
                 uint32_t entryPc = 0u;
+                uint32_t frameSize = 0x30u;
                 PS2Runtime::RecompiledFunction entryPrev = nullptr;
             };
+
+            // Alternate entry points that tail-call a tracked function through a direct C++ call
+            // (thunks emitted for 0x1EE600/0x1EE810 and the 0x1981E8 wrapper). The dense recompiler
+            // calls the target body directly there, bypassing the target's function-table entry, so
+            // the alias entry pushes the same site's shadow record before invoking its own body.
+            struct ShallowAlias
+            {
+                size_t siteIndex = 0u;
+                PS2Runtime::RecompiledFunction prev = nullptr;
+            };
+            ShallowAlias shallowAliases_[kShallowAliasCount];
 
             struct ShadowReturn
             {
@@ -60,7 +74,12 @@ namespace tol::features::returnRepair
                 int32_t site = 0;
                 uint32_t entrySp = 0u;
                 uint32_t ra = 0u;
+                uint32_t seq = 0u;
                 bool used = false;
+                // Callee-saved GPRs at entry. A shallow frame suspended at the top of the stack can
+                // have its saved $s0..$s7 slots overwritten as well as $ra; restoring these on
+                // completion keeps the caller's object pointers intact.
+                __m128i sRegs[8]{};
             };
 
             // ---- film-end epilogue (FUN_001A35F0) ------------------------------------------------
@@ -178,7 +197,11 @@ namespace tol::features::returnRepair
                                             });
             }
 
-            // ---- shallow destructor return shadow ------------------------------------------------
+            // ---- shallow-frame return shadow ------------------------------------------------
+            // Functions entered at the top of the main stack whose saved $ra can be clobbered by
+            // deeper frames at the same address before their epilogue runs:
+            //   FUN_00206080 / FUN_003350F0: film-end movie-loader and GUI destructors.
+            //   FUN_001AD2E8: New Game transition event-table sweep (0x1AD358 epilogue, frame 0x30).
             ShadowReturn shadowReturns_[kShadowReturnSlots];
             ShallowReturnSite shallowSites_[kShallowSiteCount];
 
@@ -187,34 +210,86 @@ namespace tol::features::returnRepair
                 return pc >= 0x00100000u && pc < 0x00400000u && runtime.hasFunction(pc);
             }
 
-            void shadowReturnPush(size_t site, int32_t tid, uint32_t entrySp, uint32_t ra)
+            // RPC callbacks are queued with $ra=0 as their completion sentinel, so a saved return of 0
+            // is valid for a shallow callback frame and must be restored like a guest continuation.
+            static bool isRestorableReturn(PS2Runtime &runtime, uint32_t pc)
             {
+                return pc == 0u || isDispatchablePc(runtime, pc);
+            }
+
+            static bool ret4TraceEnabled()
+            {
+                static const bool enabled = tol::env::present("TOL_TRACE_RET4");
+                return enabled;
+            }
+
+            static bool traceEnabled()
+            {
+                static const bool enabled = tol::env::present("TOL_TRACE_RETREPAIR");
+                return enabled;
+            }
+
+            uint32_t shadowSeq_ = 0u;
+
+            void shadowReturnPush(size_t site, int32_t tid, uint32_t entrySp, uint32_t ra,
+                                  const R5900Context *ctx)
+            {
+                ShadowReturn *freeSlot = nullptr;
+                ShadowReturn *oldest = nullptr;
                 for (ShadowReturn &slot : shadowReturns_)
                 {
                     if (!slot.used)
                     {
-                        slot = {tid, static_cast<int32_t>(site), entrySp, ra, true};
-                        return;
+                        freeSlot = &slot;
+                        break;
                     }
+                    if (oldest == nullptr || slot.seq < oldest->seq)
+                        oldest = &slot;
                 }
+                // A stale record (an invocation that never completed through this wrapper) must not
+                // starve new entries; recycle the oldest record when the table is full.
+                ShadowReturn &target = freeSlot != nullptr ? *freeSlot : *oldest;
+                if (freeSlot == nullptr)
+                    std::fprintf(stderr, "[retrepair] shadow table full; recycling site=%d tid=%d\n",
+                                 target.site, target.tid);
+                target.tid = tid;
+                target.site = static_cast<int32_t>(site);
+                target.entrySp = entrySp;
+                target.ra = ra;
+                target.seq = ++shadowSeq_;
+                target.used = true;
+                for (size_t i = 0u; i < 8u; ++i)
+                    target.sRegs[i] = ctx->r[16u + i];
             }
 
             uint32_t shadowReturnPeek(size_t site, int32_t tid, uint32_t frameSp, bool &found,
-                                      uint32_t *entrySpOut)
+                                      uint32_t *entrySpOut, __m128i *sOut)
             {
+                const uint32_t frameSize = shallowSites_[site].frameSize;
+                const ShadowReturn *best = nullptr;
                 for (const ShadowReturn &slot : shadowReturns_)
                 {
                     if (!slot.used || slot.tid != tid || slot.site != static_cast<int32_t>(site))
                         continue;
                     // Called from a continuation row while the function's own frame is allocated:
-                    // frameSp = entrySp - 0x30 (both functions have a 0x30-byte frame).
-                    if (frameSp + kShallowFrameSize == slot.entrySp)
+                    // frameSp = entrySp - frameSize.
+                    if (frameSp + frameSize == slot.entrySp &&
+                        (best == nullptr || slot.seq > best->seq))
                     {
-                        found = true;
-                        if (entrySpOut != nullptr)
-                            *entrySpOut = slot.entrySp;
-                        return slot.ra;
+                        best = &slot;
                     }
+                }
+                if (best != nullptr)
+                {
+                    found = true;
+                    if (entrySpOut != nullptr)
+                        *entrySpOut = best->entrySp;
+                    if (sOut != nullptr)
+                    {
+                        for (size_t i = 0u; i < 8u; ++i)
+                            sOut[i] = best->sRegs[i];
+                    }
+                    return best->ra;
                 }
                 found = false;
                 return 0u;
@@ -222,35 +297,122 @@ namespace tol::features::returnRepair
 
             void shadowReturnConsume(size_t site, int32_t tid, uint32_t entrySp)
             {
+                ShadowReturn *best = nullptr;
                 for (ShadowReturn &slot : shadowReturns_)
                 {
-                    if (slot.used && slot.tid == tid && slot.site == static_cast<int32_t>(site) &&
-                        slot.entrySp == entrySp)
+                    if (!slot.used || slot.tid != tid || slot.site != static_cast<int32_t>(site) ||
+                        slot.entrySp != entrySp)
+                        continue;
+                    if (best == nullptr || slot.seq > best->seq)
+                        best = &slot;
+                }
+                if (best != nullptr)
+                    best->used = false;
+            }
+
+            void runShallowEntry(size_t siteIndex, PS2Runtime::RecompiledFunction prev, uint8_t *rdram,
+                                 R5900Context *ctx, PS2Runtime *runtime)
+            {
+                const int32_t tid = static_cast<int32_t>(runtime->eeScheduler().currentThreadId());
+                const uint32_t entrySp = GPR_U32(ctx, 29);
+                const uint32_t entryRa = GPR_U32(ctx, 31);
+                if (siteIndex == 4u && ret4TraceEnabled())
+                {
+                    static uint32_t sEntries = 0u;
+                    if (++sEntries <= 200u)
+                        std::fprintf(stderr, "[ret4] enter tid=%d pc=0x%08X sp=0x%08X ra=0x%08X\n", tid, ctx->pc,
+                                     entrySp, entryRa);
+                }
+                __m128i entryS[8]{};
+                for (size_t i = 0u; i < 8u; ++i)
+                    entryS[i] = ctx->r[16u + i];
+                shadowReturnPush(siteIndex, tid, entrySp, entryRa, ctx);
+                if (prev != nullptr)
+                    prev(rdram, ctx, runtime);
+                const uint32_t spAfter = GPR_U32(ctx, 29);
+                const bool completed = (spAfter == entrySp);
+                if (completed)
+                {
+                    bool repaired = false;
+                    const uint32_t raNow = GPR_U32(ctx, 31);
+                    if (!isDispatchablePc(*runtime, ctx->pc) && isRestorableReturn(*runtime, entryRa))
                     {
-                        slot.used = false;
-                        return;
+                        if (ctx->pc != entryRa)
+                        {
+                            ctx->pc = entryRa;
+                            SET_GPR_U32(ctx, 31, entryRa);
+                            repaired = true;
+                        }
+                        else if (raNow != entryRa)
+                        {
+                            SET_GPR_U32(ctx, 31, entryRa);
+                            repaired = true;
+                        }
+                    }
+                    else if (!isDispatchablePc(*runtime, raNow) && isRestorableReturn(*runtime, entryRa) &&
+                             raNow != entryRa)
+                    {
+                        // Tail-jump epilogue: pc is the jump target, but the restored $ra is the
+                        // clobbered slot value that the callee would return through.
+                        SET_GPR_U32(ctx, 31, entryRa);
+                        repaired = true;
+                    }
+                    if (repaired || traceEnabled())
+                    {
+                        static uint32_t sLogs = 0u;
+                        if (siteIndex >= 4u || repaired || ++sLogs <= 120u)
+                            std::fprintf(stderr,
+                                         "[retrepair] site=%zu tid=%d entry sp=0x%08X ra=0x%08X -> pc=0x%08X "
+                                         "ra=0x%08X sp=0x%08X repaired=%d\n",
+                                         siteIndex, tid, entrySp, entryRa, ctx->pc, GPR_U32(ctx, 31), spAfter,
+                                         repaired ? 1 : 0);
+                    }
+                    {
+                        bool changed = false;
+                        for (size_t i = 0u; i < 8u; ++i)
+                        {
+                            if (GPR_U32(ctx, static_cast<int>(16u + i)) !=
+                                static_cast<uint32_t>(_mm_extract_epi32(entryS[i], 0)))
+                                changed = true;
+                        }
+                        if (changed)
+                        {
+                            static uint32_t sRegRepairs = 0u;
+                            if (++sRegRepairs <= 24u)
+                                std::fprintf(stderr,
+                                             "[retrepair] site=%zu tid=%d S-register restore (entry sp=0x%08X "
+                                             "s0=0x%08X -> 0x%08X)\n",
+                                             siteIndex, tid, entrySp, GPR_U32(ctx, 16),
+                                             static_cast<uint32_t>(_mm_extract_epi32(entryS[0], 0)));
+                        }
+                        for (size_t i = 0u; i < 8u; ++i)
+                            ctx->r[16u + i] = entryS[i];
                     }
                 }
+                if (completed)
+                    shadowReturnConsume(siteIndex, tid, spAfter);
             }
 
             void onShallowEntry(size_t siteIndex, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             {
-                ShallowReturnSite &site = shallowSites_[siteIndex];
-                const int32_t tid = static_cast<int32_t>(runtime->eeScheduler().currentThreadId());
-                const uint32_t entrySp = GPR_U32(ctx, 29);
-                const uint32_t entryRa = GPR_U32(ctx, 31);
-                shadowReturnPush(siteIndex, tid, entrySp, entryRa);
-                if (site.entryPrev != nullptr)
-                    site.entryPrev(rdram, ctx, runtime);
-                const uint32_t spAfter = GPR_U32(ctx, 29);
-                const bool completed = (spAfter == entrySp);
-                if (completed && !isDispatchablePc(*runtime, ctx->pc) && isDispatchablePc(*runtime, entryRa))
+                runShallowEntry(siteIndex, shallowSites_[siteIndex].entryPrev, rdram, ctx, runtime);
+            }
+
+            void onShallowAlias(size_t aliasIndex, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+            {
+                ShallowAlias &alias = shallowAliases_[aliasIndex];
+                static const bool sTrace = tol::env::present("TOL_TRACE_ALIAS");
+                if (sTrace)
                 {
-                    ctx->pc = entryRa;
-                    SET_GPR_U32(ctx, 31, entryRa);
+                    static uint32_t sLogs = 0u;
+                    if (++sLogs <= 60u)
+                        std::fprintf(stderr,
+                                     "[retrepair] alias idx=%zu site=%zu enter tid=%d sp=0x%08X ra=0x%08X\n",
+                                     aliasIndex, alias.siteIndex,
+                                     static_cast<int>(runtime->eeScheduler().currentThreadId()), GPR_U32(ctx, 29),
+                                     GPR_U32(ctx, 31));
                 }
-                if (completed)
-                    shadowReturnConsume(siteIndex, tid, spAfter);
+                runShallowEntry(alias.siteIndex, alias.prev, rdram, ctx, runtime);
             }
 
             void onShallowResume(size_t siteIndex, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -258,65 +420,186 @@ namespace tol::features::returnRepair
                 ShallowReturnSite &site = shallowSites_[siteIndex];
                 const int32_t tid = static_cast<int32_t>(runtime->eeScheduler().currentThreadId());
                 const uint32_t spBefore = GPR_U32(ctx, 29);
+                const uint32_t pcBefore = ctx->pc;
+                const uint32_t raBefore = GPR_U32(ctx, 31);
                 bool found = false;
                 uint32_t entrySp = 0u;
-                const uint32_t saved = shadowReturnPeek(siteIndex, tid, spBefore, found, &entrySp);
+                __m128i savedS[8]{};
+                const uint32_t saved = shadowReturnPeek(siteIndex, tid, spBefore, found, &entrySp, savedS);
+                if (siteIndex == 4u && ret4TraceEnabled())
+                {
+                    static uint32_t sResumes = 0u;
+                    if (++sResumes <= 300u)
+                        std::fprintf(stderr,
+                                     "[ret4] resume tid=%d pc=0x%08X sp=0x%08X ra=0x%08X found=%d entrySp=0x%08X "
+                                     "saved=0x%08X\n",
+                                     tid, pcBefore, spBefore, raBefore, static_cast<int>(found), entrySp, saved);
+                }
                 if (site.entryPrev != nullptr)
                     site.entryPrev(rdram, ctx, runtime);
                 const uint32_t spAfter = GPR_U32(ctx, 29);
                 const bool completed = found && (spAfter == entrySp);
-                if (completed && !isDispatchablePc(*runtime, ctx->pc) && isDispatchablePc(*runtime, saved))
+                if (siteIndex == 4u && ret4TraceEnabled())
                 {
-                    ctx->pc = saved;
-                    SET_GPR_U32(ctx, 31, saved);
+                    static uint32_t sAfter = 0u;
+                    if (++sAfter <= 300u)
+                        std::fprintf(stderr,
+                                     "[ret4] after  tid=%d pc=0x%08X sp=0x%08X ra=0x%08X completed=%d\n", tid,
+                                     ctx->pc, spAfter, GPR_U32(ctx, 31), static_cast<int>(completed));
+                }
+                if (completed)
+                {
+                    bool repaired = false;
+                    const uint32_t raNow = GPR_U32(ctx, 31);
+                    if (!isDispatchablePc(*runtime, ctx->pc) && isRestorableReturn(*runtime, saved))
+                    {
+                        if (ctx->pc != saved)
+                        {
+                            ctx->pc = saved;
+                            SET_GPR_U32(ctx, 31, saved);
+                            repaired = true;
+                        }
+                        else if (raNow != saved)
+                        {
+                            SET_GPR_U32(ctx, 31, saved);
+                            repaired = true;
+                        }
+                    }
+                    else if (!isDispatchablePc(*runtime, raNow) && isRestorableReturn(*runtime, saved) &&
+                             raNow != saved)
+                    {
+                        SET_GPR_U32(ctx, 31, saved);
+                        repaired = true;
+                    }
+                    if (repaired)
+                        std::fprintf(stderr,
+                                     "[retrepair] site=%zu (resume) tid=%d entry sp=0x%08X savedRa=0x%08X -> "
+                                     "pc=0x%08X ra=0x%08X sp=0x%08X\n",
+                                     siteIndex, tid, entrySp, saved, ctx->pc, GPR_U32(ctx, 31), spAfter);
+                    {
+                        bool changed = false;
+                        for (size_t i = 0u; i < 8u; ++i)
+                        {
+                            if (GPR_U32(ctx, static_cast<int>(16u + i)) !=
+                                static_cast<uint32_t>(_mm_extract_epi32(savedS[i], 0)))
+                                changed = true;
+                        }
+                        if (changed)
+                        {
+                            static uint32_t sRegResumeRepairs = 0u;
+                            if (++sRegResumeRepairs <= 24u)
+                                std::fprintf(stderr,
+                                             "[retrepair] site=%zu (resume) tid=%d S-register restore (entry "
+                                             "sp=0x%08X s0=0x%08X -> 0x%08X)\n",
+                                             siteIndex, tid, entrySp, GPR_U32(ctx, 16),
+                                             static_cast<uint32_t>(_mm_extract_epi32(savedS[0], 0)));
+                        }
+                        for (size_t i = 0u; i < 8u; ++i)
+                            ctx->r[16u + i] = savedS[i];
+                    }
                 }
                 if (completed)
                     shadowReturnConsume(siteIndex, tid, spAfter);
             }
 
-            void installShallowDestructorReturnRepair(PS2Runtime &runtime)
+            template <size_t SiteIndex>
+            static void shallowEntryThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             {
-                const uint32_t entries[kShallowSiteCount] = {0x00206080u, 0x003350F0u};
-                for (size_t siteIndex = 0u; siteIndex < kShallowSiteCount; ++siteIndex)
+                instance().onShallowEntry(SiteIndex, rdram, ctx, runtime);
+            }
+
+            template <size_t SiteIndex>
+            static void shallowResumeThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+            {
+                instance().onShallowResume(SiteIndex, rdram, ctx, runtime);
+            }
+
+            template <size_t AliasIndex>
+            static void shallowAliasThunk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+            {
+                instance().onShallowAlias(AliasIndex, rdram, ctx, runtime);
+            }
+
+            template <size_t AliasIndex>
+            void installShallowAlias(PS2Runtime &runtime, uint32_t aliasPc, size_t siteIndex)
+            {
+                ShallowAlias &alias = shallowAliases_[AliasIndex];
+                alias.siteIndex = siteIndex;
+                PS2Runtime::RecompiledFunction original = runtime.lookupFunction(aliasPc);
+                if (original == nullptr)
                 {
-                    ShallowReturnSite &site = shallowSites_[siteIndex];
-                    site.entryPc = entries[siteIndex];
-                    PS2Runtime::RecompiledFunction original = runtime.lookupFunction(entries[siteIndex]);
-                    if (original == nullptr)
-                        continue;
-                    site.entryPrev = original;
-                    for (uint32_t addr = entries[siteIndex]; addr < entries[siteIndex] + kShallowWrapSpan;
-                         addr += 4u)
-                    {
-                        if (runtime.lookupFunction(addr) != original)
-                            break;
-                        if (siteIndex == 0u && addr == entries[siteIndex])
-                            runtime.replaceFunction(addr, &shallowEntryThunk0);
-                        else if (siteIndex == 0u)
-                            runtime.replaceFunction(addr, &shallowResumeThunk0);
-                        else if (addr == entries[siteIndex])
-                            runtime.replaceFunction(addr, &shallowEntryThunk1);
-                        else
-                            runtime.replaceFunction(addr, &shallowResumeThunk1);
-                    }
+                    std::fprintf(stderr, "[retrepair] alias 0x%08X NOT installed (no function)\n", aliasPc);
+                    return;
+                }
+                alias.prev = original;
+                runtime.replaceFunction(aliasPc, &shallowAliasThunk<AliasIndex>);
+                std::fprintf(stderr, "[retrepair] alias site=%zu on 0x%08X installed (orig=%p)\n", siteIndex, aliasPc,
+                             reinterpret_cast<void *>(original));
+            }
+
+            template <size_t SiteIndex>
+            void installShallowSite(PS2Runtime &runtime, uint32_t entryPc, uint32_t frameSize)
+            {
+                ShallowReturnSite &site = shallowSites_[SiteIndex];
+                site.entryPc = entryPc;
+                site.frameSize = frameSize;
+                PS2Runtime::RecompiledFunction original = runtime.lookupFunction(entryPc);
+                if (original == nullptr)
+                    return;
+                site.entryPrev = original;
+                for (uint32_t addr = entryPc; addr < entryPc + kShallowWrapSpan; addr += 4u)
+                {
+                    if (runtime.lookupFunction(addr) != original)
+                        break;
+                    runtime.replaceFunction(addr, addr == entryPc ? &shallowEntryThunk<SiteIndex>
+                                                                  : &shallowResumeThunk<SiteIndex>);
                 }
             }
 
-            static void shallowEntryThunk0(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+            void installShallowReturnRepair(PS2Runtime &runtime)
             {
-                instance().onShallowEntry(0u, rdram, ctx, runtime);
-            }
-            static void shallowResumeThunk0(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-            {
-                instance().onShallowResume(0u, rdram, ctx, runtime);
-            }
-            static void shallowEntryThunk1(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-            {
-                instance().onShallowEntry(1u, rdram, ctx, runtime);
-            }
-            static void shallowResumeThunk1(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-            {
-                instance().onShallowResume(1u, rdram, ctx, runtime);
+                installShallowSite<0>(runtime, 0x00206080u, 0x30u);
+                installShallowSite<1>(runtime, 0x003350F0u, 0x30u);
+                installShallowSite<2>(runtime, 0x001AD2E8u, 0x30u);
+                installShallowSite<3>(runtime, 0x0019B978u, 0x10u);
+                installShallowSite<4>(runtime, 0x002151B8u, 0x10u);
+                // Stream/CRI per-frame dispatchers whose saved $ra lives at the shared top-of-stack
+                // slot 0x1FFFF30 when called from the main service loop:
+                //   FUN_001A1498 (frame 0x30, saved $ra at sp+0x20) -> calls 0x19BCA0/0x19B978 and
+                //     walks the 16-entry stream event table (0x393240).
+                //   FUN_001A9A08 (frame 0x20, saved $ra at sp+0x10) -> walks the 32-entry callback table
+                //     (0x499F00), including the CD/DVD device tick 0x1AD2E8.
+                //   FUN_0019BCA0 (frame 0x20) -> calls 0x19B978 per entry; tracked as an inner frame for
+                //     the path where 0x1A1498 is not the one clobbered.
+                installShallowSite<5>(runtime, 0x001A1498u, 0x30u);
+                installShallowSite<6>(runtime, 0x001A9A08u, 0x20u);
+                installShallowSite<7>(runtime, 0x0019BCA0u, 0x20u);
+                // SIF RPC wrapper frames (parameter block on the stack, saved $ra at 0x1FFFF30)
+                // entered at the top of the main stack from field-script command handlers:
+                //   FUN_00215C98: cmd 0x11 wrapper (frame 0x30).
+                //   FUN_00216A10: cmd 0x2A wrapper (frame 0x40).
+                // Both block in WaitSema while the RPC completion callback signals, so the shared
+                // 0x1FFFF30 slot is overwritten before the epilogue reloads $ra.
+                installShallowSite<8>(runtime, 0x00215C98u, 0x30u);
+                installShallowSite<9>(runtime, 0x00216A10u, 0x40u);
+                // Field scene-tree update (frame 0x20 each):
+                //   FUN_001640C0 (vtable+0x14) invokes a node's +0x18 handler, +0x1C child walker,
+                //     and +0x20 handler using $s0 as the node pointer.
+                //   FUN_00164140 (vtable+0x1C) walks children; its saved $s0 lives at the shared
+                //     0x1FFFF30 slot and is overwritten to 1 while suspended, so the caller resumes
+                //     with $s0 == 1 and faults on the next vtable load.
+                installShallowSite<10>(runtime, 0x001640C0u, 0x20u);
+                installShallowSite<11>(runtime, 0x00164140u, 0x20u);
+                // CRI/ADXF stream tick (frame 0x20, saved $ra at 0x1FFFF38): called at the top
+                // of the main stack from the field loader; its $ra slot is overwritten to 0xB91
+                // while the stream waits for a device read.
+                installShallowSite<12>(runtime, 0x001972E0u, 0x20u);
+                // Direct-call aliases: dense thunks and the 0x1981E8 wrapper tail-call the tracked
+                // function from C++, bypassing its function-table entry. Push the same site shadow
+                // at the alias entry so interior resumes still have the saved return and S-registers.
+                installShallowAlias<0>(runtime, 0x001EE600u, 8u);  // thunk -> FUN_00215C98
+                installShallowAlias<1>(runtime, 0x001EE810u, 9u);  // thunk -> FUN_00216A10
+                installShallowAlias<2>(runtime, 0x001981E8u, 5u);  // tail-call -> FUN_001A1498
             }
         };
     } // namespace

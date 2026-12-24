@@ -7,7 +7,6 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/features/common/feature_state.h"
-#include "runtime/ps2_pad_host.h"
 #include "runtime/tol_env.h"
 
 #include <atomic>
@@ -38,7 +37,6 @@ namespace tol::features::titleScreen
         constexpr uint32_t kSpriteBuilderPc = 0x00239D00u;
         constexpr uint32_t kTitleScreenStepPc = 0x00365630u;
         constexpr uint32_t kStreamManagerBusyWord = 0x003B9A34u;
-        constexpr uint32_t kCachedPadWord = 0x00496AD0u;
         constexpr uint32_t kTid6ServiceLoopHead = 0x00198FA0u;
 
         // Entire title/menu feature: callbacks are captureless thunks that forward to this instance,
@@ -124,7 +122,6 @@ namespace tol::features::titleScreen
             bool resume6Done_ = false;
             uint32_t titleWakeWakes_ = 0u;
             uint32_t interruptWakes_ = 0u;
-            uint32_t lastHeld_ = 0u;
             uint32_t vblankTicks_ = 0u;
             uint32_t wakeDetailLogs_ = 0u;
             uint32_t pageHash_[4] = {};
@@ -293,7 +290,6 @@ namespace tol::features::titleScreen
             {
                 if (runtimeInstance == nullptr || rdramBase == nullptr || !titlePhaseActive())
                     return;
-                injectPadWord();
                 // TOL_TITLE_WAKE=1: legacy post-film service-wake experiment (the dense corpus reaches
                 // the title without it; the wake also changes thread priorities, so it stays opt-in).
                 static const bool env = tol::env::present("TOL_TITLE_WAKE");
@@ -314,31 +310,6 @@ namespace tol::features::titleScreen
                                  mgr24, woke, resumed);
                 dumpTitleVramIfRequested();
                 logTitleNodeTraceIfRequested();
-            }
-
-            void injectPadWord()
-            {
-                // PRESS START / in-game pad mirror (default on after the film; TOL_PAD_INJECT=0 opts
-                // out). The guest caches its pad word at 0x496AD0 (`FUN_00153010(0) & 8`, PAD_START),
-                // normally refreshed asynchronously by the IOP pad module. That service is not
-                // emulated here, so mirror the host/script held mask into the cached word on every
-                // VBlank. This is what makes the title respond to real input and lets a
-                // DQ8_PAD_SCRIPT drive it deterministically.
-                static const bool sPadInject = [] {
-                    const std::string v = tol::env::str("TOL_PAD_INJECT");
-                    if (v.empty())
-                        return true;
-                    return !(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f' || v[0] == 'F');
-                }();
-                if (!sPadInject)
-                    return;
-                const uint32_t held = ps2PadHeldMask();
-                std::memcpy(rdramBase + kCachedPadWord, &held, sizeof(held));
-                if (held != lastHeld_)
-                {
-                    lastHeld_ = held;
-                    std::fprintf(stderr, "[padinject] held -> 0x%04X\n", held);
-                }
             }
 
             // While manager+0x24 is 1, wake one sleeping thread (the unit-start sleeper).

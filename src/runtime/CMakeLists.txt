@@ -15,6 +15,7 @@ add_executable(tol
     features/io/sif_rpc_file_server.cpp
     features/io/cri_dvci_io.cpp
     features/execution/return_repair.cpp
+    features/input/pad_input_bridge.cpp
 )
 
 # The host-IP profiler needs DbgHelp for symbols. It deliberately does NOT link winmm by hand: winmm.lib is

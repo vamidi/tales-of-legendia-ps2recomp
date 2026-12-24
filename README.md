@@ -10,9 +10,14 @@ implements the PS2 subsystems the game talks to (memory, GS/GIF, VU0/VU1, IPU, I
 audio, pads). There is no emulator loop: the guest MIPS runs as recompiled native code.
 
 The port boots the retail disc, shows "NOW LOADING", plays the three startup logo cards
-(namco, Project "MelFes", Sofdec + ADX) with the correct centred geometry and fade, and enters the
-opening movie. Getting the movie presentation fully correct is the current milestone. Progress,
-measurements and the next step are in [`PS2_PROJECT_STATE.md`](PS2_PROJECT_STATE.md).
+(namco, Project "MelFes", Sofdec + ADX), presents the opening movie, reaches the PRESS START
+title and the in-game New Game menu, and accepts scripted/host controller input through the
+game's own pad updater. Confirming New Game now starts the field transition: the field loader
+runs (channel 6), the scene-tree update fires, and the field's VIF1 draw chains (4.1–6.6 MB)
+begin submitting to the GS. The current milestone is finishing that field transition: the
+field phase is very slow (VIF1/GS/VU1 processing, ~1 fps) and its rendered output still has
+wrong/partial geometry, and one timing-dependent variant misses the New Game confirm.
+Progress, measurements and the next step are in [`PS2_PROJECT_STATE.md`](PS2_PROJECT_STATE.md).
 
 ### Requirements
 
@@ -69,22 +74,35 @@ measured presents/s and per-stage times, `TOL_GS_HOLD=1` prints long backend loc
 Diagnostics (`TOL_TRACE_CARD`, `TOL_TRACE_CARDSPR`, `TOL_TRACE_IPU`, `TOL_TRACE_FADEYIELD`, …) and
 the reference PCSX2 probes under `tools/` are documented in `PS2_PROJECT_STATE.md`.
 
+Current New Game / field-loading diagnostics:
+
+- `TOL_WATCHDOG=1` reports the stuck guest context (`pc/ra/sp`), a stack window and the last
+  inter-function transfers when the EE cycle counter stops advancing.
+- `TOL_TRACE_VIF1CHAIN=1` logs large VIF1 DMA chains and per-packet `processVIF1Data` timing
+  (`msUnpack` / `msDirect` / `msMscal`, progress, and slow commands).
+- `TOL_TRACE_ALIAS=1` logs entries into the direct-call return-repair alias wrappers
+  (`0x1EE600`, `0x1EE810`, `0x1981E8`).
+- Scripted input is driven with `TOL_PAD_SCRIPT=<path>` (long holds for timing robustness, e.g.
+  `logs/s222/robust_ng.txt`); `TOL_PAD_SCRIPT_VERBOSE=1` logs each press with its guest frame.
+
 Do not publish `data`, `out` or `tools\.build`. They may contain user inputs,
 extracted game files or generated derivatives.
 
 
-*Status as of **Session 212** (2026-11-30). If `PS2_PROJECT_STATE.md` has a higher session number, this table is stale.*
+*Status as of **Session 222** (2026-12-24). If `PS2_PROJECT_STATE.md` has a higher session number, this table is stale.*
 
 | Milestone | Status | Note |
 |-----------|--------|------|
-| Boot chain — SIF/RPC, IOP modules, all six MBS archives mount | ✅ Working | Syscalls and stubs implemented; no I/O stall |
-| First rendered frame ("NOW LOADING") | ✅ Verified | Confirmed from a framebuffer dump, not just a counter |
-| Startup logo cards (namco / MelFes / Sofdec+ADX) | ✅ Verified | Centred at screen `0..511 x 0..447`, guest fade `0x00 → 0x80`; session 212 fixed the macro-mode `vlqi`/`vsqi` VU0-data-memory defect |
-| Movie decode | ✅ Working | `MOVIE.AFS` is read and the software MPEG decoder runs; frames advance |
-| Movie presentation | ⚠️ Defective | The presenter alternates to a half-filled page-0 buffer (black top half) and a white texture artifact appears; next milestone |
-| Title screen / menu | ❌ Not reached | Blocked on correct movie presentation and the CRI stream loop |
-| Build speed | ⚠️ Slow | Incremental Ninja builds are fast; a full rebuild is very long |
-| Overall | 🚧 In progress | Evidence, history and next steps: [`PS2_PROJECT_STATE.md`](PS2_PROJECT_STATE.md) |
+| Boot chain - SIF/RPC, IOP modules, all six MBS archives mount | Working | Syscalls and stubs implemented; no I/O stall |
+| First rendered frame ("NOW LOADING") | Verified | Confirmed from a framebuffer dump, not just a counter |
+| Startup logo cards (namco / MelFes / Sofdec + ADX) | Verified | Centred geometry and fade; macro-mode vlqi/vsqi VU0 data-memory fixes hold |
+| Opening movie | Working | Host-decoded presentation path on by default; guest CRI/VDEC path remains incomplete |
+| PRESS START title screen | Verified | Title logo / water background / PRESS START render |
+| In-game New Game menu | Verified | Menu renders and navigates with the pad input bridge (`features/input/pad_input_bridge`) |
+| New Game confirm -> field transition | Partial | `missing_target: 0`; field loader starts, scene-tree update fires, field VIF1 chains submit. One timing variant misses the confirm (black idle); the successful variant is ~1 fps and stalls inside a 6.6 MB VIF1 packet |
+| Field rendering / gameplay | Not yet | Field packets dominated by `msDirect` (GS) and `msMscal` (VU1); output currently magenta/black with a diagonal-line artifact |
+| Build speed | Slow | Incremental Ninja builds are fast; a full rebuild is very long |
+| Overall | In progress | Evidence, history and next steps: [`PS2_PROJECT_STATE.md`](PS2_PROJECT_STATE.md) |
 
 ### Legal notice
 

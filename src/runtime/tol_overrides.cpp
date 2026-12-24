@@ -12,6 +12,7 @@
 //   features/io/sif_rpc_file_server.{h,cpp}        Native SIF RPC + game file server / ioman layer.
 //   features/io/cri_dvci_io.{h,cpp}                DVCI / ADXF / CRI I/O probes + completion/pump fixes.
 //   features/execution/return_repair.{h,cpp}       Film-end / CRI-pump / shallow-destructor return repairs.
+//   features/input/pad_input_bridge.{h,cpp}        Host pad -> game input-layer bridge (FUN_00152B70).
 //
 // ENVIRONMENT: every TOL_* switch is read through runtime/tol_env.h (getenv_s wrapper, cached).
 //
@@ -42,6 +43,7 @@
 #include "runtime/features/io/sif_rpc_file_server.h"
 #include "runtime/features/io/cri_dvci_io.h"
 #include "runtime/features/execution/return_repair.h"
+#include "runtime/features/input/pad_input_bridge.h"
 
 #include <cstdio>
 #include <atomic>
@@ -10833,6 +10835,67 @@ namespace tol
         std::fprintf(stderr, "[coro] probes installed (0x0015231C save / 0x00152200 resume)\n");
     }
 
+    // TOL_TRACE_VT=1: the field-transition object list (FUN_00164140) and its item method
+    // (FUN_001640c0): log the item vtable and the +14/+1C/+20 method targets, so the method whose
+    // epilogue restores a clobbered $s0 can be named.
+    PS2Runtime::RecompiledFunction gVtPrev140 = nullptr;
+    PS2Runtime::RecompiledFunction gVtPrev0c0 = nullptr;
+
+    void vt140Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        static uint32_t logs = 0u;
+        if (logs < 12u)
+        {
+            ++logs;
+            const uint32_t mgr = GPR_U32(ctx, 4);
+            const uint32_t item = rt->Load32(rdram, ctx, mgr + 0x18u);
+            const uint32_t vt = rt->Load32(rdram, ctx, item);
+            std::fprintf(stderr,
+                         "[vt] 164140 #%u mgr=0x%08X item=0x%08X vt=0x%08X +14=0x%08X +18=0x%08X "
+                         "+1C=0x%08X +20=0x%08X ra=0x%08X sp=0x%08X\n",
+                         logs, mgr, item, vt, rt->Load32(rdram, ctx, vt + 0x14u),
+                         rt->Load32(rdram, ctx, vt + 0x18u), rt->Load32(rdram, ctx, vt + 0x1cu),
+                         rt->Load32(rdram, ctx, vt + 0x20u), GPR_U32(ctx, 31), GPR_U32(ctx, 29));
+        }
+        if (gVtPrev140 != nullptr)
+            gVtPrev140(rdram, ctx, rt);
+    }
+
+    void vt0c0Probe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+    {
+        static uint32_t logs = 0u;
+        if (logs < 24u)
+        {
+            ++logs;
+            const uint32_t obj = GPR_U32(ctx, 4);
+            const uint32_t vt = obj >= 0x00100000u && obj < PS2_RAM_SIZE ? rt->Load32(rdram, ctx, obj) : 0u;
+            std::fprintf(stderr,
+                         "[vt] 1640c0 #%u a0=0x%08X vt=0x%08X +18=0x%08X +1C=0x%08X +20=0x%08X "
+                         "ra=0x%08X sp=0x%08X\n",
+                         logs, obj, vt, vt ? rt->Load32(rdram, ctx, vt + 0x18u) : 0u,
+                         vt ? rt->Load32(rdram, ctx, vt + 0x1cu) : 0u,
+                         vt ? rt->Load32(rdram, ctx, vt + 0x20u) : 0u, GPR_U32(ctx, 31), GPR_U32(ctx, 29));
+        }
+        if (gVtPrev0c0 != nullptr)
+            gVtPrev0c0(rdram, ctx, rt);
+    }
+
+    void installVtProbes(PS2Runtime &runtime)
+    {
+        if (!tol::env::present("TOL_TRACE_VT"))
+            return;
+        if (PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x00164140u))
+        {
+            gVtPrev140 = prev;
+            runtime.replaceFunction(0x00164140u, &vt140Probe);
+        }
+        if (PS2Runtime::RecompiledFunction prev = runtime.lookupFunction(0x001640C0u))
+        {
+            gVtPrev0c0 = prev;
+            runtime.replaceFunction(0x001640C0u, &vt0c0Probe);
+        }
+    }
+
     void installOverrides(PS2Runtime &runtime)
     {
         // Shared feature state: capture the runtime and its 32 MB RDRAM pointer once so the feature
@@ -10840,6 +10903,10 @@ namespace tol
         // for the first guest callback. See features/common/feature_state.h for the full state table.
         tol::state::runtimeInstance = &runtime;
         tol::state::rdramBase = runtime.memory().getRDRAM();
+
+        // Install the return-address repairs before any diagnostic wrapper so the shallow-site
+        // row wrapping sees the real generated function pointers, not a probe wrapper.
+        tol::features::returnRepair::install(runtime);
 
         // 0x0011F400 was overridden here as a "SIF command issuer". That reading was wrong: the registers it
         // touches (0x10001000 / 0x10001010 / 0x10001020) are EE Timer 2's COUNT / MODE / TARGET, per the
@@ -10852,6 +10919,7 @@ namespace tol
         // The tick-loop probe wraps rather than replaces: it dumps the dispatcher's queue and then runs the real
         // recompiled body, so nothing about guest behaviour changes while the queue is being observed.
         installPcProbes(runtime);
+        installVtProbes(runtime);
         tol::features::bootLogos::install(runtime);
         installTaskProbes(runtime);
         installCoroProbes(runtime);
@@ -11119,8 +11187,10 @@ namespace tol
         // Title screen feature: title chain, per-VBlank wake, PRESS START pad refresh,
         // service-slot-6/stream/title probes. See features/menu/title_screen.h.
         tol::features::titleScreen::install(runtime);
-        // Film-end / CRI pump / shallow-destructor return-address repairs (features/execution/return_repair.h).
-        tol::features::returnRepair::install(runtime);
+        // Film-end / CRI pump / shallow-destructor return-address repairs (features/execution/return_repair.h):
+        // installed at the top of installOverrides so diagnostic probes wrap the repaired rows.
+        // Host pad -> game per-frame input update (features/input/pad_input_bridge.h).
+        tol::features::padInput::install(runtime);
         // The main thread's fatal tail-jump epilogue (see retChainEntryProbe).
         installRetChainProbes(runtime);
         // The movie-phase loop object/vtable (see movieLoopProbe). Env: TOL_TRACE_MOVIE.

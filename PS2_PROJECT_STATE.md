@@ -20,6 +20,18 @@
 
 ---
 
+## CURRENT STATUS - updated 2026-12-24 (session 220; READ THIS FIRST, then jump to *Session 220* at the bottom)
+
+> **Session 220 - HOST PAD BRIDGE: SCRIPTED CROSS ENTERS NEW GAME; NEXT BLOCKER IS PC 1 ON THE NEW GAME TRANSITION.**
+> Added `features/input/pad_input_bridge.{h,cpp}` wrapping `FUN_00152B70` to recompute held/previous/
+> pressed/released from `ps2PadHeldMask()` with the game's Cross/Circle + logical-bit encoding, and
+> removed the old title-only pad write. Clean scripted flow (`logs/s218/cross_confirm.txt`) renders
+> the menu and fades out on a single CROSS at guest frame 3601 (`console/runs/20261224T101357Z.log`,
+> screenshots `logs/s218/confirm_probe/`). After confirming New Game the guest immediately hits a
+> missing-target `pc=ra=0x1 sp=0x1ffff40` and parks on black. Details: *Session 220*.
+
+---
+
 ## CURRENT STATUS - updated 2026-12-21 (session 219; READ THIS FIRST, then jump to *Session 219* at the bottom)
 
 > **Session 219 - THE IN-GAME NEW GAME MENU RENDERS; FEATURES ARE CATEGORIZED/CLEAN; SCRIPTED CROSS IS BLOCKED BY THE GAME'S OWN PAD UPDATER.**
@@ -17776,3 +17788,116 @@ guest stage ordering is settled; the title video/foliage issue is separate from 
 - Next fix: feed the host pad at the game's input layer (wrap/patch FUN_00152B70 or its raw read
   FUN_0012E968/FUN_0012EA40) so held/previous/pressed words are recomputed from ps2PadHeldMask() each
   frame; then rerun the scripted CROSS test toward New Game.
+
+## Session 220 (2026-12-24) - host pad bridge: scripted CROSS enters New Game; next blocker is the New Game transition jump to PC 1
+
+### Fix (clean, decoupled feature module)
+- Added `src/runtime/features/input/pad_input_bridge.{h,cpp}` (`PadInputBridgeFeature`): wraps the
+  game's per-frame input update `FUN_00152B70`, calls the original body, then recomputes port 0's
+  input block (`0x004969C0`, stride `0x1C0`):
+  - `+0x108` held word, `+0x10C` previous, `+0x110` pressed edge, `+0x114` released edge.
+  - Held source: `ps2PadHeldMask()` with `FUN_00152B70`'s output encoding (Cross/Circle swap and
+    logical bits `0x10000`/`0x20000`).
+  - Previous state is tracked per port in the feature instance; held/previous/pressed/released are
+    written every frame, so all readers (PRESS START, in-game menu) see consistent input.
+  - `TOL_PAD_INJECT=0` disables the bridge for A/B runs.
+- Removed the old title-screen-only pad write into `0x496AD0` (`injectPadWord` / `TOL_PAD_INJECT`
+  in `features/menu/title_screen.*`); pad ownership now lives only in `features/input/pad_input_bridge`.
+- CMake and `tol_overrides.cpp` install the bridge through one `tol::features::padInput::install(runtime)`
+  call.
+
+### Verified
+- Clean PASS at `TOL_HOST_MOVIE_SPEED=4`, `TOL_PAD_SCRIPT=logs/s218/cross_confirm.txt`
+  (START pulses guest frames 2040..3000, single CROSS at 3601):
+  - `logs/s218/confirm_probe/frame_002100.png`: PRESS START title.
+  - `frame_002400.png` / `frame_002700.png`: full New Game menu.
+  - `frame_003000.png`: menu fading out after CROSS.
+  - `console/runs/20261224T101357Z.log` (PASS, 0 stubs/syscalls, 1 missing-target).
+- Timing/verbose run log: `console/runs/20261224T100813Z.log` (used to place START/CROSS by guest frame).
+
+### Next gameplay blocker (observed after confirming New Game)
+- Immediately after the single CROSS at guest frame 3601, the screen fades to black and the runtime
+  reports `[guest-branch:missing-target] kind=DirectJump source=0x1 target=0x1 pc=0x1 ra=0x1
+  sp=0x1ffff40` (line 731, `console/runs/20261224T101357Z.log`), then `mainIters` freezes and the
+  guest stays on a black screen. The New Game transition is now reached, but its continuation jumps
+  through a clobbered top-of-stack return address (`0x1`) in the 0x1AC.../0x1B5... call chain. That
+  return/pc repair is the next blocker on the path to the first gameplay scene.
+
+## Session 221 (2026-12-24) - fixed the New Game transition return-address crashes (pc=1 / pc=0xE7C)
+
+### Trace
+- First `[guest-branch:missing-target]` after CROSS: `pc=ra=0x1 sp=0x1ffff40`, trace tail ending `0x1AD2D8 -> 0x1AD334`.
+  Root: `FUN_001AD2E8` (New Game transition event-table sweep) has a 0x30-byte frame and saves `$ra` at
+  `0x1FFFF30` (`0x1AD358` epilogue); the slot is clobbered to 1 before the epilogue loads it.
+- Next failure: `pc=ra=0xE7C sp=0x1ffff40`, trace tail dominated by `0x19B978`.
+  Root: `FUN_0019B978` (stream/event timer helper) has a 0x10-byte frame and loads a clobbered
+  `$ra` from `0x1FFFF38` (`0x19BA10`/`0x19BA14`).
+- Next failure: `pc=ra=0x1 sp=0x1ffff40`, trace ending `... 0x1EE600 -> 0x114720 -> 0x118628 ->
+  0x2151B8 -> 0x2151B8`. Root: `FUN_002151B8` (SIF RPC callback hook) loads the clobbered `$ra`
+  from its 0x10-byte frame and tail-jumps `0x2151FC: j 0x114710` (`iSignalSema`); the callback is
+  queued with `$ra=0` as completion sentinel, so the returned value becomes 1 instead of 0.
+
+### Fix (`features/execution/return_repair.{h,cpp}`)
+- Generalized the shallow-frame shadow-return mechanism:
+  - configurable `frameSize` per tracked site (0x30 for the destructors + `FUN_001AD2E8`, 0x10 for
+    `FUN_0019B978` + `FUN_002151B8`);
+  - templated site installer/thunks (removed per-site copy-paste);
+  - repairs both a bad `pc` and a bad restored `$ra` on a tail-jump epilogue (pc may be a valid jump
+    target while `$ra` is already clobbered);
+  - accepts saved return `0` as the RPC callback completion sentinel (`isRestorableReturn`);
+  - only logs real repairs unless `TOL_TRACE_RETREPAIR=1`.
+- Sites tracked: `0x00206080`, `0x003350F0` (existing destructors), `0x001AD2E8`, `0x0019B978`,
+  `0x002151B8`.
+
+### Verified
+- `console/runs/20261224T104817Z.log`: `missing_target: 0`.
+- `console/runs/20261224T105332Z.log`: `missing_target: 0`; real repairs fired for
+  `site=2 (resume) tid=1 savedRa=0x001A9A44` and `site=0 (resume) tid=1 savedRa=0x00165290`.
+- Scripted CROSS flow still reaches the New Game fade-to-black; after the fade the guest keeps
+  running (no fatal/missing-target), screen remains black - that transition/loading state is the next
+  gameplay-state item to inspect.
+
+## Session 222 (2026-12-24) - SIF RPC / S-register return corruption fixed; New Game reaches field loading + heavy VIF1 rendering
+
+### Fixes (`features/execution/return_repair.cpp`)
+- S-register shadow restore in `runShallowEntry`/`onShallowResume` now applies to **all** shallow sites
+  (was `siteIndex >= 10`), so `$s0..$s7` clobbered by the shared top-of-stack region are restored on every
+  tracked return (covers SIF RPC wrappers 8/9, stream pump 5, `FUN_002151B8` site 4, etc.).
+- Alias wrappers (`0x1EE600 -> site 8`, `0x1EE810 -> site 9`, `0x1981E8 -> site 5`) verified installed and
+  firing; startup logs `[retrepair] alias site=... installed`, `TOL_TRACE_ALIAS=1` logs alias entries.
+- Result: post-CROSS `pc=ra=1 sp=0x1FFFF40` missing-target crashes gone in runs 23-27 (`missing_target: 0`).
+
+### Diagnostics added
+- `TOL_WATCHDOG=1` (presenter turncost block, `ps2_runtime.cpp`): when `eeCycle` stalls across windows prints
+  `[watchdog] stuck=... tid=... inGuestCall=... pc/ra/sp/gp`, a stack window around `$sp`, and the last 32
+  inter-function transfers (`g_watchTransfers`, recorded in `dispatchGuestBranch`). Uses
+  `EeScheduler::debugRunningContext()` (diagnostic accessor in `ee_scheduler.h/.cpp`).
+- `TOL_TRACE_VIF1CHAIN=1`: logs big VIF1 DMA chains (`[vifchain] done tags/buf/elapsed`) and per-packet
+  `processVIF1Data` breakdown (`[vif1data] done ... msUnpack/msDirect/msMscal`, 1 MB progress, >1 s slow lines).
+
+### Observed flow after New Game (two timing-dependent outcomes)
+- **Outcome A (runs 23/24/26): field transition starts.** loader `1/6/0`/`1/6/1` (channel 6), scene-tree
+  update (`site=11` S-reg restore), VIF1 chains grow from menu-sized 389 KB/887 KB to field-sized
+  `~4.1-6.6 MB` (`#2652 size=6622648 nUnpack=11242 nDirect=2786 nMscal=1087`, msMscal spikes to 443 ms,
+  msDirect spikes to 879 ms, normal 20-50 ms/packet, some 1 s+). Screenshots (run26): `frame_002600` =
+  full magenta screen + tiny blue blob; `frame_002800` = black + small blue object; `frame_002900` = black +
+  diagonal line + white rect (same artifact family as run17). In run26 the guest stalls inside the 6.6 MB
+  field packet in `processVIF1Data` (watchdog pc `0x00139230` = `FUN_00139190` VIF1_CHCR write ->
+  `Store32(0x10009000)`); last progress `pos=5159972/6622648 elapsed=6589ms` then frozen. Runs 23/24 ended
+  with host `0xC0000005` during this heavy phase. Run27 produced outcome B instead.
+- **Outcome B (runs 11/18/25/27): CROSS misses the transition.** loader stays `0/10/0`, no scene update, no
+  field VIF1 chains; screen black; main loop advances (`g/s ~1.0`, `mainIters` +58/window), `[xfer] tick-pump
+  dev=0x0039EE48 st=2 done=512 win=597`, `[retrepair] site=7 (resume)` + `[movieret]` repairs recur.
+  Likely timing (40-VBlank CROSS hold missed while 887 KB title menu packet costs 100-280 ms/frame).
+
+### Next
+1. Reproduce A with `TOL_TRACE_VIF1CHAIN=1` and read the slow-command logs inside the stalled
+   `processVIF1Data` (what command at pos >5.16 MB hangs/crashes; tag-id histogram for the 6.6 MB chain to
+   decide legitimate vs bad chain walk).
+2. Make field submission fast enough for input: profile `msDirect` (GS frontend vs `GSThreadedBackend`
+   worker; `TOL_GFX_STATS_EVERY=200` exists) and `msMscal` (VU1 interpreter); consider batching Path2 DIRECT
+   submits instead of per-DIRECT `drainImmediately`, and checking `GSThreadedBackend::Command::bytes()`
+   accounting for `GSPrimitiveBatch`.
+3. Investigate field output artifacts (magenta quad / diagonal line / tiny center object) once packets
+   complete: likely VIF1/VU1/GS correctness (UNPACK/VU1 microprogram/DIRECT stream alignment).
+4. Keep the probes env-gated; remove noisy ones when done.

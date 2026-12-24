@@ -33,12 +33,10 @@
 //                       resume tid 6 at the service loop head (0x00198FA0), wake it and raise its
 //                       priority so it outranks tid 1, and optionally seed the movie object's
 //                       +0x48/+0x4C to 4 (TOL_TITLE_SEED4=1) as the reference title state has.
-//   TOL_PAD_INJECT=1    Mirror the live host pad mask ps2PadHeldMask() into the guest's cached pad
-//                       word 0x00496AD0 every VBlank (default on; TOL_PAD_INJECT=0 opts out). The
-//                       PRESS START node FUN_002055B0 tests FUN_00153010(0) & 8 (PAD_START) on that
-//                       word; without the refresh it stays 0 and the node always times out. Press
-//                       Start on the controller to continue.
 //   TOL_TITLE_AFTER_EOF=1 (in shared state) wait for the real host-movie EOF before starting.
+//
+// Host pad input is owned by features/input/pad_input_bridge.{h,cpp}, which feeds the game's own
+// per-frame input update so PRESS START and menu navigation share one recomputed input state.
 //
 // Decoupling
 // ----------
