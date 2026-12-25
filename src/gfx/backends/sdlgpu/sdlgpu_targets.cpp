@@ -411,6 +411,37 @@ void GsTargetCache::markDrawn(GsSurface &surface, const GsRegion &region) {
         surface.needsUpload.clear();
 }
 
+bool GsTargetCache::touchesDepth(const GsPageSet &pages) const {
+    // Only a depth view that has been rendered into and not yet retired can
+    // hold GPU-owned Z bytes that a colour write aliases. Retired views are
+    // undefined and start clean on their next use, so they must not stall
+    // every later colour draw whose pages happen to share the range.
+    for (const auto &candidate : m_surfaces) {
+        const GsSurface &surface = *candidate;
+        if (surface.depth && !surface.undefined &&
+            (surface.pages & pages).any())
+            return true;
+    }
+    return false;
+}
+
+void GsTargetCache::invalidateDepthAliases(const GsPageSet &pages) {
+    for (auto &candidate : m_surfaces) {
+        GsSurface &surface = *candidate;
+        if (!surface.depth || (surface.pages & pages).none())
+            continue;
+        // The colour write overwrote Z bytes in shared GS pages; the separate
+        // depth texture no longer matches local memory. Start it clean on its
+        // next use (the title draws rely on a colour-to-Z overwrite clearing
+        // the depth that would otherwise reject the logo).
+        traceSurface("depth-discard", surface);
+        surface.undefined = true;
+        surface.gpuDirty.clear();
+        surface.ownedPages.reset();
+        ++m_stats.depthDiscards;
+    }
+}
+
 void GsTargetCache::invalidate(const GsPageSet &pages, bool preserveOwned) {
     // TOL_TRACE_GSFRAME=1: who dirties local memory after a refresh? Every call here re-merges
     // needsUpload, which is what pins the presenter to the local-memory path on the next present.

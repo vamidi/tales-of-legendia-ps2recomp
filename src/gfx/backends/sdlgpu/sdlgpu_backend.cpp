@@ -165,6 +165,46 @@ bool gsScreenshotEnabled() {
     return enabled;
 }
 
+bool traceSdlGpu() {
+    static const bool enabled = tol::env::present("TOL_TRACE_SDLGPU");
+    return enabled;
+}
+
+bool traceSdlGpuDraw() {
+    static const bool enabled = tol::env::present("TOL_TRACE_SDLGPU_DRAW");
+    return enabled;
+}
+
+// Environment switches read per primitive inside Impl::submit. Looking each one up on every
+// call costs a mutex and a map lookup, which is measurable with thousands of primitives per frame.
+struct SubmitTraceFlags {
+    const char *movieCopy = tol::env::cstr("TOL_TRACE_MOVIECOPY");
+    const char *gsPrimEmpty = tol::env::cstr("TOL_TRACE_GSPRIM_EMPTY");
+    const char *card = tol::env::cstr("TOL_TRACE_CARD");
+    const char *gsOrder = tol::env::cstr("TOL_TRACE_GSORDER");
+    const char *dumpVramDraws = tol::env::cstr("TOL_DUMP_VRAM_DRAWS");
+    const char *dumpVramPath = tol::env::cstr("TOL_DUMP_VRAM_PATH");
+    const char *dumpVramAfter = tol::env::cstr("TOL_DUMP_VRAM_AFTER");
+    const char *dumpVramOnTex0 = tol::env::cstr("TOL_DUMP_VRAM_ONTEX0");
+    const char *texBind = tol::env::cstr("TOL_TRACE_TEXBIND");
+    const char *drawsAfter = tol::env::cstr("TOL_TRACE_DRAWS_AFTER");
+    const char *gsDraws = tol::env::cstr("TOL_TRACE_GSDRAWS");
+    const char *oseq = tol::env::cstr("TOL_TRACE_OSEQ");
+    const char *gsPrimFilter = tol::env::cstr("TOL_TRACE_GSPRIM_FILTER");
+    const char *gsPrimWindow = tol::env::cstr("TOL_TRACE_GSPRIM_WINDOW");
+    const char *gsPrim = tol::env::cstr("TOL_TRACE_GSPRIM");
+    const char *gsFrame = tol::env::cstr("TOL_TRACE_GSFRAME");
+    const char *gsTop = tol::env::cstr("TOL_TRACE_GSTOP");
+    const char *gsBand = tol::env::cstr("TOL_TRACE_GSBAND");
+    const char *skipTex0 = tol::env::cstr("TOL_SKIP_TEX0");
+    const char *gsTitle = tol::env::cstr("TOL_TRACE_GSTITLE");
+};
+
+const SubmitTraceFlags &submitTraceFlags() {
+    static const SubmitTraceFlags flags;
+    return flags;
+}
+
 // TOL_GFX_STATS_EVERY=N prints a counter delta every N presented frames; zero
 // when unset. The timing behind those numbers is only taken when it is set.
 uint32_t statsInterval() {
@@ -173,6 +213,19 @@ uint32_t statsInterval() {
         const uint32_t every = value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 10)) : 0u;
         g_gsFrontendTiming.store(every != 0u, std::memory_order_relaxed);
         return every;
+    }();
+    return interval;
+}
+
+// Bound the number of queued GPU submissions. SDL3's Vulkan descriptor-set
+// cache lives per in-flight command buffer and only returns to the pool after
+// the fence completes; an unbounded backlog allocates a fresh cache (and four
+// descriptor pools) for every flush and eventually fails descriptor allocation.
+uint32_t gpuSyncInterval() {
+    static const uint32_t interval = [] {
+        const char *value = tol::env::cstr("TOL_GPU_SYNC_EVERY");
+        const long parsed = value != nullptr ? std::atol(value) : 0;
+        return static_cast<uint32_t>(parsed > 0 ? parsed : 8);
     }();
     return interval;
 }
@@ -244,12 +297,17 @@ struct DrawBatch {
     // batch before it.
     bool feedback = false;
     bool snapshot = false;
+    // Destination alpha test reads the colour target, which fixed-function
+    // devices cannot sample while rendering to it, so each such draw takes a
+    // fresh snapshot bound beside its texture.
+    bool dateTest = false;
 
     // Everything except the vertex range; two consecutive primitives with the
     // same answer here can share one draw call. One that needs a snapshot of
     // its own starts a new batch.
     bool sameStateAs(const DrawBatch &other) const {
-        return !other.snapshot && feedback == other.feedback && source == other.source &&
+        return !snapshot && !other.snapshot && !dateTest && !other.dateTest &&
+               feedback == other.feedback && source == other.source &&
                color == other.color && depth == other.depth &&
                pipeline == other.pipeline && texture == other.texture &&
                usesBlendConstant == other.usesBlendConstant &&
@@ -675,6 +733,7 @@ struct SdlGpuBackend::Impl {
 
     uint32_t scale = 1u;
     SdlGpuStats stats{};
+    uint32_t submittedChunksSinceGpuIdle = 0u;
     std::string lastError;
 
     // Wall time spent inside backend entry points, so a slow frame can be
@@ -924,6 +983,16 @@ struct SdlGpuBackend::Impl {
             vertices.push_back(c);
             vertices.push_back(d);
         };
+        // IIP=0 selects one flat colour for the whole primitive: the GS uses
+        // the last vertex of a line/triangle, the only vertex of a point and
+        // vertex 2 of a sprite (handled below). Copy it to every corner so
+        // the host's interpolated varying stays constant like the GS.
+        auto applyFlatColor = [&](GsGpuVertex &dst, const GSVertex &source) {
+            dst.r = static_cast<float>(source.r) / 255.0f;
+            dst.g = static_cast<float>(source.g) / 255.0f;
+            dst.b = static_cast<float>(source.b) / 255.0f;
+            dst.a = static_cast<float>(source.a) / 255.0f;
+        };
 
         switch (state.prim.type) {
         case GS_PRIM_POINT: {
@@ -942,8 +1011,12 @@ struct SdlGpuBackend::Impl {
         }
         case GS_PRIM_LINE:
         case GS_PRIM_LINESTRIP: {
-            const GsGpuVertex v0 = convert(batch.vertices[0]);
-            const GsGpuVertex v1 = convert(batch.vertices[1]);
+            GsGpuVertex v0 = convert(batch.vertices[0]);
+            GsGpuVertex v1 = convert(batch.vertices[1]);
+            if (!state.prim.iip) {
+                applyFlatColor(v0, batch.vertices[1]);
+                applyFlatColor(v1, batch.vertices[1]);
+            }
             float dx = v1.x - v0.x;
             float dy = v1.y - v0.y;
             const float length = std::sqrt(dx * dx + dy * dy);
@@ -973,11 +1046,20 @@ struct SdlGpuBackend::Impl {
         }
         case GS_PRIM_TRIANGLE:
         case GS_PRIM_TRISTRIP:
-        case GS_PRIM_TRIFAN:
-            vertices.push_back(convert(batch.vertices[0]));
-            vertices.push_back(convert(batch.vertices[1]));
-            vertices.push_back(convert(batch.vertices[2]));
+        case GS_PRIM_TRIFAN: {
+            GsGpuVertex v0 = convert(batch.vertices[0]);
+            GsGpuVertex v1 = convert(batch.vertices[1]);
+            GsGpuVertex v2 = convert(batch.vertices[2]);
+            if (!state.prim.iip) {
+                applyFlatColor(v0, batch.vertices[2]);
+                applyFlatColor(v1, batch.vertices[2]);
+                applyFlatColor(v2, batch.vertices[2]);
+            }
+            vertices.push_back(v0);
+            vertices.push_back(v1);
+            vertices.push_back(v2);
             break;
+        }
         case GS_PRIM_SPRITE: {
             const GsGpuVertex v0 = convert(batch.vertices[0]);
             const GsGpuVertex v1 = convert(batch.vertices[1]);
@@ -1171,6 +1253,7 @@ struct SdlGpuBackend::Impl {
     }
 
     void submit(const GSPrimitiveBatch &batch) {
+        const SubmitTraceFlags &trace = submitTraceFlags();
         ++stats.primitivesSubmitted;
         noteTransferInterrupted();
         if (!device.valid() || !vram.attached() || batch.vertexCount == 0u)
@@ -1185,10 +1268,41 @@ struct SdlGpuBackend::Impl {
             return;
 
         const GsRegion written = primitiveBounds(batch);
+        if (const char *skipSpec = trace.skipTex0)
+        {
+            static uint32_t sSkipIds[16] = {};
+            static uint32_t sSkipCount = 0u;
+            static bool sSkipParsed = false;
+            if (!sSkipParsed)
+            {
+                sSkipParsed = true;
+                const char *p = skipSpec;
+                while (*p != '\0' && sSkipCount < 16u)
+                {
+                    char *end = nullptr;
+                    const unsigned long id = std::strtoul(p, &end, 0);
+                    if (end == p)
+                        break;
+                    sSkipIds[sSkipCount++] = static_cast<uint32_t>(id);
+                    p = (*end == ',') ? end + 1 : end;
+                }
+            }
+            for (uint32_t i = 0u; i < sSkipCount; ++i)
+            {
+                if (sSkipIds[i] == context.tex0.tbp0)
+                {
+                    static uint32_t sSkipped = 0u;
+                    if ((++sSkipped % 2000u) == 0u)
+                        std::fprintf(stderr, "[skiptex] skipped %u draws (tbp0=%u)\n", sSkipped,
+                                     context.tex0.tbp0);
+                    return;
+                }
+            }
+        }
         // TOL_TRACE_MOVIECOPY=1: the display half of the ordering trace (see gs_frontend's IMAGE hook).
         // Logs the scene-page draws (224/280) and the scene->0 copy strips so the interleaving of
         // IMG (movie texture), DRAW (movie quad into the scene page) and COPY is visible in log order.
-        if (tol::env::present("TOL_TRACE_MOVIECOPY"))
+        if (trace.movieCopy != nullptr)
         {
             const bool copyStrip = context.frame.fbp == 0u && state.prim.tme != 0u &&
                                    (context.tex0.tbp0 == 8960u || context.tex0.tbp0 == 7168u);
@@ -1215,7 +1329,7 @@ struct SdlGpuBackend::Impl {
             // TOL_TRACE_GSPRIM_EMPTY=1: a batch reaching this point is dropped silently, which hides real
             // guest draws whose quad is degenerate or lands fully outside the scissor. Prints the geometry
             // so a zero-width/zero-height sprite is distinguishable from a culled one.
-            if (tol::env::present("TOL_TRACE_GSPRIM_EMPTY"))
+            if (trace.gsPrimEmpty != nullptr)
             {
                 static uint32_t sEmptyLogged = 0u;
                 // Report the textured drops first: during the logo cards the interesting question is
@@ -1242,6 +1356,16 @@ struct SdlGpuBackend::Impl {
             return;
         }
 
+        // ATST=NEVER line primitives are the offscreen debug-grid strokes
+        // (target page 336 at FBW 8). Skipping them avoids acquiring a second
+        // view over that target for content that is not shown.
+        {
+            const GsTestState lineTest = gsDecodeTest(context.test);
+            if (state.prim.type == GS_PRIM_LINE && lineTest.alphaTestEnabled &&
+                lineTest.alphaTest == kAlphaNever)
+                return;
+        }
+
         const uint32_t neededWidth = static_cast<uint32_t>(context.scissor.x1) + 1u;
         const uint32_t neededHeight = static_cast<uint32_t>(context.scissor.y1) + 1u;
 
@@ -1265,7 +1389,7 @@ struct SdlGpuBackend::Impl {
         const bool cardPanel = context.frame.fbp == 224u && state.prim.tme != 0 &&
                                context.tex0.tbp0 == 14976u && context.tex0.psm == 19u &&
                                context.tex0.tbw == 8u && context.tex0.tw == 9u && context.tex0.th == 9u;
-        if (cardPanel && tol::env::present("TOL_TRACE_CARD"))
+        if (cardPanel && trace.card != nullptr)
         {
             static uint32_t sCardDraws = 0u;
             static uint32_t sLastFrame = 0xFFFFFFFFu, sLastAlpha = 0xFFFFFFFFu;
@@ -1292,7 +1416,7 @@ struct SdlGpuBackend::Impl {
         // composite sprites sample, and the composite reads black - so either the fills come after the composite
         // (ordering/timing) or the fills themselves render nothing. Every event carries the running counts, and a
         // fill also prints its own primitive so "filled but still black" can be judged without another run.
-        if (tol::env::present("TOL_TRACE_GSORDER")) {
+        if (trace.gsOrder != nullptr) {
             static uint32_t sSeq = 0u, sFills = 0u, sComps = 0u;
             const bool fill = (context.frame.fbp == 224u);
             // Any textured draw: the display copy sources a different page per phase (224 early, 280 once the
@@ -1331,7 +1455,7 @@ struct SdlGpuBackend::Impl {
         // TOL_DUMP_VRAM_DRAWS=<n[,n...]> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM at exact
         // draw indices (absolute, per process). A frame-number trigger cannot be aimed at a phase whose wall
         // time moves by 3x between runs; a draw index from TOL_TRACE_GSDRAWS can.
-        if (const char *drawSpec = tol::env::cstr("TOL_DUMP_VRAM_DRAWS"))
+        if (const char *drawSpec = trace.dumpVramDraws)
         {
             static uint32_t sDrawSeq = 0u;
             static char sDone[64] = {};
@@ -1358,7 +1482,7 @@ struct SdlGpuBackend::Impl {
                 if (sDone[i] == 0 && sSpecs[i] == sDrawSeq)
                 {
                     sDone[i] = 1;
-                    const char *prefix = tol::env::cstr("TOL_DUMP_VRAM_PATH");
+                    const char *prefix = trace.dumpVramPath;
                     if (prefix == nullptr || *prefix == '\0')
                         prefix = "logs/vram_draw";
                     char path[512];
@@ -1379,7 +1503,7 @@ struct SdlGpuBackend::Impl {
         }
         // TOL_DUMP_VRAM_AFTER=<seconds> + TOL_DUMP_VRAM_PATH=<prefix>: write the live 4 MB GS VRAM once,
         // on the first draw at or after that wall-clock time. Diagnostic only.
-        if (const char *afterSpec = tol::env::cstr("TOL_DUMP_VRAM_AFTER"))
+        if (const char *afterSpec = trace.dumpVramAfter)
         {
             static bool sDone = false;
             static const double sAfter = std::atof(afterSpec);
@@ -1391,7 +1515,8 @@ struct SdlGpuBackend::Impl {
                 if (elapsed >= sAfter)
                 {
                     sDone = true;
-                    const char *prefix = tol::env::cstr("TOL_DUMP_VRAM_PATH");
+                    settleAll();
+                    const char *prefix = trace.dumpVramPath;
                     if (prefix == nullptr || *prefix == '\0')
                         prefix = "logs/vram_after";
                     char path[512];
@@ -1411,13 +1536,13 @@ struct SdlGpuBackend::Impl {
         // time a draw binds this texture page. Frame-number triggers cannot be aimed at a phase that moves
         // by 3x between runs; a TEX0 bind is an exact milestone. Also prints the full TEX0 and the draw's
         // destination so the dump can be interpreted later.
-        if (const char *onTex0 = tol::env::cstr("TOL_DUMP_VRAM_ONTEX0"))
+        if (const char *onTex0 = trace.dumpVramOnTex0)
         {
             static bool sDumped = false;
             if (!sDumped && context.tex0.tbp0 == std::strtoul(onTex0, nullptr, 0))
             {
                 sDumped = true;
-                const char *prefix = tol::env::cstr("TOL_DUMP_VRAM_PATH");
+                const char *prefix = trace.dumpVramPath;
                 if (prefix == nullptr || *prefix == '\0')
                     prefix = "logs/vram_ontx0";
                 char path[512];
@@ -1438,7 +1563,7 @@ struct SdlGpuBackend::Impl {
         // TOL_TRACE_TEXBIND=1: every distinct TEX0 binding that appears on a draw, in first-seen order, with
         // the destination page. This is the "which texture page is bound for what" census; it is what shows
         // whether the card's page is ever bound as a TEXTURED draw (as opposed to a clear).
-        if (tol::env::present("TOL_TRACE_TEXBIND"))
+        if (trace.texBind != nullptr)
         {
             struct BindKey { uint32_t tbp0, psm, cbp, cpsm, tbw, tw, th, fbp; uint32_t count; };
             static BindKey sBinds[256] = {};
@@ -1469,12 +1594,9 @@ struct SdlGpuBackend::Impl {
         // TOL_TRACE_DRAWS_AFTER=<seconds>: from that wall-clock second on, log the first occurrence of every
         // distinct draw key (full TEX0 + framebuffer + primitive state) with its geometry. Diagnostic only;
         // inert unless the variable is set. Useful to see title-era draws that reuse boot-era class keys.
-        if (const char *drawAfterSpec = tol::env::cstr("TOL_TRACE_DRAWS_AFTER"))
+        if (const char *drawAfterSpec = trace.drawsAfter)
         {
-            static const double sAfterSec = [] {
-                const char *v = tol::env::cstr("TOL_TRACE_DRAWS_AFTER");
-                return v != nullptr ? std::atof(v) : 0.0;
-            }();
+            static const double sAfterSec = std::atof(drawAfterSpec);
             static const auto sStart = std::chrono::steady_clock::now();
             static uint32_t sSeq = 0u;
             ++sSeq;
@@ -1534,7 +1656,7 @@ struct SdlGpuBackend::Impl {
         // first appears, plus a periodic total. This answers two questions at once that the other probes cannot:
         //   - does anything ever draw INTO page 280 (the page the display copy reads)?
         //   - what full TEX0 does the one-per-frame display copy actually carry (it is TME=0 in this build)?
-        if (tol::env::present("TOL_TRACE_GSDRAWS"))
+        if (trace.gsDraws != nullptr)
         {
             static uint32_t sDrawTotal = 0u;
             static uint32_t sClassCount = 0u;
@@ -1596,14 +1718,14 @@ struct SdlGpuBackend::Impl {
         }
         // TOL_TRACE_OSEQ=1: the draw half of the timeline (see gs_frontend's IMAGE hook). Logs the page-224
         // tiled clear and the 224->0 display copy with the same clock, so the two can be interleaved.
-        if (tol::env::present("TOL_TRACE_OSEQ"))
+        if (trace.oseq != nullptr)
         {
             const bool oseqClear = (context.frame.fbp == 224u && state.prim.tme == 0 &&
                                     static_cast<int>(state.prim.type) == 4);
             const bool oseqCopy = (context.frame.fbp == 0u && state.prim.tme != 0 &&
                                    context.tex0.tbp0 == 7168u);
             if (oseqClear || oseqCopy ||
-                (tol::env::present("TOL_TRACE_OSEQ") && std::string(tol::env::cstr("TOL_TRACE_OSEQ")) == "2"))
+                (trace.oseq != nullptr && std::string(trace.oseq) == "2"))
             {
                 static const auto sOseqDrawStart = std::chrono::steady_clock::now();
                 static uint32_t sOseqDrawCount = 0u;
@@ -1627,7 +1749,7 @@ struct SdlGpuBackend::Impl {
         // else - in particular a textured sprite from any other texture page - is reported with its full
         // state. Wall-clock windows proved useless here because the port's run-to-run speed varies by more
         // than 3x, so a fixed window kept closing before the logo cards were reached.
-        if (tol::env::present("TOL_TRACE_GSPRIM_FILTER"))
+        if (trace.gsPrimFilter != nullptr)
         {
             static uint32_t sFilterLogged = 0u, sFilterSkippedClear = 0u, sFilterSkippedCopy = 0u;
             const bool isClear = (context.frame.fbp == 224u && state.prim.tme == 0 &&
@@ -1671,13 +1793,169 @@ struct SdlGpuBackend::Impl {
                              sFilterSkippedClear, sFilterSkippedCopy);
             }
         }
+        // TOL_TRACE_GSTOP=<fromSec>[,<toSec>[,<maxLines>]]: wide draws into the scene pages whose
+        // footprint reaches the top band, with the full colour/fog/alpha state the band depends on.
+        if (const char *const topSpec = trace.gsTop)
+        {
+            static const auto sTopStart = std::chrono::steady_clock::now();
+            static bool sTopParsed = false;
+            static double sTopFrom = 0.0, sTopTo = 1.0e9;
+            static uint32_t sTopMax = 400u, sTopLines = 0u;
+            if (!sTopParsed)
+            {
+                sTopParsed = true;
+                double fromSec = 0.0, toSec = 1.0e9;
+                unsigned long maxLines = 400ul;
+                const int got = std::sscanf(topSpec, "%lf,%lf,%lu", &fromSec, &toSec, &maxLines);
+                if (got >= 1) sTopFrom = fromSec;
+                if (got >= 2) sTopTo = toSec;
+                if (got >= 3) sTopMax = static_cast<uint32_t>(maxLines);
+                std::fprintf(stderr, "[gstop] window %.2f..%.2f s, max %u\n", sTopFrom, sTopTo, sTopMax);
+            }
+            const double topNow =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - sTopStart).count();
+            if (topNow >= sTopFrom && topNow <= sTopTo && sTopLines < sTopMax &&
+                (context.frame.fbp == 224u || context.frame.fbp == 280u) &&
+                written.y0 < 128u && written.width() >= 100u)
+            {
+                ++sTopLines;
+                const GSTex0Reg &tt0 = context.tex0;
+                const GSVertex &tv0 = batch.vertices[0];
+                const GSVertex &tv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                const GSVertex &tv2 = batch.vertices[batch.vertexCount > 2u ? 2u : 0u];
+                std::fprintf(stderr,
+                             "[gstop] t=%.2f fr=%u #%u fbp=%u type=%d iip=%d tme=%d abe=%d fge=%d fst=%d | "
+                             "tex tbp0=%u tbw=%u psm=%u tcc=%d tfx=%d cbp=%u cpsm=%u csa=%u | "
+                             "fogcol=%u,%u,%u | rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u rgba2=%u,%u,%u,%u | "
+                             "fog=%u,%u,%u | v0=(%.1f,%.1f) v1=(%.1f,%.1f) v2=(%.1f,%.1f) | "
+                             "written=[%u,%u..%u,%u] scissor=[%d,%d..%d,%d] alpha=0x%llX\n",
+                             topNow, watch::frameNumber(), sTopLines, context.frame.fbp,
+                             static_cast<int>(state.prim.type), state.prim.iip ? 1 : 0, state.prim.tme ? 1 : 0,
+                             state.prim.abe ? 1 : 0, state.prim.fge ? 1 : 0, state.prim.fst ? 1 : 0,
+                             tt0.tbp0, tt0.tbw, tt0.psm, tt0.tcc, tt0.tfx, tt0.cbp, tt0.cpsm, tt0.csa,
+                             state.fogR, state.fogG, state.fogB,
+                             tv0.r, tv0.g, tv0.b, tv0.a, tv1.r, tv1.g, tv1.b, tv1.a,
+                             tv2.r, tv2.g, tv2.b, tv2.a, tv0.fog, tv1.fog, tv2.fog,
+                             tv0.x, tv0.y, tv1.x, tv1.y, tv2.x, tv2.y,
+                             written.x0, written.y0, written.x1, written.y1,
+                             context.scissor.x0, context.scissor.y0, context.scissor.x1, context.scissor.y1,
+                             static_cast<unsigned long long>(context.alpha));
+            }
+        }
+        // TOL_TRACE_GSTITLE=1: one draw per (frame, target, texture) with the depth/alpha state.
+        if (trace.gsTitle != nullptr)
+        {
+            static uint32_t sTitleLines = 0u;
+            static uint32_t sTitleFrame = 0xFFFFFFFFu;
+            struct TitleKey { uint32_t fbp, tbp0, psm, tw, th, test; };
+            static TitleKey sTitleKeys[24] = {};
+            static uint32_t sTitleKeyCount = 0u;
+            const uint32_t tFrame = watch::frameNumber();
+            if (tFrame != sTitleFrame)
+            {
+                sTitleFrame = tFrame;
+                sTitleKeyCount = 0u;
+            }
+            if (tFrame >= 1950u && tFrame <= 2400u && sTitleLines < 4000u)
+            {
+                const GSTex0Reg &t0 = context.tex0;
+                const TitleKey key{context.frame.fbp, t0.tbp0, t0.psm, t0.tw, t0.th,
+                                   static_cast<uint32_t>(context.test)};
+                bool seen = false;
+                for (uint32_t i = 0u; i < sTitleKeyCount; ++i)
+                    if (sTitleKeys[i].fbp == key.fbp && sTitleKeys[i].tbp0 == key.tbp0 &&
+                        sTitleKeys[i].psm == key.psm && sTitleKeys[i].tw == key.tw &&
+                        sTitleKeys[i].th == key.th && sTitleKeys[i].test == key.test)
+                    {
+                        seen = true;
+                        break;
+                    }
+                if (!seen && sTitleKeyCount < 24u)
+                {
+                    sTitleKeys[sTitleKeyCount++] = key;
+                    ++sTitleLines;
+                    const GSVertex &tv0 = batch.vertices[0];
+                    const GSVertex &tv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                    const GSVertex &tv2 = batch.vertices[batch.vertexCount > 2u ? 2u : 0u];
+                    std::fprintf(stderr,
+                                 "[gstitle] fr=%u n=%u fbp=%u type=%d tme=%d abe=%d iip=%d | "
+                                 "tbp0=%u tbw=%u psm=%u tw=%u th=%u cbp=%u tcc=%d tfx=%d | "
+                                 "alpha=0x%llX test=0x%llX fbmsk=0x%X zbp=%u zpsm=%u zmask=%d | "
+                                 "z=(%.0f,%.0f,%.0f) rgba0=%u,%u,%u,%u | wr=[%u,%u..%u,%u] verts=%u\n",
+                                 tFrame, sTitleLines, context.frame.fbp, static_cast<int>(state.prim.type),
+                                 state.prim.tme ? 1 : 0, state.prim.abe ? 1 : 0, state.prim.iip ? 1 : 0,
+                                 t0.tbp0, t0.tbw, t0.psm, t0.tw, t0.th, t0.cbp, t0.tcc, t0.tfx,
+                                 static_cast<unsigned long long>(context.alpha),
+                                 static_cast<unsigned long long>(context.test), context.frame.fbmsk,
+                                 context.zbuf.zbp, static_cast<unsigned>(context.zbuf.psm),
+                                 context.zbuf.zmask ? 1 : 0, tv0.z, tv1.z, tv2.z,
+                                 tv0.r, tv0.g, tv0.b, tv0.a,
+                                 written.x0, written.y0, written.x1, written.y1, batch.vertexCount);
+                }
+            }
+        }
+        // TOL_TRACE_GSBAND=<fromSec>[,<maxLines>]: first untextured scene draws of each frame whose
+        // footprint reaches the top rows, so the sea/backdrop vertex colours can be read directly.
+        if (const char *const bandSpec = trace.gsBand)
+        {
+            static const auto sBandStart = std::chrono::steady_clock::now();
+            static bool sBandParsed = false;
+            static double sBandFrom = 0.0;
+            static uint32_t sBandMax = 400u, sBandLines = 0u, sBandFrame = 0xFFFFFFFFu;
+            static uint32_t sBandPerFrame = 0u;
+            if (!sBandParsed)
+            {
+                sBandParsed = true;
+                double fromSec = 0.0;
+                unsigned long maxLines = 400ul;
+                const int got = std::sscanf(bandSpec, "%lf,%lu", &fromSec, &maxLines);
+                if (got >= 1) sBandFrom = fromSec;
+                if (got >= 2) sBandMax = static_cast<uint32_t>(maxLines);
+                std::fprintf(stderr, "[gsband] from %.2f s, max %u\n", sBandFrom, sBandMax);
+            }
+            const double bandNow =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - sBandStart).count();
+            const uint32_t bandFrame = watch::frameNumber();
+            if (bandFrame != sBandFrame)
+            {
+                sBandFrame = bandFrame;
+                sBandPerFrame = 0u;
+            }
+            if (bandNow >= sBandFrom && sBandLines < sBandMax && sBandPerFrame < 60u &&
+                (context.frame.fbp == 224u || context.frame.fbp == 280u) && state.prim.tme != 0 &&
+                written.y0 < 100u && written.width() >= 4u)
+            {
+                ++sBandLines;
+                ++sBandPerFrame;
+                const GSVertex &bv0 = batch.vertices[0];
+                const GSVertex &bv1 = batch.vertices[batch.vertexCount > 1u ? 1u : 0u];
+                const GSVertex &bv2 = batch.vertices[batch.vertexCount > 2u ? 2u : 0u];
+                const GSTex0Reg &bt0 = context.tex0;
+                std::fprintf(stderr,
+                             "[gsband] t=%.2f fr=%u #%u fbp=%u type=%d iip=%d abe=%d fge=%d alpha=0x%llX | "
+                             "tbp0=%u tbw=%u psm=%u tcc=%d tfx=%d cbp=%u cpsm=%u csm=%u csa=%u | "
+                             "rgba0=%u,%u,%u,%u rgba1=%u,%u,%u,%u rgba2=%u,%u,%u,%u | "
+                             "v0=(%.1f,%.1f) v1=(%.1f,%.1f) v2=(%.1f,%.1f) | st0=(%.4f,%.4f) st1=(%.4f,%.4f) | "
+                             "written=[%u,%u..%u,%u]\n",
+                             bandNow, bandFrame, sBandLines, context.frame.fbp,
+                             static_cast<int>(state.prim.type), state.prim.iip ? 1 : 0,
+                             state.prim.abe ? 1 : 0, state.prim.fge ? 1 : 0,
+                             static_cast<unsigned long long>(context.alpha),
+                             bt0.tbp0, bt0.tbw, bt0.psm, bt0.tcc, bt0.tfx, bt0.cbp, bt0.cpsm, bt0.csm, bt0.csa,
+                             bv0.r, bv0.g, bv0.b, bv0.a, bv1.r, bv1.g, bv1.b, bv1.a,
+                             bv2.r, bv2.g, bv2.b, bv2.a,
+                             bv0.x, bv0.y, bv1.x, bv1.y, bv2.x, bv2.y,
+                             bv0.s, bv0.t, bv1.s, bv1.t,
+                             written.x0, written.y0, written.x1, written.y1);
+            }
+        }
         // TOL_TRACE_GSPRIM_WINDOW=<fromSec>[,<toSec>[,<maxLines>]]: log EVERY primitive submitted inside a
         // wall-clock window (seconds since process start), with the full state that decides whether it can put
         // anything on screen. The older TOL_TRACE_GSPRIM only samples every 1000th primitive, and during the
         // logo cards almost every sample lands in the tiled screen clear, so the card's own sprite draw was
         // never observed. This one is unconditional within its window: it answers "is the card submitted as a
         // textured sprite at all, and if so into which page, from which texture, with which alpha".
-        if (const char *const windowSpec = tol::env::cstr("TOL_TRACE_GSPRIM_WINDOW"))
+        if (const char *const windowSpec = trace.gsPrimWindow)
         {
             static const auto sWinStart = std::chrono::steady_clock::now();
             static bool sWinParsed = false;
@@ -1725,7 +2003,7 @@ struct SdlGpuBackend::Impl {
         // correct, yet the frame is black - so the question is whether the sprites sample empty texture data or
         // blend themselves away. Prints the prim flags, the ALPHA register's blend factors, the texture setup,
         // two sampled texels from VRAM, the first vertex's colour/coords and the scissor.
-        if (tol::env::present("TOL_TRACE_GSPRIM")) {
+        if (trace.gsPrim != nullptr) {
             static uint32_t sPrims = 0u;
             ++sPrims;
             if (sPrims <= 10u || (sPrims % 1000u) == 0u) {
@@ -1764,7 +2042,7 @@ struct SdlGpuBackend::Impl {
         }
         // identity, its state, and the region they write. This is the draw side of "nothing renders": the
         // presenter has already been eliminated (forcing the draw target still yields black frames).
-        if (tol::env::present("TOL_TRACE_GSFRAME")) {
+        if (trace.gsFrame != nullptr) {
             static uint32_t sDraws = 0u;
             ++sDraws;
             if (sDraws <= 8u || (sDraws % 500u) == 0u)
@@ -1787,7 +2065,38 @@ struct SdlGpuBackend::Impl {
             return;
         }
 
-        const GsTestState test = gsDecodeTest(context.test);
+        GsTestState test = gsDecodeTest(context.test);
+        // Alpha test NEVER makes every fragment fail. The GS still performs
+        // the AFAIL action: KEEP is a no-op, FB_ONLY/RGB_ONLY write colour
+        // (without depth), and ZB_ONLY writes depth only. The shader can only
+        // discard, so handle the always-failing cases with the pipeline state.
+        bool alphaFailColorOnly = false;
+        bool alphaFailDepthOnly = false;
+        bool alphaFailRgbOnly = false;
+        if (test.alphaTestEnabled && test.alphaTest == kAlphaNever &&
+            state.prim.type != GS_PRIM_LINE) {
+            switch (test.alphaFail) {
+            case kAfailKeep:
+                return;
+            case kAfailFbOnly:
+                alphaFailColorOnly = true;
+                break;
+            case kAfailZbOnly:
+                alphaFailDepthOnly = true;
+                break;
+            case kAfailRgbOnly:
+                alphaFailColorOnly = true;
+                alphaFailRgbOnly = context.frame.psm == GS_PSM_CT32;
+                break;
+            default:
+                return;
+            }
+            test.alphaTestEnabled = false;
+        }
+        // RGB24 has no destination alpha, so DATE always passes there.
+        const bool destinationAlphaTest = test.destinationAlphaTestEnabled &&
+            (context.frame.psm == GS_PSM_CT32 || context.frame.psm == GS_PSM_CT16 ||
+             context.frame.psm == GS_PSM_CT16S);
         // Inactive depth must not grow/discard a live surface during colour-only passes.
         const bool wantsDepth = gsIsDepthPsm(context.zbuf.psm) && test.depthTestEnabled &&
             (!context.zbuf.zmask || test.depthTest != kDepthAlways);
@@ -1806,9 +2115,19 @@ struct SdlGpuBackend::Impl {
         draw.color = color;
         draw.depth = depth;
         draw.written = written;
+        draw.dateTest = destinationAlphaTest && !device.framebufferFetch();
         draw.overwritten = opaqueSpriteBounds(batch, *color, test);
         gsMarkPages(draw.writtenPages, color->base, color->bufferWidth, color->psm,
                     written.width(), written.height(), written.x0, written.y0);
+        // GS colour and depth share VRAM. A colour draw whose pages overlap a
+        // depth surface overwrites those Z bytes on hardware; the GPU's depth
+        // texture is a separate allocation, so make the queued depth writes
+        // final first and retire the stale depth view to match local memory.
+        if (targets->touchesDepth(draw.writtenPages)) {
+            if (!flushDraws())
+                return;
+            targets->invalidateDepthAliases(draw.writtenPages);
+        }
 
         GsAlphaState alpha = gsDecodeAlpha(context.alpha);
         // A constant factor leaves the shader free to store the original alpha.
@@ -1836,6 +2155,10 @@ struct SdlGpuBackend::Impl {
 
         bool partialMask = false;
         uint8_t writeMask = colorWriteMaskFromFbmsk(context.frame.fbmsk, partialMask);
+        if (alphaFailDepthOnly)
+            writeMask = 0u;
+        else if (alphaFailRgbOnly)
+            writeMask &= static_cast<uint8_t>(~SDL_GPU_COLORCOMPONENT_A);
         if (!framebufferFetch && partialMask)
             ++stats.partialChannelMasks;
 
@@ -1868,7 +2191,7 @@ struct SdlGpuBackend::Impl {
         draw.pipeline.hasDepth = depth != nullptr ? 1u : 0u;
         draw.pipeline.depthCompare =
             static_cast<uint8_t>(gsTranslateDepthCompare(test.depthTest, test.depthTestEnabled));
-        draw.pipeline.depthWrite = (depth != nullptr && !context.zbuf.zmask) ? 1u : 0u;
+        draw.pipeline.depthWrite = (depth != nullptr && !context.zbuf.zmask && !alphaFailColorOnly) ? 1u : 0u;
         draw.pipeline.colorWriteMask = writeMask;
         draw.pipeline.blendEnabled = !framebufferFetch && blend.enabled ? 1u : 0u;
         draw.pipeline.sourceFactor = static_cast<uint8_t>(blend.sourceFactor);
@@ -1903,6 +2226,11 @@ struct SdlGpuBackend::Impl {
             control |= kFragFlagFge;
         if (test.alphaTestEnabled)
             control |= kFragFlagAte;
+        if (destinationAlphaTest) {
+            control |= kFragFlagDate;
+            if (test.destinationAlphaMode)
+                control |= kFragFlagDateMode;
+        }
 
         float textureWidth = 1.0f;
         float textureHeight = 1.0f;
@@ -1951,7 +2279,7 @@ struct SdlGpuBackend::Impl {
             // TOL_TRACE_GSFRAME: the display-copy strips sample page 224 (tbp0 7168) into page 0. Record whether
             // that sample resolves to the LIVE render target (which holds the panel) or to VRAM (which reads zero,
             // measured: texel(0,0)=0x00000000) - that decides whether the copy can ever carry the picture.
-            if (context.tex0.tbp0 == 7168u && tol::env::present("TOL_TRACE_GSFRAME")) {
+            if (context.tex0.tbp0 == 7168u && trace.gsFrame != nullptr) {
                 static uint32_t sCopyPathLogs = 0u;
                 if ((sCopyPathLogs++ % 120u) == 0u) {
                     std::fprintf(stderr,
@@ -2194,9 +2522,9 @@ struct SdlGpuBackend::Impl {
         return true;
     }
 
-    bool uploadVertices(SDL_GPUCommandBuffer *commands) {
+    bool uploadVertices(SDL_GPUCommandBuffer *commands, size_t firstVertex, size_t vertexCount) {
         const uint32_t bytes =
-            static_cast<uint32_t>(vertices.size() * sizeof(GsGpuVertex));
+            static_cast<uint32_t>(vertexCount * sizeof(GsGpuVertex));
         if (bytes == 0u)
             return true;
         if (!ensureVertexBuffer(bytes))
@@ -2217,7 +2545,7 @@ struct SdlGpuBackend::Impl {
         void *mapped = SDL_MapGPUTransferBuffer(device.handle(), vertexUpload, true);
         if (!mapped)
             return setError(std::string("SDL_MapGPUTransferBuffer(vertices): ") + SDL_GetError());
-        std::memcpy(mapped, vertices.data(), bytes);
+        std::memcpy(mapped, vertices.data() + firstVertex, bytes);
         SDL_UnmapGPUTransferBuffer(device.handle(), vertexUpload);
 
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
@@ -2238,6 +2566,20 @@ struct SdlGpuBackend::Impl {
         if (!device.valid())
             return setError("SDL GPU device is not available");
 
+        const bool trace = traceSdlGpu();
+        const bool traceFlush = trace && (batches.size() >= 64 || vertices.size() >= 4096);
+        constexpr size_t kMaxBatchesPerSubmit = 512u;
+        const size_t chunkCount = (batches.size() + kMaxBatchesPerSubmit - 1u) / kMaxBatchesPerSubmit;
+        const auto flushStart = std::chrono::steady_clock::now();
+        const auto ms = [](auto from, auto to) {
+            return std::chrono::duration<double, std::milli>(to - from).count();
+        };
+        const size_t pipelinesBefore = device.pipelineCount();
+        if (traceFlush)
+            std::fprintf(stderr,
+                         "[sdlgpu] flush begin batches=%zu vertices=%zu pipelines=%zu chunks=%zu\n",
+                         batches.size(), vertices.size(), pipelinesBefore, chunkCount);
+
         // Every target must agree with local memory before it is drawn into.
         std::string error;
         for (DrawBatch &batch : batches) {
@@ -2251,130 +2593,208 @@ struct SdlGpuBackend::Impl {
                 return setError(std::move(error));
         }
 
-        if (!ownedCommands)
-            ownedCommands.reset(SDL_AcquireGPUCommandBuffer(device.handle()));
-        SDL_GPUCommandBuffer *commands = ownedCommands.get();
-        if (!commands)
-            return setError(std::string("SDL_AcquireGPUCommandBuffer(draw): ") + SDL_GetError());
-        // Keep the upload ordered with its consumers without another submission.
-        if (!uploadVertices(commands)) {
+        // Size the shared vertex buffer once for all chunks so no chunk reallocates it while earlier
+        // command buffers are in flight.
+        if (!ensureVertexBuffer(static_cast<uint32_t>(vertices.size() * sizeof(GsGpuVertex))))
             return false;
-        }
 
-        SDL_GPURenderPass *pass = nullptr;
-        GsSurface *activeColor = nullptr;
-        GsSurface *activeDepth = nullptr;
         GsPageSet drawnPages;
+        double prepMs = 0.0;
+        double drawMs = 0.0;
+        double submitMs = 0.0;
+        size_t pipelineBinds = 0u;
+        size_t samplerBinds = 0u;
+        for (size_t chunkBegin = 0u; chunkBegin < batches.size(); chunkBegin += kMaxBatchesPerSubmit) {
+            const size_t chunkEnd = std::min(chunkBegin + kMaxBatchesPerSubmit, batches.size());
+            if (!ownedCommands)
+                ownedCommands.reset(SDL_AcquireGPUCommandBuffer(device.handle()));
+            SDL_GPUCommandBuffer *commands = ownedCommands.get();
+            if (!commands)
+                return setError(std::string("SDL_AcquireGPUCommandBuffer(draw): ") + SDL_GetError());
+            const auto uploadStart = std::chrono::steady_clock::now();
+            if (chunkBegin == 0u && !uploadVertices(commands, 0u, vertices.size()))
+                return false;
+            const auto uploadDone = std::chrono::steady_clock::now();
+            if (chunkBegin == 0u)
+                prepMs += ms(flushStart, uploadDone);
+            else
+                drawMs += ms(uploadStart, uploadDone);
 
-        auto endPass = [&]() {
-            if (pass) {
-                SDL_EndGPURenderPass(pass);
-                pass = nullptr;
-            }
-        };
+            SDL_GPURenderPass *pass = nullptr;
+            GsSurface *activeColor = nullptr;
+            GsSurface *activeDepth = nullptr;
+            SDL_GPUGraphicsPipeline *activePipeline = nullptr;
+            SDL_GPUTexture *activeSamplerTexture = nullptr;
+            SDL_GPUTexture *activeDateTexture = nullptr;
+            bool haveBlendConstant = false;
+            float blendConstant = 0.0f;
+            auto endPass = [&]() {
+                if (pass) {
+                    SDL_EndGPURenderPass(pass);
+                    pass = nullptr;
+                }
+                activeColor = nullptr;
+                activeDepth = nullptr;
+                activePipeline = nullptr;
+                activeSamplerTexture = nullptr;
+                activeDateTexture = nullptr;
+                haveBlendConstant = false;
+            };
 
-        for (const DrawBatch &batch : batches) {
-            SDL_GPUTexture *sampledTexture = batch.source ? batch.source->texture : batch.texture;
-            if (batch.snapshot) {
-                endPass();
-                sampledTexture = recordSnapshot(commands, *batch.color);
-                if (!sampledTexture)
-                    return false;
-            }
-            if (!pass || batch.color != activeColor || batch.depth != activeDepth) {
-                endPass();
-                SDL_GPUColorTargetInfo colorInfo{};
-                colorInfo.texture = batch.color->texture;
-                colorInfo.load_op = SDL_GPU_LOADOP_LOAD;
-                colorInfo.store_op = SDL_GPU_STOREOP_STORE;
+            for (size_t index = chunkBegin; index < chunkEnd; ++index) {
+                const DrawBatch &batch = batches[index];
+                SDL_GPUTexture *sampledTexture = batch.source ? batch.source->texture : batch.texture;
+                SDL_GPUTexture *destinationSnapshot = nullptr;
+                if (batch.snapshot || batch.dateTest) {
+                    endPass();
+                    destinationSnapshot = recordSnapshot(commands, *batch.color);
+                    if (!destinationSnapshot)
+                        return false;
+                    if (batch.snapshot)
+                        sampledTexture = destinationSnapshot;
+                }
+                if (!pass || batch.color != activeColor || batch.depth != activeDepth) {
+                    endPass();
+                    SDL_GPUColorTargetInfo colorInfo{};
+                    colorInfo.texture = batch.color->texture;
+                    colorInfo.load_op = SDL_GPU_LOADOP_LOAD;
+                    colorInfo.store_op = SDL_GPU_STOREOP_STORE;
 
-                SDL_GPUDepthStencilTargetInfo depthInfo{};
-                if (batch.depth) {
-                    depthInfo.texture = batch.depth->texture;
-                    // A depth surface is never read back from local memory, so
-                    // the first pass that touches one starts it at the far
-                    // plane: GS Z counts up towards the viewer.
-                    depthInfo.load_op = batch.depth->undefined ? SDL_GPU_LOADOP_CLEAR
-                                                               : SDL_GPU_LOADOP_LOAD;
-                    depthInfo.clear_depth = 0.0f;
-                    depthInfo.store_op = SDL_GPU_STOREOP_STORE;
-                    depthInfo.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-                    depthInfo.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-                    batch.depth->undefined = false;
+                    SDL_GPUDepthStencilTargetInfo depthInfo{};
+                    if (batch.depth) {
+                        depthInfo.texture = batch.depth->texture;
+                        // A depth surface is never read back from local memory, so
+                        // the first pass that touches one starts it at the far
+                        // plane: GS Z counts up towards the viewer.
+                        depthInfo.load_op = batch.depth->undefined ? SDL_GPU_LOADOP_CLEAR
+                                                                   : SDL_GPU_LOADOP_LOAD;
+                        depthInfo.clear_depth = 0.0f;
+                        depthInfo.store_op = SDL_GPU_STOREOP_STORE;
+                        depthInfo.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+                        depthInfo.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+                        batch.depth->undefined = false;
+                    }
+
+                    pass = SDL_BeginGPURenderPass(commands, &colorInfo, 1u,
+                                                  batch.depth ? &depthInfo : nullptr);
+                    if (!pass) {
+                        return setError(std::string("SDL_BeginGPURenderPass: ") + SDL_GetError());
+                    }
+                    activeColor = batch.color;
+                    activeDepth = batch.depth;
+                    ++stats.renderPasses;
+
+                    SDL_GPUViewport viewport{};
+                    viewport.x = 0.0f;
+                    viewport.y = 0.0f;
+                    viewport.w = static_cast<float>(batch.color->width * batch.color->scale);
+                    viewport.h = static_cast<float>(batch.color->height * batch.color->scale);
+                    viewport.min_depth = 0.0f;
+                    viewport.max_depth = 1.0f;
+                    SDL_SetGPUViewport(pass, &viewport);
+
+                    const SDL_GPUBufferBinding binding{vertexBuffer, 0u};
+                    SDL_BindGPUVertexBuffers(pass, 0u, &binding, 1u);
                 }
 
-                pass = SDL_BeginGPURenderPass(commands, &colorInfo, 1u,
-                                              batch.depth ? &depthInfo : nullptr);
-                if (!pass) {
-                    return setError(std::string("SDL_BeginGPURenderPass: ") + SDL_GetError());
+                SDL_GPUGraphicsPipeline *pipeline = device.pipeline(batch.pipeline, error);
+                if (!pipeline) {
+                    endPass();
+                    return setError(std::move(error));
                 }
-                activeColor = batch.color;
-                activeDepth = batch.depth;
-                ++stats.renderPasses;
+                // Binding a pipeline in SDL3 recreates all four descriptor sets. Only do it
+                // when the pipeline actually changes; the same applies to the sampler binding.
+                if (pipeline != activePipeline) {
+                    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+                    activePipeline = pipeline;
+                    // Binding a pipeline resets every descriptor set, so the
+                    // sampler binding must be reissued even for the same texture.
+                    activeSamplerTexture = nullptr;
+                    activeDateTexture = nullptr;
+                    haveBlendConstant = false;
+                    ++pipelineBinds;
+                }
+                SDL_SetGPUScissor(pass, &batch.scissor);
+                if (batch.usesBlendConstant &&
+                    (!haveBlendConstant || batch.blendConstant != blendConstant)) {
+                    const SDL_FColor constant{batch.blendConstant, batch.blendConstant,
+                                              batch.blendConstant, batch.blendConstant};
+                    SDL_SetGPUBlendConstants(pass, constant);
+                    haveBlendConstant = true;
+                    blendConstant = batch.blendConstant;
+                }
 
-                SDL_GPUViewport viewport{};
-                viewport.x = 0.0f;
-                viewport.y = 0.0f;
-                viewport.w = static_cast<float>(batch.color->width * batch.color->scale);
-                viewport.h = static_cast<float>(batch.color->height * batch.color->scale);
-                viewport.min_depth = 0.0f;
-                viewport.max_depth = 1.0f;
-                SDL_SetGPUViewport(pass, &viewport);
+                SDL_GPUTexture *boundTexture = sampledTexture ? sampledTexture : dummyTexture;
+                SDL_GPUTexture *boundDate = destinationSnapshot ? destinationSnapshot : dummyTexture;
+                if (!batch.color || !batch.color->texture || !boundTexture) {
+                    endPass();
+                    return setError("SDL GPU draw has no render target or sampled texture");
+                }
+                const bool fetch = device.framebufferFetch();
+                if (boundTexture != activeSamplerTexture || (!fetch && boundDate != activeDateTexture)) {
+                    const SDL_GPUTextureSamplerBinding textureBindings[2] = {
+                        {boundTexture, device.sampler()}, {boundDate, device.sampler()}};
+                    SDL_BindGPUFragmentSamplers(pass, 0u, textureBindings, fetch ? 1u : 2u);
+                    activeSamplerTexture = boundTexture;
+                    activeDateTexture = fetch ? nullptr : boundDate;
+                    ++samplerBinds;
+                }
 
-                const SDL_GPUBufferBinding binding{vertexBuffer, 0u};
-                SDL_BindGPUVertexBuffers(pass, 0u, &binding, 1u);
+                if (traceSdlGpuDraw())
+                    std::fprintf(stderr,
+                                 "[sdlgpu] draw batch=%zu first=%u count=%u pipeline=%p texture=%p vbuf=%p\n",
+                                 index, batch.firstVertex, batch.vertexCount, (void *)pipeline,
+                                 (void *)boundTexture, (void *)vertexBuffer);
+                SDL_PushGPUVertexUniformData(commands, 0u, &batch.vertexUniforms,
+                                             sizeof(batch.vertexUniforms));
+                SDL_PushGPUFragmentUniformData(commands, 0u, &batch.fragmentUniforms,
+                                               sizeof(batch.fragmentUniforms));
+                SDL_DrawGPUPrimitives(pass, batch.vertexCount, 1u, batch.firstVertex, 0u);
+                ++stats.drawCalls;
+
+                if (batchTraceEnabled()) {
+                    std::fprintf(
+                        stderr,
+                        "[batch] target=%05x psm=%02x %ux%u depth=%s verts=%u tme=%d "
+                        "ate=%d atst=%u aref=%.0f tfx=%u blend=%d src=%u dst=%u op=%u "
+                        "mask=%x zcmp=%u zwrite=%d scissor=(%d,%d %dx%d)\n",
+                        batch.color->base, batch.color->psm, batch.color->width,
+                        batch.color->height, batch.depth ? "yes" : "no", batch.vertexCount,
+                        (batch.fragmentUniforms.control[0] & kFragFlagTme) != 0u,
+                        (batch.fragmentUniforms.control[0] & kFragFlagAte) != 0u,
+                        batch.fragmentUniforms.control[1],
+                        batch.fragmentUniforms.fog[3] * 255.0f,
+                        batch.fragmentUniforms.control[2], batch.pipeline.blendEnabled,
+                        batch.pipeline.sourceFactor, batch.pipeline.destinationFactor,
+                        batch.pipeline.blendOperation, batch.pipeline.colorWriteMask,
+                        batch.pipeline.depthCompare, batch.pipeline.depthWrite,
+                        batch.scissor.x, batch.scissor.y, batch.scissor.w, batch.scissor.h);
+                }
+
+                targets->markDrawn(*batch.color, batch.written);
+                drawnPages |= batch.writtenPages;
             }
 
-            SDL_GPUGraphicsPipeline *pipeline = device.pipeline(batch.pipeline, error);
-            if (!pipeline) {
-                endPass();
-                return setError(std::move(error));
-            }
-            SDL_BindGPUGraphicsPipeline(pass, pipeline);
-            SDL_SetGPUScissor(pass, &batch.scissor);
-            if (batch.usesBlendConstant) {
-                const SDL_FColor constant{batch.blendConstant, batch.blendConstant,
-                                          batch.blendConstant, batch.blendConstant};
-                SDL_SetGPUBlendConstants(pass, constant);
-            }
-
-            const SDL_GPUTextureSamplerBinding textureBinding{
-                sampledTexture ? sampledTexture : dummyTexture, device.sampler()};
-            SDL_BindGPUFragmentSamplers(pass, 0u, &textureBinding, 1u);
-
-            SDL_PushGPUVertexUniformData(commands, 0u, &batch.vertexUniforms,
-                                         sizeof(batch.vertexUniforms));
-            SDL_PushGPUFragmentUniformData(commands, 0u, &batch.fragmentUniforms,
-                                           sizeof(batch.fragmentUniforms));
-            SDL_DrawGPUPrimitives(pass, batch.vertexCount, 1u, batch.firstVertex, 0u);
-            ++stats.drawCalls;
-
-            if (batchTraceEnabled()) {
-                std::fprintf(
-                    stderr,
-                    "[batch] target=%05x psm=%02x %ux%u depth=%s verts=%u tme=%d "
-                    "ate=%d atst=%u aref=%.0f tfx=%u blend=%d src=%u dst=%u op=%u "
-                    "mask=%x zcmp=%u zwrite=%d scissor=(%d,%d %dx%d)\n",
-                    batch.color->base, batch.color->psm, batch.color->width,
-                    batch.color->height, batch.depth ? "yes" : "no", batch.vertexCount,
-                    (batch.fragmentUniforms.control[0] & kFragFlagTme) != 0u,
-                    (batch.fragmentUniforms.control[0] & kFragFlagAte) != 0u,
-                    batch.fragmentUniforms.control[1],
-                    batch.fragmentUniforms.fog[3] * 255.0f,
-                    batch.fragmentUniforms.control[2], batch.pipeline.blendEnabled,
-                    batch.pipeline.sourceFactor, batch.pipeline.destinationFactor,
-                    batch.pipeline.blendOperation, batch.pipeline.colorWriteMask,
-                    batch.pipeline.depthCompare, batch.pipeline.depthWrite,
-                    batch.scissor.x, batch.scissor.y, batch.scissor.w, batch.scissor.h);
-            }
-
-            targets->markDrawn(*batch.color, batch.written);
-            drawnPages |= batch.writtenPages;
+            endPass();
+            const auto beforeSubmit = std::chrono::steady_clock::now();
+            drawMs += ms(uploadDone, beforeSubmit);
+            if (!SDL_SubmitGPUCommandBuffer(ownedCommands.release()))
+                return setError(std::string("SDL_SubmitGPUCommandBuffer(draw): ") + SDL_GetError());
+            ++submittedChunksSinceGpuIdle;
+            submitMs += ms(beforeSubmit, std::chrono::steady_clock::now());
         }
-
-        endPass();
-        if (!SDL_SubmitGPUCommandBuffer(ownedCommands.release()))
-            return setError(std::string("SDL_SubmitGPUCommandBuffer(draw): ") + SDL_GetError());
+        if (trace) {
+            const auto done = std::chrono::steady_clock::now();
+            const double totalMs = ms(flushStart, done);
+            if (traceFlush || totalMs >= 5.0)
+                std::fprintf(stderr,
+                             "[sdlgpu] flush done batches=%zu vertices=%zu pipelines=%zu(+%zu) chunks=%zu "
+                             "pipelineBinds=%zu samplerBinds=%zu "
+                             "prep=%.1fms draw=%.1fms submit=%.1fms total=%.1fms\n",
+                             batches.size(), vertices.size(), device.pipelineCount(),
+                             device.pipelineCount() - pipelinesBefore, chunkCount, pipelineBinds,
+                             samplerBinds, prepMs, drawMs, submitMs, totalMs);
+        }
         clearBatches();
         vertices.clear();
 
@@ -2384,6 +2804,12 @@ struct SdlGpuBackend::Impl {
         // showing the frame before last -- or, on the first frame, nothing.
         if (textures && drawnPages.any())
             textures->invalidate(drawnPages, GsTextureCache::InvalidationSource::Draw);
+        const uint32_t syncInterval = gpuSyncInterval();
+        if (submittedChunksSinceGpuIdle >= syncInterval) {
+            submittedChunksSinceGpuIdle = 0u;
+            if (!SDL_WaitForGPUIdle(device.handle()))
+                return setError(std::string("SDL_WaitForGPUIdle: ") + SDL_GetError());
+        }
         return true;
     }
 

@@ -18,6 +18,11 @@ layout(location = 2) noperspective in vec4 vColor;
 layout(location = 3) noperspective in float vFog;
 
 layout(set = 2, binding = 0) uniform sampler2D gsTexture;
+#ifndef DQ8_FRAMEBUFFER_FETCH
+// Non-fetch devices test destination alpha against a snapshot of the colour
+// target bound beside the sampled texture.
+layout(set = 2, binding = 1) uniform sampler2D gsDestinationColor;
+#endif
 #ifdef DQ8_FRAMEBUFFER_FETCH
 layout(input_attachment_index = 0, set = 2, binding = 1) uniform subpassInput gsDestination;
 #endif
@@ -54,6 +59,8 @@ const uint FLAG_FGE = 1u << 3u;
 const uint FLAG_ATE = 1u << 4u;
 const uint FLAG_LINEAR = 1u << 5u;
 const uint FLAG_NATIVE_GRID = 1u << 6u;
+const uint FLAG_DATE = 1u << 7u;       // destination alpha test enabled
+const uint FLAG_DATE_MODE = 1u << 8u;  // DATM: destination alpha bit that passes
 
 const uint WRAP_REPEAT = 0u;
 const uint WRAP_CLAMP = 1u;
@@ -314,6 +321,18 @@ void main() {
 
     if (!alphaTestPasses(color.a))
         discard;
+
+#ifndef DQ8_FRAMEBUFFER_FETCH
+    // DATE compares the destination's top alpha bit; a snapshot of the target
+    // taken before this draw supplies it on devices without framebuffer fetch.
+    if ((params.control.x & FLAG_DATE) != 0u) {
+        const vec4 destination = texelFetch(gsDestinationColor, ivec2(gl_FragCoord.xy), 0);
+        const bool destinationBit = destination.a >= 0.5;
+        const bool expected = (params.control.x & FLAG_DATE_MODE) != 0u;
+        if (destinationBit != expected)
+            discard;
+    }
+#endif
 
     if ((params.control.x & FLAG_FGE) != 0u)
         color.rgb = mix(params.fog.rgb, color.rgb, vFog);

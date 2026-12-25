@@ -144,6 +144,13 @@ public:
     // Records that local memory changed under `pages`.
     void invalidate(const GsPageSet &pages, bool preserveOwned = false);
 
+    // True when a colour draw writing `pages` aliases a depth surface's
+    // storage. The two are separate GPU textures, so the caller must flush
+    // first and then retire the depth surface: on the GS the colour write
+    // overwrites the Z bytes in place.
+    bool touchesDepth(const GsPageSet &pages) const;
+    void invalidateDepthAliases(const GsPageSet &pages);
+
     // CT32 uploads can patch resident native targets across pitch changes.
     bool canPatchHostWrite(const GsPageSet &pages) const;
     // The one surface holding GPU-drawn content in these pages, when it is

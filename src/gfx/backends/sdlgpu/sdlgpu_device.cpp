@@ -21,6 +21,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -175,7 +177,8 @@ bool SdlGpuDevice::create(std::string &error) {
 #ifdef TOL_GFX_HAS_MSL
     formats |= SDL_GPU_SHADERFORMAT_MSL;
 #endif
-    m_device = SDL_CreateGPUDevice(formats, false, nullptr);
+    const bool debug = tol::env::present("TOL_GPU_DEBUG");
+    m_device = SDL_CreateGPUDevice(formats, debug, nullptr);
     if (!m_device) {
         error = std::string("SDL_CreateGPUDevice: ") + SDL_GetError();
         return false;
@@ -220,7 +223,7 @@ bool SdlGpuDevice::create(std::string &error) {
     fragmentInfo.entrypoint = "main";
     fragmentInfo.format = SDL_GPU_SHADERFORMAT_SPIRV;
     fragmentInfo.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    fragmentInfo.num_samplers = 1u;
+    fragmentInfo.num_samplers = 2u;
     fragmentInfo.num_uniform_buffers = 1u;
 #ifdef TOL_GFX_HAS_MSL
     if (metal) {
@@ -233,6 +236,7 @@ bool SdlGpuDevice::create(std::string &error) {
             fragmentInfo.code = reinterpret_cast<const uint8_t *>(kGsDrawFetchSpirvMsl);
             fragmentInfo.code_size = sizeof(kGsDrawFetchSpirvMsl);
             m_framebufferFetch = true;
+            fragmentInfo.num_samplers = 1u;
         }
 #endif
     }
@@ -852,10 +856,22 @@ SDL_GPUGraphicsPipeline *SdlGpuDevice::pipeline(const GsPipelineKey &key, std::s
     info.target_info.has_depth_stencil_target = key.hasDepth != 0u;
     info.target_info.depth_stencil_format = static_cast<SDL_GPUTextureFormat>(key.depthFormat);
 
+    static const bool sTracePipeline = tol::env::present("TOL_TRACE_SDLGPU");
+    const auto pipelineStart = std::chrono::steady_clock::now();
     SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
     if (!pipeline) {
         error = std::string("SDL_CreateGPUGraphicsPipeline: ") + SDL_GetError();
         return nullptr;
+    }
+    if (sTracePipeline) {
+        const double elapsedMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pipelineStart).count();
+        std::fprintf(stderr,
+                     "[sdlgpu] pipeline #%zu created in %.1fms color=0x%X depth=0x%X hasDepth=%u cmp=%u zw=%u "
+                     "mask=0x%X blend=%u src=%u dst=%u op=%u\n",
+                     m_pipelines.size() + 1u, elapsedMs, key.colorFormat, key.depthFormat, key.hasDepth,
+                     key.depthCompare, key.depthWrite, key.colorWriteMask, key.blendEnabled, key.sourceFactor,
+                     key.destinationFactor, key.blendOperation);
     }
     m_pipelines.emplace(key, pipeline);
     return pipeline;

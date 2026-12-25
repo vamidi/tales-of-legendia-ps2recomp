@@ -94,6 +94,10 @@ inline constexpr uint32_t kFragFlagLinear = 1u << 5u;
 // the GS would, at the native pixel's sample point. The target's scale sits
 // at kFragTargetScaleShift.
 inline constexpr uint32_t kFragFlagNativeGrid = 1u << 6u;
+// Destination alpha test. On fixed-function devices the target snapshot is
+// bound to sampler 1; DATM selects which destination alpha bit passes.
+inline constexpr uint32_t kFragFlagDate = 1u << 7u;
+inline constexpr uint32_t kFragFlagDateMode = 1u << 8u;
 inline constexpr uint32_t kFragTargetScaleShift = 24u;
 
 struct GsPipelineKey {

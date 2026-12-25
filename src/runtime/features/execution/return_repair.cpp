@@ -24,7 +24,7 @@ namespace tol::features::returnRepair
         constexpr uint32_t kCriPump280EntryPc = 0x00198290u;
         constexpr uint32_t kCriPump210EntryPc = 0x00198228u;
 
-        constexpr size_t kShallowSiteCount = 13u;
+        constexpr size_t kShallowSiteCount = 14u;
         constexpr uint32_t kShallowFrameSize = 0x30u;
         constexpr uint32_t kShallowWrapSpan = 0x200u;
         constexpr size_t kShadowReturnSlots = 32u;
@@ -87,14 +87,63 @@ namespace tol::features::returnRepair
             PS2Runtime::RecompiledFunction movieEntryPrev_;
             uint32_t movieRepairs_ = 0u;
 
+            static constexpr int32_t kMovieShadowSite = 13;
+
             void onMovieEpilogue(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             {
+                const int32_t tid = static_cast<int32_t>(runtime->eeScheduler().currentThreadId());
+                const uint32_t frameSp = GPR_U32(ctx, 29);
+                bool shadowFound = false;
+                uint32_t entrySp = 0u;
+                __m128i savedS[8]{};
+                const uint32_t savedRa = shadowReturnPeek(
+                    static_cast<size_t>(kMovieShadowSite), tid, frameSp, shadowFound, &entrySp, savedS);
+                if (shadowFound && frameSp >= 0x00100000u && frameSp + 16u <= PS2_RAM_SIZE) {
+                    const uint32_t savedS0Lo = static_cast<uint32_t>(_mm_extract_epi32(savedS[0], 0));
+                    const uint32_t slotS0 = runtime->Load32(rdram, ctx, frameSp);
+                    const uint32_t slotRa = runtime->Load32(rdram, ctx, frameSp + 8u);
+                    const uint32_t liveS0 = GPR_U32(ctx, 16);
+                    if (slotS0 != savedS0Lo || slotRa != savedRa || liveS0 != savedS0Lo) {
+                        if (++movieRepairs_ <= 12u)
+                            std::fprintf(stderr,
+                                         "[movieret] frame repair 0x%08X: s0=0x%08X->0x%08X liveS0=0x%08X ra=0x%08X->0x%08X (#%u)\n",
+                                         frameSp, slotS0, savedS0Lo, liveS0, slotRa, savedRa, movieRepairs_);
+                    }
+                    // Restore caller callee-saved registers before the epilogue passes live $s0 to
+                    // FUN_001A34D8; a recycled frame slot or callee restore can otherwise hand it the
+                    // wrong stream/event object and silently drop the field-load transition.
+                    for (size_t i = 0u; i < 8u; ++i)
+                        ctx->r[16u + i] = savedS[i];
+                    const uint64_t savedS0 =
+                        static_cast<uint64_t>(savedS0Lo) |
+                        (static_cast<uint64_t>(static_cast<uint32_t>(_mm_extract_epi32(savedS[0], 1)))
+                         << 32);
+                    if (slotS0 != savedS0Lo)
+                        runtime->Store64(rdram, ctx, frameSp, savedS0);
+                    if (slotRa != savedRa)
+                        runtime->Store64(rdram, ctx, frameSp + 8u, static_cast<uint64_t>(savedRa));
+                }
                 if (movieEpiloguePrev_ != nullptr)
                     movieEpiloguePrev_(rdram, ctx, runtime);
-                // Only the main EE thread owns the shallow frame at 0x1FFFF30; the same interior
-                // slot is dispatched by the CRI worker threads too, whose continuation is not
-                // 0x1A152C.
-                if (runtime->eeScheduler().currentThreadId() != 1)
+                // The dispatcher's frame sits in the shared top-of-stack slots, so a nested call can
+                // overwrite its saved $ra and caller $s0. Restore both from the entry shadow before the
+                // caller's stream-event loop continues with a damaged table pointer.
+                if (shadowFound && GPR_U32(ctx, 29) == entrySp) {
+                    const uint32_t target =
+                        isDispatchablePc(*runtime, savedRa) ? savedRa : kMovieRetReturnPc;
+                    if (!isDispatchablePc(*runtime, ctx->pc)) {
+                        if (++movieRepairs_ <= 12u)
+                            std::fprintf(stderr,
+                                         "[movieret] epilogue restored 0x%08X -> 0x%08X (#%u)\n",
+                                         ctx->pc, target, movieRepairs_);
+                    }
+                    ctx->pc = target;
+                    SET_GPR_U32(ctx, 31, target);
+                    for (size_t i = 0u; i < 8u; ++i)
+                        ctx->r[16u + i] = savedS[i];
+                    shadowReturnConsume(static_cast<size_t>(kMovieShadowSite), tid, entrySp);
+                }
+                if (tid != 1)
                     return;
                 if (!isDispatchablePc(*runtime, ctx->pc))
                 {
@@ -108,10 +157,13 @@ namespace tol::features::returnRepair
 
             void onMovieEntry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             {
+                const int32_t tid = static_cast<int32_t>(runtime->eeScheduler().currentThreadId());
+                const uint32_t entrySp = GPR_U32(ctx, 29);
                 const uint32_t entryRa = GPR_U32(ctx, 31);
+                shadowReturnPush(static_cast<size_t>(kMovieShadowSite), tid, entrySp, entryRa, ctx);
                 if (movieEntryPrev_ != nullptr)
                     movieEntryPrev_(rdram, ctx, runtime);
-                if (runtime->eeScheduler().currentThreadId() != 1)
+                if (tid != 1)
                     return;
                 if (isDispatchablePc(*runtime, ctx->pc))
                     return;
@@ -538,7 +590,8 @@ namespace tol::features::returnRepair
             }
 
             template <size_t SiteIndex>
-            void installShallowSite(PS2Runtime &runtime, uint32_t entryPc, uint32_t frameSize)
+            void installShallowSite(PS2Runtime &runtime, uint32_t entryPc, uint32_t frameSize,
+                                    uint32_t wrapEndPc = 0u)
             {
                 ShallowReturnSite &site = shallowSites_[SiteIndex];
                 site.entryPc = entryPc;
@@ -547,7 +600,8 @@ namespace tol::features::returnRepair
                 if (original == nullptr)
                     return;
                 site.entryPrev = original;
-                for (uint32_t addr = entryPc; addr < entryPc + kShallowWrapSpan; addr += 4u)
+                const uint32_t wrapEnd = wrapEndPc != 0u ? wrapEndPc : entryPc + kShallowWrapSpan;
+                for (uint32_t addr = entryPc; addr < wrapEnd; addr += 4u)
                 {
                     if (runtime.lookupFunction(addr) != original)
                         break;
@@ -594,6 +648,11 @@ namespace tol::features::returnRepair
                 // of the main stack from the field loader; its $ra slot is overwritten to 0xB91
                 // while the stream waits for a device read.
                 installShallowSite<12>(runtime, 0x001972E0u, 0x20u);
+                // Stream event-table mode dispatcher (frame 0x10): its frame shares the top-of-stack
+                // slots with nested calls. Its entry/epilogue wrapper records and restores the caller's
+                // $ra and callee-saved $s0..$s7 instead of wrapping interior continuation rows.
+                shallowSites_[static_cast<size_t>(kMovieShadowSite)].entryPc = 0x001A35F0u;
+                shallowSites_[static_cast<size_t>(kMovieShadowSite)].frameSize = 0x10u;
                 // Direct-call aliases: dense thunks and the 0x1981E8 wrapper tail-call the tracked
                 // function from C++, bypassing its function-table entry. Push the same site shadow
                 // at the alias entry so interior resumes still have the saved return and S-registers.

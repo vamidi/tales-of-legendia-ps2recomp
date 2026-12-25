@@ -17901,3 +17901,117 @@ guest stage ordering is settled; the title video/foliage issue is separate from 
 3. Investigate field output artifacts (magenta quad / diagonal line / tiny center object) once packets
    complete: likely VIF1/VU1/GS correctness (UNPACK/VU1 microprogram/DIRECT stream alignment).
 4. Keep the probes env-gated; remove noisy ones when done.
+
+## Session 223 (2026-12-24) - VIF1 UNPACK and XGKICK/FLG=3 fixes; field renders coherently, sky/backdrop and field FPS remain
+
+### Fixes (uncommitted; submodule `thirdparty/PS2Recomp` + host)
+- **VIF1 UNPACK** (`ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp`): rewritten to PCSX2
+  `Vif_Unpack` semantics — V2 hardware duplication `(x,y,x,y)`, V3/V4 fourth-lane source,
+  V4-5 expansion with scaling, STCYCL fill/skip source progression, STMOD offset/difference
+  modes, mask row/col/protect handling, `num` resets after completion.
+- **VU1 XGKICK** (`ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp`): parse the whole tag chain up
+  front like PCSX2 PATH1, cap packet at 16 KiB, treat `>= 0x4000` bytes as invalid and
+  cancel invalid XGKICKs without raising a reserved-instruction abort; growable thread-local
+  packet scratch; first scan/copy at C+2 (`cycleCredit=0`). Removes the 32 MiB drain stalls
+  and streaming-parse overflow (run20 had 2M tags; run21+ zero reserved aborts).
+- **GIF FLG=3 (IMAGE2/"disabled")** handled as IMAGE across `ps2_gif_arbiter.cpp`,
+  `gs_frontend.cpp`, `Kernel/Stubs/GS.cpp` GIF packet builder, `ps2_memory.cpp` native GIF chain.
+- **SDL GPU crash** (`src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`): GPU backpressure every
+  8 chunks (`TOL_GPU_SYNC_EVERY`) + cached SDL state in `flushDraws`; fixes run13/15
+  `nvoglv64+0xeaa1a5` descriptor-set crash (`dstSet=0` after descriptor allocation failure
+  under queue backlog). Do not use `TOL_GPU_DEBUG=1` for timing runs (validation layers, ~10x).
+
+### Verification
+- Outcome A field (`runs/20261224T205810Z`, run25): coherent rainbow-free deck/sea; palette and
+  structure match PCSX2 reference (`logs/s223/ref_field_512.png`); full-frame correlation ~0.52
+  on cropped/resized ref; no `[VU1 reserved]` aborts. Native GPU capture (`logs/s223/native_field.bmp`,
+  run26) matches CPU-composed screenshots, so the dark top band is real rendering, not compose-only.
+- Filtered main-target draw trace (`TOL_TRACE_GSDRAWS_MAIN`, runs 28–31; probe reverted after
+  diagnosis): run31 reached field. Main-target draw classes: `c2` fbp=0 tbp=7168 (195k),
+  `c4` fbp=224 type4 untextured (137k), `c7/c8` fbp=224 tbp=14976/16368 PSMT4/CLUT (10k/8k),
+  plus text/glyph classes. No missing full-screen textured class exists for the sky; the only
+  full-screen textured layer is the existing page-14976 class. Dark top band is therefore
+  state/upload/geometry or a non-HLE layer, not a draw-class cap.
+
+### Active blockers
+- **Missing sky/backdrop**: port top ~110 px black/dark vs PCSX2 blue sea/sky; page 224 VRAM
+  render confirms dark band baked in; page 14976 is orange/brown atlas. Next: inspect GS
+  state during field (scissor/frame masks, alpha/test, FBMSK, or VIF0/VU0 upload).
+- **Field performance**: ~6.8 fps, 1.7M draws in 130 s; offscreen storm on fbp=508/509 reaches
+  512-class cap with many tiny 9x9 sprites/2048 draws per class (likely dynamic fx/offscreen).
+  Need to identify generator and batch/cut per-class pass/flush overhead.
+- **Outcome B** intermittent: CROSS misses transition; idle loop `chan=10`, `[movieret]`/site=7
+  repairs recur; timing-dependent.
+- **VIF0 UNPACK** still only raw `vl==0` path; not yet validated against field traffic (run28
+  never reached field; rerun after A).
+
+### Uncommitted files
+- Host: `src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`, `src/gfx/backends/sdlgpu/sdlgpu_device.cpp`,
+  `src/runtime/features/execution/return_repair.cpp`.
+- Submodule: `ps2_vu1_core.cpp`, `ps2_vif1_interpreter.cpp`, `ps2_gif_arbiter.cpp`,
+  `gs_frontend.cpp`, `Kernel/Stubs/GS.cpp`, `ps2_memory.cpp`.
+- Logs/artifacts under `logs/s223/`, untracked `.opencode/skills/*`, `ps2xRuntime.zip`.
+
+## Session 224 (2026-12-25) - Title depth aliasing, GS AFAIL/DATE, and dialogue overlay restored
+
+### Fixes (uncommitted)
+- **Title logo depth alias** (`sdlgpu_targets.{h,cpp}`, `sdlgpu_backend.cpp`): GS colour
+  writes share VRAM pages with the depth buffer, so a colour draw physically overwrites
+  the Z bytes. The GPU depth texture did not, retaining stale depth (`18656` at the logo
+  pixel) and rejecting the logo (`z=7152`, GEQUAL). `touchesDepth()` reports live depth
+  views sharing written colour pages; `submit()` flushes queued draws and
+  `invalidateDepthAliases()` retires those depth views (`undefined=true`) so the next
+  depth use clears to 0. `touchesDepth()` only treats views that have been used
+  (`!surface.undefined`) as live, so a retired view no longer stalls every later colour
+  draw whose pages overlap its range.
+- **GS AFAIL** (`sdlgpu_backend.cpp`): ATST=NEVER with AFAIL=KEEP/FB_ONLY/ZB_ONLY/RGB_ONLY
+  is handled as the SW backend does (cancel, colour-only without depth, depth-only,
+  colour without alpha for CT32), clearing the shader alpha test for colour/depth writes.
+  Full-screen fades (`test=0x31001`, ATST=NEVER, AFAIL=FB_ONLY, alpha=0x44) now blacken
+  the debug map/field as on hardware/PCSX2 instead of being discarded.
+- **GS destination-alpha test (DATE)** (`gs_draw.frag`, `sdlgpu_device.{h,cpp}`,
+  `sdlgpu_backend.cpp`): non-framebuffer-fetch SDLGPU path takes a colour-target snapshot
+  before a DATE draw and binds it beside the texture (`gsDestinationColor`, sampler 1);
+  the fragment shader compares the destination alpha MSB with DATM and discards. The DQ8
+  fetch path keeps its existing subpass DATE and one sampler. Rejects the debug-map strips
+  (`test=0x3D001`, DATE=1 DATM=1) as SW does.
+- **Flat shading** (`appendPrimitive`): IIP=0 primitives use one flat colour (line uses
+  vertex 1, triangles/strips/fans vertex 2, sprites vertex 1) via `applyFlatColor`.
+- Removed temporary SW pixel trace from submodule `gs_cpu_backend.cpp` and all
+  Session-224 probes; `gs_cpu_backend.cpp` is back to its committed state.
+
+### Verification
+- Title (`logs/s223/fix_shots/frame_002100.png`, `logs/s223/title_long2_2144.png`):
+  TALES OF LEGENDIA logo, PRESS START BUTTON and copyright render on SDLGPU after the
+  depth-alias fix; title remains intact with DATE enabled.
+- Dialogue box: full SDLGPU run (`console/runs/20261225T003340Z.log`, 250 s PASS,
+  0 missing/stubs/syscalls) shows the beige dialogue box fading in over black at guest
+  frame ~3455 and the exact PCSX2 line `Senel / Take...this!` with cursor at frame 3575
+  (`logs/s223/final_shots/frame_003575.png`), matching `logs/s223/pcsx2_field_gs/shot.png`
+  and SW `logs/s223/sw_shots/frame_003219.ppm`.
+- Field: the same full run fades the field in from frame ~3695 and renders the complete
+  ship deck/sea/character/rain by frame 3937 (`logs/s223/final_shots/frame_003937.png`);
+  diagnostic skip of offscreen layers (`fbp != 0/224`) reaches field earlier at ~3616 and
+  renders the same deck/sea/character (`logs/s223/skipoff2_shots/frame_003977.png`,
+  `frame_004218.png`) at ~11-27 fps, proving the visible path is sound and the remaining
+  slowdown is the offscreen draw storm.
+- Full renderer after the `touchesDepth` fix runs the field at ~5-7 fps (was ~2 fps),
+  with ~78k primitives per field frame (17.7k tiled field draws, ~16k fbp=508/509
+  offscreen draws across page-offset targets, many small textured sprites).
+
+### Active blockers
+- **Field performance / offscreen storm**: ~78k primitives per field frame, ~1.4M draw
+  calls per 200 presents, passes≈draws and 90-100% backend wall time; skipping only the
+  offscreen layers gives a clean field at 11+ fps, so the next fix is to identify/avoid
+  or batch the fbp=508/509 + 225..399 offscreen layers and reduce per-draw pass flushes.
+- **Outcome B** timing-dependent New Game miss remains from Session 223.
+- **VIF0 UNPACK** full semantics still unvalidated; **sky/backdrop dark band** is much
+  reduced in the final full field frame but the offscreen layers still carry excess cost.
+
+### Uncommitted files
+- Host: `src/gfx/backends/sdlgpu/sdlgpu_backend.cpp`, `sdlgpu_device.cpp`,
+  `sdlgpu_device.h`, `sdlgpu_targets.cpp`, `sdlgpu_targets.h`,
+  `src/gfx/backends/sdlgpu/shaders/gs_draw.frag`,
+  `src/runtime/features/execution/return_repair.cpp`.
+- Submodule: Session 223 files (`ps2_vu1_core.cpp`, `ps2_vif1_interpreter.cpp`,
+  `ps2_gif_arbiter.cpp`, `gs_frontend.cpp`, `Kernel/Stubs/GS.cpp`, `ps2_memory.cpp`).
