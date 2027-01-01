@@ -12,6 +12,9 @@
 #include <cstdint>
 #include <cstdio>
 
+extern void (*g_tolMissingDispatchHook)(int32_t tid, uint32_t pc, uint32_t ra, uint32_t sp, uint32_t inGuestCall,
+                                        uint32_t invocations);
+
 namespace tol::features::returnRepair
 {
     namespace
@@ -24,7 +27,7 @@ namespace tol::features::returnRepair
         constexpr uint32_t kCriPump280EntryPc = 0x00198290u;
         constexpr uint32_t kCriPump210EntryPc = 0x00198228u;
 
-        constexpr size_t kShallowSiteCount = 14u;
+        constexpr size_t kShallowSiteCount = 15u;
         constexpr uint32_t kShallowFrameSize = 0x30u;
         constexpr uint32_t kShallowWrapSpan = 0x200u;
         constexpr size_t kShadowReturnSlots = 32u;
@@ -47,6 +50,24 @@ namespace tol::features::returnRepair
                 installMovieReturnRepair(runtime);
                 installCriPumpEpilogueRepair(runtime);
                 installShallowReturnRepair(runtime);
+                g_tolMissingDispatchHook = &ReturnRepairFeature::onMissingDispatch;
+            }
+
+            static void onMissingDispatch(int32_t tid, uint32_t pc, uint32_t ra, uint32_t sp,
+                                          uint32_t inGuestCall, uint32_t invocations)
+            {
+                static const bool traceShadow = tol::env::present("TOL_TRACE_SHADOW");
+                if (!traceShadow)
+                    return;
+                std::fprintf(stderr,
+                             "[shadowmiss] tid=%d pc=0x%08X ra=0x%08X sp=0x%08X inCall=%u inv=%u shadows:\n",
+                             tid, pc, ra, sp, inGuestCall, invocations);
+                for (const ShadowReturn &slot : instance().shadowReturns_)
+                {
+                    if (slot.used)
+                        std::fprintf(stderr, "[shadowmiss]   site=%d tid=%d entrySp=0x%08X ra=0x%08X seq=%u\n",
+                                     slot.site, slot.tid, slot.entrySp, slot.ra, slot.seq);
+                }
             }
 
         private:
@@ -375,6 +396,14 @@ namespace tol::features::returnRepair
                         std::fprintf(stderr, "[ret4] enter tid=%d pc=0x%08X sp=0x%08X ra=0x%08X\n", tid, ctx->pc,
                                      entrySp, entryRa);
                 }
+                static const bool traceShadow = tol::env::present("TOL_TRACE_SHADOW");
+                if (siteIndex == 14u && traceShadow)
+                {
+                    static uint32_t sSite14Enter = 0u;
+                    if (++sSite14Enter <= 20u)
+                        std::fprintf(stderr, "[shadow14] enter tid=%d sp=0x%08X ra=0x%08X\n", tid, entrySp,
+                                     entryRa);
+                }
                 __m128i entryS[8]{};
                 for (size_t i = 0u; i < 8u; ++i)
                     entryS[i] = ctx->r[16u + i];
@@ -418,6 +447,25 @@ namespace tol::features::returnRepair
                                          "ra=0x%08X sp=0x%08X repaired=%d\n",
                                          siteIndex, tid, entrySp, entryRa, ctx->pc, GPR_U32(ctx, 31), spAfter,
                                          repaired ? 1 : 0);
+                    }
+                    static const bool traceShadow = tol::env::present("TOL_TRACE_SHADOW");
+                    if (siteIndex == 14u && traceShadow)
+                    {
+                        static uint32_t sSite14Done = 0u;
+                        if (++sSite14Done <= 20u)
+                            std::fprintf(stderr,
+                                         "[shadow14] entry-done tid=%d sp=0x%08X pc=0x%08X ra=0x%08X repaired=%d\n",
+                                         tid, spAfter, ctx->pc, GPR_U32(ctx, 31), repaired ? 1 : 0);
+                    }
+                    if (!repaired && !isDispatchablePc(*runtime, ctx->pc) && ctx->pc != 0u &&
+                        traceShadow)
+                    {
+                        static uint32_t sUnrepaired = 0u;
+                        if (++sUnrepaired <= 40u)
+                            std::fprintf(stderr,
+                                         "[shadowmiss] entry site=%zu tid=%d entry sp=0x%08X entryRa=0x%08X "
+                                         "pc=0x%08X ra=0x%08X spAfter=0x%08X not repaired\n",
+                                         siteIndex, tid, entrySp, entryRa, ctx->pc, GPR_U32(ctx, 31), spAfter);
                     }
                     {
                         bool changed = false;
@@ -523,11 +571,28 @@ namespace tol::features::returnRepair
                         SET_GPR_U32(ctx, 31, saved);
                         repaired = true;
                     }
-                    if (repaired)
+                }
+                static const bool traceShadow = tol::env::present("TOL_TRACE_SHADOW");
+                if (!completed && !found && !isDispatchablePc(*runtime, ctx->pc) &&
+                    traceShadow)
+                {
+                    static uint32_t sNoShadow = 0u;
+                    if (++sNoShadow <= 40u)
                         std::fprintf(stderr,
-                                     "[retrepair] site=%zu (resume) tid=%d entry sp=0x%08X savedRa=0x%08X -> "
-                                     "pc=0x%08X ra=0x%08X sp=0x%08X\n",
-                                     siteIndex, tid, entrySp, saved, ctx->pc, GPR_U32(ctx, 31), spAfter);
+                                     "[shadowmiss] resume site=%zu tid=%d no-shadow pcBefore=0x%08X "
+                                     "spBefore=0x%08X -> pc=0x%08X ra=0x%08X spAfter=0x%08X\n",
+                                     siteIndex, tid, pcBefore, spBefore, ctx->pc, GPR_U32(ctx, 31), spAfter);
+                }
+                if (completed)
+                {
+                    if (siteIndex == 14u && traceShadow)
+                    {
+                        static uint32_t sSite14Resume = 0u;
+                        if (++sSite14Resume <= 20u)
+                            std::fprintf(stderr,
+                                         "[shadow14] resume-done tid=%d sp=0x%08X pc=0x%08X ra=0x%08X saved=0x%08X\n",
+                                         tid, spAfter, ctx->pc, GPR_U32(ctx, 31), saved);
+                    }
                     {
                         bool changed = false;
                         for (size_t i = 0u; i < 8u; ++i)
@@ -549,9 +614,8 @@ namespace tol::features::returnRepair
                         for (size_t i = 0u; i < 8u; ++i)
                             ctx->r[16u + i] = savedS[i];
                     }
-                }
-                if (completed)
                     shadowReturnConsume(siteIndex, tid, spAfter);
+                }
             }
 
             template <size_t SiteIndex>
@@ -648,6 +712,11 @@ namespace tol::features::returnRepair
                 // of the main stack from the field loader; its $ra slot is overwritten to 0xB91
                 // while the stream waits for a device read.
                 installShallowSite<12>(runtime, 0x001972E0u, 0x20u);
+                // Top-of-stack service/tick task (frame 0x30): its saved $ra lives at the shared
+                // 0x01FFFF30 slot while it blocks in the SIF RPC helpers (0x1EE600/0x1EE810); the
+                // movie/stream dispatcher (site 13) and other top-level frames overwrite it, so the
+                // epilogue at 0x168A88 reloaded ra=1 and retired the main thread (pc=ra=1 sp=0x1FFFF40).
+                installShallowSite<14>(runtime, 0x001689C0u, 0x30u);
                 // Stream event-table mode dispatcher (frame 0x10): its frame shares the top-of-stack
                 // slots with nested calls. Its entry/epilogue wrapper records and restores the caller's
                 // $ra and callee-saved $s0..$s7 instead of wrapping interior continuation rows.

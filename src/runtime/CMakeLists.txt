@@ -61,7 +61,9 @@ option(TOL_LINK_OVERLAYS
     OFF)
 
 if(TOL_LINK_GENERATED)
-    target_sources(tol PRIVATE screen_size.cpp vu_bounds.cpp application.cpp)
+    target_sources(tol PRIVATE screen_size.cpp vu_bounds.cpp application.cpp
+        ../cri_audio/cri_mixer.cpp ../cri_audio/cri_engine.cpp ../cri_audio/cri_audio.cpp
+        ../cri_audio/movie_audio.cpp)
     if(TARGET tol_gfx_sdlgpu)
         target_sources(tol PRIVATE window.cpp)
     endif()
@@ -223,4 +225,73 @@ if(APPLE AND TOL_LINK_GENERATED)
         INPUT "${CMAKE_CURRENT_BINARY_DIR}/macos-launch.sh"
         FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
                          GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endif()
+
+# Audio-focused twin of tol.exe that links the same translated corpus and runtime but has its own
+# executable path, so audio work can build and run while tol.exe is in use. Built with:
+#   cmake --build build/tol2 --target tol_audio
+if(TOL_LINK_GENERATED)
+    add_executable(tol_audio EXCLUDE_FROM_ALL
+        main.cpp
+        tol_overrides.cpp
+        host_profiler.cpp
+        features/common/feature_state.cpp
+        features/boot/boot_logos.cpp
+        features/movie/intro_movie.cpp
+        features/movie/movie_stage_gate.cpp
+        features/menu/title_screen.cpp
+        features/app/app_state_gates.cpp
+        features/graphics/vu0_sprite_loaders.cpp
+        features/io/sif_rpc_file_server.cpp
+        features/io/cri_dvci_io.cpp
+        features/execution/return_repair.cpp
+        features/input/pad_input_bridge.cpp
+        screen_size.cpp
+        vu_bounds.cpp
+        application.cpp
+        ../cri_audio/cri_mixer.cpp
+        ../cri_audio/cri_engine.cpp
+        ../cri_audio/cri_audio.cpp
+        ../cri_audio/movie_audio.cpp
+    )
+    if(TARGET tol_gfx_sdlgpu)
+        target_sources(tol_audio PRIVATE window.cpp)
+    endif()
+    if(WIN32)
+        target_link_libraries(tol_audio PRIVATE dbghelp)
+    endif()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR MSVC)
+        set(TOL_AUDIO_PDB_PATH "${CMAKE_BINARY_DIR}/src/runtime/tol_audio.pdb")
+        set(TOL_AUDIO_MAP_PATH "${CMAKE_BINARY_DIR}/src/runtime/tol_audio.map")
+        target_link_options(tol_audio PRIVATE "/DEBUG" "/PDB:${TOL_AUDIO_PDB_PATH}" "/MAP:${TOL_AUDIO_MAP_PATH}")
+    endif()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(tol_audio PRIVATE -O2 -gcodeview -fno-strict-aliasing -fwrapv)
+    elseif(MSVC)
+        target_compile_options(tol_audio PRIVATE /O2 /Oi)
+    endif()
+    tol_use_utf8_code_page(tol_audio)
+    target_compile_definitions(tol_audio PRIVATE TOL_VERSION="${TOL_VERSION}")
+    target_compile_definitions(tol_audio PRIVATE TOL_LINK_GENERATED=1)
+    target_include_directories(tol_audio PRIVATE "${TOL_GENERATED_DIR}")
+    if(PS2X_FFMPEG_BIN_DIR)
+        get_filename_component(_tol_audio_ffmpeg_root "${PS2X_FFMPEG_BIN_DIR}/.." ABSOLUTE)
+        if(EXISTS "${_tol_audio_ffmpeg_root}/include/libavcodec/avcodec.h")
+            target_include_directories(tol_audio PRIVATE "${_tol_audio_ffmpeg_root}/include")
+        endif()
+    endif()
+    find_program(TOL_AUDIO_LLD_PROGRAM ld.lld)
+    if(TOL_AUDIO_LLD_PROGRAM AND NOT APPLE)
+        target_link_options(tol_audio PRIVATE -fuse-ld=lld)
+    endif()
+    target_link_libraries(tol_audio PRIVATE ${TOL_GENERATED_TARGETS} ps2_runtime)
+    ps2x_stage_ffmpeg_runtime_dlls(tol_audio)
+    if(TARGET tol_gfx_sdlgpu)
+        target_link_libraries(tol_audio PRIVATE tol_gfx_sdlgpu tol_ui)
+        target_compile_definitions(tol_audio PRIVATE TOL_HAS_SDLGPU=1)
+    endif()
+    if(TOL_LINK_OVERLAYS)
+        target_link_libraries(tol_audio PRIVATE tol_overlay)
+        target_compile_definitions(tol_audio PRIVATE TOL_LINK_OVERLAYS=1)
+    endif()
 endif()

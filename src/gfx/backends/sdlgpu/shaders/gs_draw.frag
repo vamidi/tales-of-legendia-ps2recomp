@@ -26,6 +26,10 @@ layout(set = 2, binding = 1) uniform sampler2D gsDestinationColor;
 #ifdef DQ8_FRAMEBUFFER_FETCH
 layout(input_attachment_index = 0, set = 2, binding = 1) uniform subpassInput gsDestination;
 #endif
+// Palette used when FLAG_INDEXED is set and gsTexture holds R8 indices.
+layout(set = 2, binding = 2) uniform sampler2D gsPalette;
+// Where each PSMT8 page's bytes live in a CT32 target (128x64 texture).
+layout(set = 2, binding = 3) uniform sampler2D gsPlacement;
 
 layout(set = 3, binding = 0) uniform FragmentParams {
     // x: feature bits (FLAG_*)
@@ -48,6 +52,9 @@ layout(set = 3, binding = 0) uniform FragmentParams {
     vec4 misc;
     // ALPHA operands/FIX, FBMSK, TEST, ABE/COLCLAMP/PABE/FBA and framebuffer PSM.
     uvec4 blend;
+    // Indexed-from-target page mapping: base page, pages per row, target base
+    // page, target pages per row | resolution scale << 16.
+    uvec4 indexed;
 } params;
 
 layout(location = 0) out vec4 outColor;
@@ -61,6 +68,8 @@ const uint FLAG_LINEAR = 1u << 5u;
 const uint FLAG_NATIVE_GRID = 1u << 6u;
 const uint FLAG_DATE = 1u << 7u;       // destination alpha test enabled
 const uint FLAG_DATE_MODE = 1u << 8u;  // DATM: destination alpha bit that passes
+const uint FLAG_INDEXED = 1u << 9u;    // gsTexture is R8 indices looked up in gsPalette
+const uint FLAG_INDEXED_TARGET = 1u << 10u; // indices live in a CT32 target texture
 
 const uint WRAP_REPEAT = 0u;
 const uint WRAP_CLAMP = 1u;
@@ -110,6 +119,28 @@ vec4 fetchTexelAt(ivec2 texel, vec2 subTexel) {
     ivec2 wrapped = ivec2(wrapAxis(texel.x, wrapU, size.x, region.x, region.y),
                           wrapAxis(texel.y, wrapV, size.y, region.z, region.w));
     wrapped = clamp(wrapped, ivec2(0), size - 1);
+
+    if ((params.control.x & FLAG_INDEXED) != 0u) {
+        if ((params.control.x & FLAG_INDEXED_TARGET) != 0u) {
+            const uint ux = uint(wrapped.x);
+            const uint uy = uint(wrapped.y);
+            const uint page = (params.indexed.x + (uy >> 6u) * params.indexed.y +
+                               (ux >> 7u)) & 511u;
+            const uint relative = (page + 512u - params.indexed.z) & 511u;
+            const uint pagesPerRow = max(params.indexed.w & 65535u, 1u);
+            const uint scale = max(params.indexed.w >> 16u, 1u);
+            const uvec2 origin = uvec2((relative % pagesPerRow) * 64u,
+                                       (relative / pagesPerRow) * 32u);
+            const uvec4 place = uvec4(round(
+                texelFetch(gsPlacement, ivec2(ux & 127u, uy & 63u), 0) * 255.0));
+            const uvec4 pixel = uvec4(round(
+                texelFetch(gsTexture, ivec2((origin + place.xy) * scale), 0) * 255.0));
+            const uint index = pixel[place.z];
+            return texelFetch(gsPalette, ivec2(int(index), 0), 0);
+        }
+        const uint index = uint(round(texelFetch(gsTexture, wrapped, 0).r * 255.0));
+        return texelFetch(gsPalette, ivec2(int(index), 0), 0);
+    }
 
     const int scale = max(int(params.misc.y), 1);
     ivec2 physical = wrapped * scale;

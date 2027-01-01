@@ -21,7 +21,6 @@
 
 #include "gfx/gs/gs_vram.h"
 
-#include <bitset>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -49,9 +48,9 @@ inline int writerOf(const char *name) {
     return kWriterCount;
 }
 
-inline const std::bitset<kGsPageCount> &pages() {
-    static const std::bitset<kGsPageCount> set = [] {
-        std::bitset<kGsPageCount> out;
+inline const GsPageSet &pages() {
+    static const GsPageSet set = [] {
+        GsPageSet out;
         const char *spec = tol::env::cstr("TOL_WATCH_PAGE");
         if (spec == nullptr)
             return out;

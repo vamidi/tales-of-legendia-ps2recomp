@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 #include <algorithm>
@@ -41,6 +42,35 @@ namespace tol
         std::thread g_thread;
         int g_intervalMs = 2;
         int g_reportSeconds = 10;
+
+        std::string threadDescription(HANDLE handle)
+        {
+            if (handle == nullptr)
+                return {};
+            using GetThreadDescriptionFn = HRESULT(WINAPI *)(HANDLE, PWSTR *);
+            static GetThreadDescriptionFn fn = [] {
+                HMODULE kernel32 = GetModuleHandleW(L"Kernel32.dll");
+                return kernel32 ? reinterpret_cast<GetThreadDescriptionFn>(
+                                      GetProcAddress(kernel32, "GetThreadDescription"))
+                                : nullptr;
+            }();
+            if (fn == nullptr)
+                return {};
+            PWSTR wide = nullptr;
+            const HRESULT hr = fn(handle, &wide);
+            std::string out;
+            if (SUCCEEDED(hr) && wide != nullptr)
+            {
+                const int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+                if (needed > 1)
+                {
+                    out.resize(static_cast<size_t>(needed - 1));
+                    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), needed, nullptr, nullptr);
+                }
+                LocalFree(wide);
+            }
+            return out;
+        }
 
         inline size_t hashAddr(uintptr_t addr)
         {
@@ -241,7 +271,8 @@ namespace tol
                     {
                         continue;
                     }
-                    HANDLE handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
+                    HANDLE handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                                                   THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
                                                FALSE, entry.th32ThreadID);
                     if (handle == nullptr)
                     {
@@ -262,7 +293,7 @@ namespace tol
             return threads;
         }
 
-        void samplerLoop(int intervalMs, int reportSeconds, uint64_t targetTid)
+        void samplerLoop(int intervalMs, int reportSeconds, uint64_t targetTid, std::string targetName)
         {
             timeBeginPeriod(1);
             std::vector<ThreadPick> threads;
@@ -275,8 +306,8 @@ namespace tol
             // time, and a thread that blocks a lot can still win a window if the rest are idle.
             if (targetTid != 0u)
             {
-                watched = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE,
-                                     static_cast<DWORD>(targetTid));
+                watched = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION,
+                                     FALSE, static_cast<DWORD>(targetTid));
                 watchedTid = watched ? static_cast<DWORD>(targetTid) : 0u;
                 std::fprintf(stderr, "[hostprof] pinned to tid=%lu (%s)\n", static_cast<unsigned long>(watchedTid),
                              watched ? "ok" : "OpenThread failed");
@@ -299,6 +330,16 @@ namespace tol
                     uint64_t secondDelta = 0;
                     for (ThreadPick &candidate : fresh)
                     {
+                        if (!targetName.empty())
+                        {
+                            const std::string description = threadDescription(candidate.handle);
+                            if (description.find(targetName) == std::string::npos)
+                            {
+                                CloseHandle(candidate.handle);
+                                candidate.handle = nullptr;
+                                continue;
+                            }
+                        }
                         uint64_t previous = 0;
                         for (const ThreadPick &old : threads)
                         {
@@ -334,9 +375,11 @@ namespace tol
                     watched = best;
                     if (bestTid != watchedTid)
                     {
+                        const std::string bestName = threadDescription(best);
                         std::fprintf(stderr,
-                                     "[hostprof] pick tid=%lu cpu=+%llums  runner-up tid=%lu cpu=+%llums (%zu threads)\n",
-                                     static_cast<unsigned long>(bestTid),
+                                     "[hostprof] pick tid=%lu name=%s cpu=+%llums  runner-up tid=%lu cpu=+%llums (%zu "
+                                     "threads)\n",
+                                     static_cast<unsigned long>(bestTid), bestName.empty() ? "?" : bestName.c_str(),
                                      static_cast<unsigned long long>(bestDelta / 10000ull),
                                      static_cast<unsigned long>(secondTid),
                                      static_cast<unsigned long long>(secondDelta / 10000ull), threads.size());
@@ -363,8 +406,25 @@ namespace tol
                 if (reportSeconds > 0 && now - lastReportMs >= static_cast<uint64_t>(reportSeconds) * 1000u)
                 {
                     lastReportMs = now;
+                    static const bool windowed = std::getenv("TOL_SAMPLE_HOST_WINDOW") != nullptr;
+                    static const int topN = [] {
+                        const char *value = std::getenv("TOL_SAMPLE_HOST_TOP");
+                        const int parsed = value != nullptr ? std::atoi(value) : 0;
+                        return parsed > 0 ? parsed : 45;
+                    }();
                     const std::vector<Entry> table = snapshotTable();
-                    report("cumulative", table, g_samples.load(std::memory_order_relaxed), 20);
+                    report(windowed ? "window" : "cumulative", table, g_samples.load(std::memory_order_relaxed),
+                           static_cast<size_t>(topN));
+                    if (windowed)
+                    {
+                        for (size_t i = 0u; i < kSlots; ++i)
+                        {
+                            g_slots[i].tid = 0;
+                            g_slots[i].addr = 0;
+                            g_slots[i].count = 0;
+                        }
+                        g_samples.store(0u, std::memory_order_relaxed);
+                    }
                 }
 
                 Sleep(static_cast<DWORD>(intervalMs < 1 ? 1 : intervalMs));
@@ -402,7 +462,12 @@ namespace tol
         {
             forcedTid = static_cast<uint64_t>(std::strtoul(forced, nullptr, 10));
         }
-        g_thread = std::thread(samplerLoop, g_intervalMs, g_reportSeconds, forcedTid);
+        std::string forcedName;
+        if (const char *forced = tol::env::cstr("TOL_SAMPLE_HOST_THREAD"))
+        {
+            forcedName = forced;
+        }
+        g_thread = std::thread(samplerLoop, g_intervalMs, g_reportSeconds, forcedTid, forcedName);
         std::fprintf(stderr, "[hostprof] sampling every %d ms, reporting every %d s\n", g_intervalMs,
                      g_reportSeconds);
         return true;

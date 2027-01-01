@@ -29,6 +29,7 @@
 #include "tol_overrides.h"
 #include "vu_bounds.h"
 #include "host_profiler.h"
+#include "../cri_audio/cri_audio.h"
 #include "../../tools/runtime/render_cadence.h"
 
 #if defined(TOL_HAS_SDLGPU)
@@ -326,7 +327,7 @@ bool Application::setupRuntime()
                 backend = std::make_unique<GSThreadedBackend>(std::move(backend), [] {
                     const char *mib = tol::env::cstr("TOL_GS_QUEUE_MB");
                     const long value = mib ? std::atol(mib) : 0;
-                    return static_cast<size_t>(value > 0 ? value : 4) * 1024u * 1024u;
+                    return static_cast<size_t>(value > 0 ? value : 16) * 1024u * 1024u;
                 }());
                 std::printf("[tol] ordered GS worker enabled\n");
             }
@@ -445,6 +446,9 @@ void Application::installHooks()
     // Native overrides for guest system code with no host counterpart (IOP/SIF services the game drives
     // directly). Must come after loadELF(): the function table is only populated then.
     tol::installOverrides(runtime);
+
+    // Native CRI audio / movie audio are opt-in only (TOL_CRI_AUDIO=native, TOL_MOVIE_AUDIO=1; default off).
+    tol::cri_audio::install(runtime);
 
     // Keep the runtime arena above the guest allocator's ceiling to prevent overlap.
     {

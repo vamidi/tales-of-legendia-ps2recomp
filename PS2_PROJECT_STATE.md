@@ -20,6 +20,55 @@
 
 ---
 
+## CURRENT STATUS - updated 2026-12-31 (session 234 - RENDERING CORRECTNESS RESTORED)
+
+> **Session 234 - DECK / PORTRAITS / DIALOGUE / TITLE NOW MATCH THE EMULATOR.** Four rendering defects fixed:
+> shared-page lazy ownership made opt-in (`TOL_LAZY_PAGES`, legacy whole-view import default); direct
+> indexed-from-target sampling removed from the default path (deferred expand-indexed8 only); the unsafe
+> `samplingView` fallback in `tryDeferredIndex8` is gated on lazy sync so it no longer samples uninitialized
+> CT32 views (this caused the white triangle on the storm deck); PSMT8/PSMT4 row readers clamp BW=1 page
+> stride to 1. Verified with `logs/s342_final2.*` (title, menu, deck, Senel/Shirley portraits, dialogue),
+> build green. Details: *Session 234* at the bottom.
+
+---
+
+## CURRENT STATUS - updated 2026-12-31 (session 232 - AUDIO; READ THIS FIRST, then jump to *Session 232* at the bottom)
+
+> **Session 232 - NATIVE CRI MUSIC AND VOICES (Tales of the Abyss `src/cri_audio` ported to ToL's PS2RNA 1.26).**
+> Added `src/cri_audio/` with the driver's mixer arithmetic (`cri_mixer.{h,cpp}`), a host-side PS2RNA
+> engine (`cri_engine.{h,cpp}`: voice table `0x003b0550`, ring SJ `GetChunk` `0x001b52f8`, volume table
+> `0x003ad160`), install overrides for `ExecServer 0x001b43e0` / `GetNumData 0x001b41c0` /
+> `GetNumRoom 0x001b4158` / `SetTransSw 0x001b3f30` (`cri_audio.{h,cpp}`), and the pure CRI mix added
+> into `ps2_native_iop`'s 48 kHz raylib stream through `ps2_native_iop_set_host_mix`. `application.cpp`
+> calls `tol::cri_audio::install(runtime)`; `src/runtime/CMakeLists.txt` adds the new sources.
+> `TOL_CRI_AUDIO` enables the native CRI mixer (**default off**; `native`/`1`; unset/`cri`/`0`/`off`
+> leaves CRI's own path); `TOL_MOVIE_AUDIO` enables the opening-film audio (**default off**);
+> `TOL_KORG_BRIDGE` enables the IOP→EE SIF RPC bridge and the IOP/SPU2 interrupt-delivery fix
+> (**default off**); `TOL_CRI_RESAMPLE` defaults to `sinc` (32-tap sinc upsampler for sub-48 kHz voices;
+> `off`/`linear` uses the driver converter); `TOL_CRI_AUDIO_DUMP=<file.wav>` keeps the pure mix.
+> Movie audio in `src/cri_audio/movie_audio.{h,cpp}` (Sofdec SFD demux + ADX decoder for `MOVIE.AFS`
+> member 0, mixed while `hostMovieActive`). `tol_audio.exe` is a separate `EXCLUDE_FROM_ALL` target so
+> audio can be built/run without replacing `tol.exe`. Verified: `cri_audio_selftest.exe` PASS,
+> `movie_audio_selftest.exe` PASS (5,113,872 frames at 48 kHz), default-off run untouched/kosher,
+> `TOL_KORG_BRIDGE=1` run: KORG functions 0x0/0x0A/0x3C/0x36 complete (12 replies, 0 timeouts, 25 s);
+> `TOL_CRI_AUDIO=native` + `TOL_MOVIE_AUDIO=1` write the mix/dump and decode the movie; **no rendering
+> files touched**. Details: `docs/audio-cri-native.md`.
+
+---
+
+## CURRENT STATUS - updated 2026-12-30 (session 231; READ THIS FIRST, then jump to *Session 231* at the bottom)
+
+> **Session 231 - STORM PASS COUNT CUT BY 37% (DATE + DEFERRED-INDEX8 MERGING); ALL TEMP DIAGNOSTICS REMOVED.**
+> Storm's 1.4k DATE draw batches/frame now merge using an exact pixel mask (`gs_pixel_mask.h`) and an
+> alpha-write invariant; deferred indexed-from-target triangles merge when destination pages are
+> disjoint from the sampled T8 page. Heavy storm: passes 32.3k -> 20.5k per 10f, batches 83k -> 37k,
+> DATE copies 13.8k -> 2.0k, pipeline binds 42k -> 30k, fps ~6.6-7.0 -> ~7.2-8.1 (light storm ~12).
+> Storm deck visuals verified against session 230 reference. Next: ~674 expansion passes/frame and
+> alias import CPU-patch churn (~268M px/frame) need the Abyss page-ownership/GPU-memory or own-Vulkan
+> approach. Details: *Session 231*.
+
+---
+
 ## CURRENT STATUS - updated 2026-12-24 (session 220; READ THIS FIRST, then jump to *Session 220* at the bottom)
 
 > **Session 220 - HOST PAD BRIDGE: SCRIPTED CROSS ENTERS NEW GAME; NEXT BLOCKER IS PC 1 ON THE NEW GAME TRANSITION.**
@@ -18015,3 +18064,699 @@ guest stage ordering is settled; the title video/foliage issue is separate from 
   `src/runtime/features/execution/return_repair.cpp`.
 - Submodule: Session 223 files (`ps2_vu1_core.cpp`, `ps2_vif1_interpreter.cpp`,
   `ps2_gif_arbiter.cpp`, `gs_frontend.cpp`, `Kernel/Stubs/GS.cpp`, `ps2_memory.cpp`).
+
+## Session 225 (2026-12-26) - manual-play black screen: slow transition + intermittent pc=1 return corruption
+
+### What the manual run actually does
+- Clean manual `--gs=sdlgpu` run without speed/script hacks (`logs/s223/live5_err.txt`,
+  `logs/s223/live5_shots/`, keys `Enter,Enter,Space` at wall ~118 s): opening host movie
+  ends ~106.5 s; title `1/4/1` is followed by `0/10/0` -> `1/6/0` -> `1/6/1`.
+  The screen is black for ~2.5-3 min, then the beige dialogue box fades in over black
+  (`frame_008200.png`, 11:03:47) and finishes `Senel / Take...this!` (`frame_008800.png`,
+  11:05:14) - it is NOT hung on this path, just extremely slow.
+- Measured slowdown during `1/6/1`: `TOL_PACING_RATIO=1` shows `vblank/s=2-6` (normally 60),
+  `maxLate` 1.4-1.6 s, `raises/s` ~800, `mainIters/s=0-1`; emulated cycles advance only
+  ~2 guest seconds per 10,000 presents (~24 s wall), i.e. g/s ~0.08-0.1 (12x slower than PS2).
+- Time-weighted guest sample in that phase (`TOL_SAMPLE_MOVIE=10`, `logs/s225/profman_err.txt`):
+  g/s 0.073-0.12, top tid=1 PCs are `0x0013FB18` (~19 %, `FUN_0013f880`),
+  `0x00144D00` (~19 %, `FUN_00144620`), `0x00145700` (~19 %, `FUN_001456f0`),
+  `0x0020F3A0` (~17 %, `FUN_0020fe10`), plus `0x0015fbxx` microkernel loop. These build
+  GIF/GS packets (`0x30000007/0x30000004` tags, pixel/colour data), i.e. the guest spends
+  minutes generating the field/transition draw packets at ~0.1x real time. `gsw=0 gif=6`
+  unchanged during the black phase. The known offscreen draw storm (Session 224) still
+  applies once packets reach the SDLGPU backend.
+- Therefore a manual player sees: title -> black screen for minutes -> dialogue box. Touching
+  the pad repeatedly during the fade (scripted CROSS/START spam) can additionally knock the
+  transition into Outcome B or the pc=ra=1 crash below; clean single/triple taps reach the box.
+
+### Intermittent Outcome B/C reproduced under scripted input
+- **Outcome B** (e.g. `logs/s225/ret4b_err.txt`, loader `0/10/0` black, `mainIters/s~137`;
+  earlier live_game2): stays in `0/10/0` black, never reaches `1/6/0`; recurring
+  `[retrepair] site=7 (resume) tid=1 entry sp=0x01FFFF40 savedRa=0x001A1504 -> pc=0x001A1504`
+  (54x) and `[movieret]` (13x), matching Session 223's missed New Game transition.
+- **Outcome C** (`logs/s225/padprof_err.txt`, `hostprof_err.txt`, `ret4c_err.txt`,
+  `diag2_err.txt`): after `1/6/0` -> `1/6/1`, at present ~16000:
+  `[guest-branch:missing-target] kind=DirectJump op=EE scheduler source=0x1 target=0x1
+  pc=0x1 ra=0x1 sp=0x1ffff40 ... a0=0x0 a1=0x11 a2=0x0 a3=0x4b3800 s0=0x63d850 s1=0x4
+  v0=0x0 v1=0x1 ... trace=0x199268 -> ... -> 0x1ee600 -> 0x114720 -> 0x118628 ->
+  0x2151b8 -> 0x2151b8` (or `0x1ee810`), thread 1 then goes dormant, loader becomes `0/10/0`.
+  The same crash was live_game3 (`logs/s223/live_game3_err.txt`).
+- `TOL_TRACE_RET4=1` (`logs/s225/ret4_err.txt`, `ret4c_err.txt`, `padprof`):
+  every normal site-4 enter is `tid=-1 sp=0x01FBFFF0 ra=0` (RPC callback completion sentinel;
+  50 at boot, 66 by New Game in ret4c). No site-4 repair fails: the site-4 wrapper is NOT
+  the crasher. Crash is on **tid=1 main thread**, pc=ra=1, sp=0x1FFFF40 (main stack top).
+- New opt-in diagnostics built and used:
+  - `return_repair.cpp`: `g_tolMissingDispatchHook` (installed by ReturnRepairFeature);
+    `TOL_TRACE_SHADOW=1` logs active shadows at a missing dispatch and any unrepaired
+    entry/resume completion/no-shadow resume.
+  - `EeScheduler.cpp`: calls the hook before the `!hasFunction(context.pc)` missing-target
+    path; `TOL_TRACE_SHADOW` also dumps the scheduler thread state (`status`, `waitReason`,
+    `inCall`, `invocations`), the last 32 enterGuest turn starts (`g_tolTurnRing`),
+    last dispatch pc/tid, guest stack 0x1FFFEC0..0x1FFFF70, and `[shadowmiss] block/makeReady
+    badpc` when a thread blocks/wakes with pc < 0x100000.
+  - `ps2_runtime.cpp`: `TOL_TRACE_RETBAD=1` turns on `[retbad] callee=... from=... pc=...`
+    in dispatchGuestBranch independent of noisy `TOL_TRACE_PARK`.
+- Findings from the first shadow-instrumented crash (`logs/s225/diag_err.txt`,
+  `diag2_err.txt`): at the missing dispatch `[shadowmiss] tid=1 pc=0x00000001 ra=0x00000001
+  sp=0x01FFFF40 inCall=0 inv=0 shadows:` has **no active shadows** (shadow table empty).
+  Last alias entries before it are site 8 alias `0x1EE600`/FUN_00215C98 at
+  `sp=0x1FFFF60`/`0x1FFFEF0 ra=0x0027C3D4` and site 9 alias `0x1EE810`/FUN_00216A10 at
+  `sp=0x1FFFE70 ra=0x00349574`; all completed/consumed. With `TOL_TRACE_RETBAD=1`
+  (`diag2_err.txt`) there is **no `[retbad]` line before the crash**, so the bad return is not
+  from a callee wrapped by dispatchGuestBranch; it comes from a top-level/non-call context
+  or a blocked thread context whose pc was already 1 on wake. The new turn-ring/stack dump
+  and block/makeReady badpc logs were added and compiled after diag2, not yet run.
+
+### Build / repo state
+- Build green: `ninja -C build/tol2 -j 12 tol` after the latest EeScheduler/return_repair
+  edits (object + relink OK). No new commit this session.
+- Uncommitted (new since Session 224 commit):
+  - Host: `src/runtime/features/execution/return_repair.cpp` (diagnostic hook + logs only).
+  - Submodule `thirdparty/PS2Recomp`: `ps2xRuntime/src/lib/Kernel/EeScheduler.cpp`
+    (`g_tolMissingDispatchHook`, `TOL_TRACE_SHADOW` diagnostics), `ps2xRuntime/src/lib/ps2_runtime.cpp`
+    (`TOL_TRACE_RETBAD`). Submodule working tree also has the already-committed Session 223 files?
+    Check `git -C thirdparty/PS2Recomp status` - it showed only `EeScheduler.cpp` and
+    `ps2_runtime.cpp` modified; `ps2xRuntime.zip` untracked.
+- `.opencode/opencode.json` (ignored) has `"*.frag": "allow"` from the prior task. Untracked
+  `.opencode/skills/*`, `ps2xRuntime.zip`.
+- Useful logs: `logs/s225/{live?}` no - see `logs/s223/live5_err.txt`,
+  `logs/s225/profman_err.txt`, `logs/s225/padprof_err.txt`, `logs/s225/hostprof_err.txt`,
+  `logs/s225/ret4_err.txt`, `logs/s225/ret4b_err.txt`, `logs/s225/ret4c_err.txt`,
+  `logs/s225/diag_err.txt`, `logs/s225/diag2_err.txt`.
+
+### Objective for the next session
+1. Reproduce the Outcome C crash with the newly compiled diagnostics:
+   `TOL_PAD_SCRIPT=logs/s225/ng_cross.txt TOL_TRACE_SHADOW=1 TOL_TRACE_RETBAD=1
+   TOL_TRACE_ALIAS=1 TOL_SAMPLE_HOST=1 TOL_SAMPLE_HOST_REPORT=600 TOL_PACING_RATIO=1
+   --gs=sdlgpu` (CROSS-only pad script opens PRESS START once the title fade is ready and
+   then confirms New Game; it crashed at guest tick ~8100-8400 without keyboard input).
+   Read `[shadowmiss] sched ...`, `turn[]`, `mem 0x1FFF...`, and `block/makeReady badpc` to
+   identify which top-level function/context creates pc=ra=1 sp=0x1FFFF40 (likely an
+   untracked frame-0x20/0x30 function returning to 1 or a thread resumed/blocked with pc=1).
+   Then either add it as a shallow site (with alias if called through a thunk) or repair the
+   bad pc at the scheduler/block-wake path.
+2. Verify a clean manual `--gs=sdlgpu` run (no speed/script hacks, single key taps) reaches
+   the dialogue box and field. Keep diagnostics opt-in; remove temporary noise if desired
+   (`TOL_TRACE_SHADOW`/`TOL_TRACE_RETBAD` can stay opt-in, no hot-path env calls should be
+   added; note `tol::env::present("TOL_TRACE_SHADOW")` is currently called inside
+   runShallowEntry/onShallowResume and should be hoisted to a cached static bool).
+3. The remaining manual black-screen delay is the ~0.08-0.1x guest speed in the field/
+   transition packet builders; after fixing C, next performance work is reducing the
+   offscreen draw storm / packet-build cost (Session 224: fbp=508/509 + 225..399 layers,
+   ~78k primitives/frame; skipping offscreen layers gives clean field 11-27 fps).
+
+## Session 226 (2026-12-26) - Outcome C pc=ra=1 crash fixed (FUN_001689c0 shallow site 14)
+
+- Reproduced Outcome C with the turn-ring/stack diagnostics (logs/s226/repro2_err.txt):
+  crash tid=1 pc=ra=1 sp=0x01FFFF40 while loader 1/6/1. Turn ring shows the last guest
+  chain is FUN_001689c0 (entry sp=0x1FFFF40, frame 0x30) -> thunk FUN_0027c360 -> FUN_003494a0
+  -> site-9 alias -> site-8 alias (FUN_00215C98). Stack at crash:
+  0x1FFFF00=0x00168A40 (FUN_0027c360 caller continuation), 0x1FFFF10=0x0063D850,
+  0x1FFFF20=0x00000004, 0x1FFFF30=0x00000001, 0x1FFFF38=0x0000278B.
+- Root cause: FUN_001689c0 saves its caller $ra at 0x01FFFF30 (shared top-of-stack slot).
+  Nested/top-level RPC work overwrites that slot with 1; the epilogue at 0x168A88/0x168A94
+  reloads ra=1 and returns to pc=1 sp=0x1FFFF40, retiring the main thread. This is the same
+  top-of-stack clobber class as the existing shallow sites, not a dispatchGuestBranch callee.
+- Fix: registered FUN_001689c0 as shallow site 14 (0x001689C0, frame 0x30) in
+  src/runtime/features/execution/return_repair.cpp; cached the remaining per-call
+  TOL_TRACE_SHADOW env checks as static bools. Opt-in [shadow14] trace added under
+  TOL_TRACE_SHADOW (entry/resume-done).
+- Verified: build green (
+inja -C build/tol2 -j 12 tol). Fast scripted run with movie x4
+  (logs/s226/fast_err.txt, TOL_HOST_MOVIE_SPEED=4 + logs/s226/fast_cross.txt) entered site 14
+  at sp=0x01FFFF40 ra=0x00165268, completed via resume with saved=0x00165268, passed 1/6/1
+  with missing-target=0, retbad=0, shadowmiss=0, and continued into the slow field-load phase
+  (no crash through 411 s). Live manual field window reaches the deck scene (user-observed
+  screenshot; same build). Remaining issue is still the slow ~0.08-0.1x black transition packet
+  builders / offscreen draw storm.
+
+## Session 227 (2026-12-26) - Title/menu performance optimization (12 -> ~35 fps title, menu ~30-38 fps)
+
+- Root causes measured in SDL GPU backend and runtime hot paths:
+  - Per-page palette feedback in title/menu: 28 target pages each copy page224 target then sample
+    its CLUT from page cells; page-level invalidation/resolve flushed and downloaded whole dirty
+    targets per page. Added exact 256-byte block tracking (`pendingBlockBits`,
+    `GsTextureCache::sourceTouchesPending`, CT32 overflow precision in `gsMarkPages`),
+    `GsTargetCache::resolve` region-precise page-cell resolve (~58K -> ~2K px per resolve), and
+    direct sampling of live targets for UV sprites with REGION_CLAMP and clipped-out strips.
+  - Logo atlas textures (tbp0=14976 psm19/20 1024x1024) re-expanded 1M texels CPU-side every
+    frame from host palette/texel uploads. Added large-indexed-texture GPU palette path: cached R8
+    index texture + `expandIndexedFromIndices` (`gs_index8.frag` 0x40000000 branch) and a fast
+    P4 row reader verified byte-exact against GSMem::ReadP4.
+  - Removed hot per-call `std::getenv` scans in thirdparty runtime (EeScheduler every dispatch,
+    handleSyscall, VU, thread/syscall stubs, present paths) by caching boolean checks, and cached
+    SDL GPU backend env checks. This alone removed ~20-40% GameThread samples (getenv scan).
+  - Batched/reused GPU resources: pooled target resolve download transfer buffer; merged staged
+    texture uploads into the draw command buffer; deferred alias-view page import copies into
+    draw flushes; skip host-write flush when queued draws do not touch the written pages/textures.
+- Verified visually: title screen and New Game menu render correctly
+  (logs/s227/final_shots/frame_002200.png, frame_002400.png, frame_002600.png).
+- Measured (`TOL_HOST_MOVIE_SPEED=4 TOL_GS_WORKER=0 TOL_GFX_STATS_EVERY=10`): title steady
+  ~33-37 fps (was ~12), menu ~30-38 fps (was dominated by per-page resolve/upload submits);
+  remaining title/menu cost is the 28 per-page palette resolves (fence wait ~25-40% wall) and
+  guest tiny IMAGE transfers in menu (~246/frame). Diagnostics remain opt-in; build green,
+  uncommitted.
+
+## Session 227 (2026-12-26/27) - Gameplay/storm optimization (~0.8 -> ~3.3-3.6 fps storm)
+
+- Investigated gameplay/dialogue storm with SDLGPU stats, temp flush/target counters (removed),
+  host sampling and Ghidra/PCSX2 references. The storm is ~4.4k draws/frame over alternating
+  wrapped 640x448 CT32 targets fbp=508/509 (alias views 139/140 VRAM pages overlap), ~2900
+  render passes/frame, and 1385 destination-alpha-test (DATE) draws/frame.
+- Fixes landed:
+  - Deferred indexed-from-target expansion/merging (earlier in session) cut texture storms;
+    per-page generation tracking (`GsSurface::pageVersion`, `m_pageGeneration`) makes alias-view
+    page imports copy only pages changed since the two views last agreed, and contiguous
+    physical page runs are copied in one GPU copy instead of one call per page
+    (90k -> ~7k copies/frame command count).
+  - Per-surface persistent DATE snapshot texture with dirty-rectangle tracking in
+    `sdlgpu_backend.cpp`: DATE draws reuse the snapshot while their written region does not
+    intersect pixels written since the snapshot; only a full copy per surface/pass or a small
+    written-rect copy is recorded. Feedback snapshot copies dropped 12500 -> ~36 per 10 frames.
+  - GPU palette updates for large indexed textures are now staged as pending index/palette
+    uploads plus queued `PendingExpansion` entries recorded in the next draw flush command
+    buffer (`recordExpandIndexedFromIndices`), removing two submits/serialized global palette
+    upload per texture update. Storm palette updates run ~34-38/frame and are recorded in draw flushes.
+  - Direct sampling (repeat/region clamp) and exact batch written-page marking retained;
+    temporary diagnostics removed; all new controls are opt-in/none on the hot path.
+- Verified visually after the changes: New Game menu (logs/s227/shots_gp53/frame_002600.ppm),
+  black dialogue `Senel / Take...this!` storm frames 002926-003227, and title/logo frame 002124
+  match prior/PCSX2 references (no artifacts from snapshot/alias reuse).
+- Measured (`TOL_HOST_MOVIE_SPEED=4 TOL_GS_WORKER=0 TOL_GFX_STATS_EVERY=10`,
+  `TOL_PAD_SCRIPT='2400 START 4; 2750 CROSS 4'`): storm ~3.3-3.6 fps (was ~1.7-2.9, earlier
+  ~0.7-0.9), backend ~57% wall; remaining cost is draw/pass/submit/GPU wait plus guest/frontend
+  work. Build green, uncommitted. Remaining storm ideas: batch alias flush/ordering into the
+  command stream instead of flushing per target switch; reduce per-tile render passes; profile
+  guest-frontend tile submission. Docs/logs in logs/s227 (gp50-gp54, shots_gp53).
+
+
+## Session 228 (2026-12-27/28) - Title water fix + storm optimization follow-up
+
+- Title water regression root cause: the GPU-palette upload in `GsTextureCache::update`
+  staged `pending.pixels.resize(sizeof(palette))` while `palette` was a `std::vector<uint32_t>`,
+  so only a few bytes of the 1024-byte CLUT reached the GPU palette texture and the water
+  (T8 1024x1024, tbp0=14976) sampled the wrong colours. Fixed with fixed 256-entry palette
+  storage and shared `ensurePaletteTexture`/`queuePaletteUpload` helpers (both deferred and
+  update paths). Verified title water restored: logs/s228/port_title_verify frame_014400/014800,
+  final_verify frame_011700/011800.
+- Storm optimizations (clean, no diagnostics left):
+  - In-stream deferred alias view import: native CT32 page-alias switches that need no
+    local-memory upload no longer flush the draw queue. `DrawBatch::prepareColor` marks the
+    first batch of the new view; flush calls `prepareColorViewDeferred` and records the GPU
+    page copies in the open command buffer just before that batch. Host writes flush pending
+    prepare markers so CPU patches cannot overtake an import. Preserved `preparedColor` across
+    flush for the last batch colour, and deduplicated per-flush target refresh calls
+    (refresh calls 40980 -> 7164 and applyCpuPatches 64260 -> 30444 per 10 storm frames).
+  - `markDrawn` now indexes colour surfaces by VRAM page and uses a stamp instead of scanning
+    every target per batch; `GsPageSet::intersects` short-circuits. Deferred texture
+    invalidation uses a page -> deferred-entry reverse index instead of scanning all deferred
+    entries per draw. Storm loop timings per 10 frames dropped: mark path 137.9ms -> 63.4ms
+    (markDrawn 48-60ms, invalidate 1.5ms), flush loop 334ms -> ~200-220ms, flush share of wall
+    35% -> 32%; alias flushes dropped 2310 -> ~972 per 10 frames with ~1340 imports deferred.
+  - Measured clean build storm (TOL_HOST_MOVIE_SPEED=4 TOL_GS_WORKER=0 TOL_GFX_STATS_EVERY=10,
+    TOL_PAD_SCRIPT='2400 START 4; 2750 CROSS 4'): 4.2-6.2 fps across storm dialogue phases
+    (e.g. 4.9 fps at 24361 draws / 16105 passes per 10 frames), vs Session 227's 3.3-3.7 fps.
+- Verified visuals on final build: title water ripples (logs/s228/final_verify/frame_011700.png,
+  frame_011800.png), New Game menu (frame_011900.png), storm dialogue "Senel Take...this!"
+  (logs/s228/final_verify2/frame_012400.png) matching the Session 227 reference. Build green,
+  uncommitted, no temporary diagnostics.
+- Remaining storm bottlenecks from profiling: DATE snapshot copy breaks (~692/frame, ~38ms/10f
+  recording plus 692 extra render passes), deferred indexed expansions (~336/frame), pending
+  alias page copies (~4376 copy ops/frame, ~87-107ms/10f recording), GPU idle wait (~235-305ms
+  per 10 frames), and guest/frontend tile submission (~40% wall).
+
+
+### Session 228 addendum - "Take...this!" text typing investigation
+- Profiled the dialogue text reveal per presented frame (text_profile logs, stats every 1):
+  the letters advance one character per rendered frame, while each rendered dialogue frame
+  takes ~300 ms (storm: ~4.9k draw batches, ~3.2k render passes, ~56k submitted primitives
+  per frame). Each new letter adds only ~3 host transfers, +1 small partial texture update,
+  +1 flush and ~5 draw calls; the glyph/text path is not the bottleneck. The reveal is slow
+  because the whole dialogue scene runs at storm frame rate (~3.3 chars/s).
+- Clean follow-ups landed:
+  - Target cache identity hash map for per-primitive `acquire` / `sampleCandidate` /
+    `findSampleSource` exact-view lookups instead of scanning all cached surfaces.
+  - DATE snapshot improvements: consecutive DATE draws whose written rectangles are disjoint
+    can share one batch, and snapshot copies copy only the stale intersection of the tested
+    rectangle with the dirty region instead of the whole written bbox. Storm passes drop from
+    ~3225 to ~3069 per frame (~5%) with dialogue visual unchanged (logs/s228/text_final_verify2
+    frame_014000.png, field frames in text_final_verify3).
+- Remaining blocker for typing speed is the storm's 4.7k draws / 3.1k passes and guest/VU1
+  primitive submission per frame; further work needs pass/primitive generation reduction
+  rather than glyph-path tuning. Build green, diagnostics removed, uncommitted.
+
+## Session 229 (2026-12-28) - Storm/VU1 + backend hot paths
+
+- Root-cause profiling: GameThread spent ~40% wall blocked in the guest's GIF
+  `FINISH` register write (A+D reg 0x61, once per frame) draining the GS worker;
+  a host RIP profile of the storm showed ~38% of GameThread samples in
+  `VU1Interpreter` (`run`, `execUpper`, `commitReadyPipelines`,
+  `calculatePairReadyCycle`, `execLower`) and vector reallocation of
+  `GSThreadedBackend::Impl::Command`.
+- VU1 program AOT: recorded storm VU1 microcode profiles with
+  `PS2_VU_PROGRAM_PROFILE=build/generated/SLUS_212.07-vu1` (14 entries, 17
+  routines, 1553 pairs, local game microcode, not committed), reconfigured
+  build/tol2 so `PS2X_VU_PROGRAM_PROFILES` compiles them into ps2_runtime.
+  Storm execution is ~99.5% native; storm fps rose from ~4-5 to ~6-9 in the
+  heavy phases. Keep the local profile dir; a clean build dir loses it.
+- Backend:
+  - `SdlGpuBackend::Impl::submit`: fast path reuses the resolved color/depth
+    views, texture binding, pipeline and uniforms for consecutive primitives
+    with identical `GSDrawState` (invalidated by any backend mutation; validated
+    against pending page hazards), cutting per-primitive backend timer cost
+    (~17% of wall at old fps).
+  - `GSThreadedBackend`: `staged`/`pending` command queues now insert/move
+    instead of exact-`reserve` + push per publish, removing repeated
+    reallocation of large `Command` batches on the GameThread.
+  - GPU sync interval default raised from 8 to 64 chunks (descriptor pools
+    bounded as before); per-flush pipeline lookup cached by `GsPipelineKey`.
+  - Removed the direct indexed-from-target shader sampling path (sampling the
+    CT32 target through placement/palette even after refreshing its source)
+    because it produced green block/vertical-bar corruption in field/cutscene
+    frames; storm indexed tiles use the previously verified deferred
+    `expandIndexed8` pass. CPU-indexed R8 palette direct sampling stays.
+- Title screen now runs at ~60 fps (was ~45-50); field/cutscene and title/menu
+  frames verified clean after removing direct indexed-target sampling
+  (`logs/s229/verify_expand`, `logs/s229/final_verify_clean`); clean build has
+  no runtime errors. Final storm profiling run (normal defaults, long pad
+  script `logs/s229/storm_pad_long.txt`): heavy blocks 6.0-9.3 fps, backend
+  83-85% wall, e.g. 8.4 fps at 33.4k draws / 21.6k passes per 10 frames and
+  6.1 fps at 48.6k draws / 31.0k passes per 10 frames. All temporary
+  instrumentation and env diagnostics removed; build green, uncommitted.
+
+## Session 230 (2026-12-29/30) - New Game intro: VU0 sprite path + black dialogue background
+
+- Root cause of the storm portrait corruption (ghost silhouettes, horizontal
+  scanlines, green blocks): the dense corpus emits VU0 macro-mode `vlqi`/`vsqi`
+  as EE `READ128`/`WRITE128` at `(vi & 0x3FF) << 4`, and the port overrode only
+  part of the sprite helper block. Completed the VU0 data-memory overrides in
+  `src/runtime/features/graphics/vu0_sprite_loaders.cpp` for every dense file
+  that performs indexed VU0 data access: the four loader entries
+  `0x15CB70/0x15CBB0/0x15CC00/0x15CC50`, matrix helpers
+  `0x15C7F0/0x15C830/0x15C8C0/0x15C9B0/0x15C9F0/0x15CA80`,
+  `0x15BEE0/0x15BF60/0x15BFF0`, lane stores `0x15C6E0/0x15C700/0x15C720`,
+  copy/indexed helpers `0x15C740/0x15C760/0x15C780/0x15C7B0/0x15C090`,
+  and one-qword helpers `0x104510/0x104550`. VU0 index wrap and 16-bit VI
+  updates follow the guest `ctc2`/post-increment semantics. Portrait and
+  sprite vertices now match PCSX2 (`0x77F8..0x87F8 x 0x73F8..0x8BF8`,
+  z=0x08000000); Senel and Shirley portraits render solid.
+- Root cause of the missing pure-black opening dialogue background: the
+  session 229 `SdlGpuBackend::Impl::submit` same-state fast path reused the
+  previous primitive's resolved draw even though the full path folds a
+  constant vertex alpha into the FIX blend factor. The storm overlay draws a
+  full-screen tint (alpha 0x1a) followed by a full-screen black fade quad
+  (alpha 0x7f) with identical `GSDrawState`; the black quad reused the tint's
+  26/128 constant instead of 127/128, so the storm deck stayed visible behind
+  the dialogue box. `SubmitStateCache` now records whether a vertex-derived
+  fixed alpha was used and only reuses the cache when the new primitive
+  derives the same value (or neither derives one).
+- Verified clean (diagnostics removed, build green, uncommitted):
+  - `logs/s229/fix3_shots`: black+box waiting state matches PCSX2 frame
+    (mean 40,37,35; top 0,0,0; box 154,145,138) `Senel / Take...this!`.
+  - `logs/s229/fix5_shots`: title water + New Game menu unchanged, fade to
+    black, black dialogue box, CROSS -> storm deck without box, solid Senel
+    portrait, solid Shirley portrait.
+  - Clean storm perf (`storm_pad_long.txt`, normal defaults): 5.7-8.9 fps
+    across heavy phases, backend 84-86% wall (in line with session 229).
+
+### Session 230 performance addendum (2026-12-30) - storm performance still unresolved
+
+- After the intro fixes, the storm/heavy-phase problem is still frame rate, not
+  correctness: clean normal runs (`TOL_HOST_MOVIE_SPEED=4`, long pad script
+  `logs/s229/storm_pad_long.txt`) remain at a median ~6.8 fps (typical heavy
+  blocks 6.6-6.8 fps; some phases 7.4-8.1 fps), with ~82.7k draws and ~32.3k
+  render passes per 10 frames, backend 82-86% of wall. GPU utilization sampled
+  during storm is only ~20-45% (idle ~35%), so it is not a saturated GPU.
+- Host profiles were pinned by thread (`TOL_SAMPLE_HOST_THREAD=GSWorker` and
+  `GameThread`; records in `logs/s230/opt18_gswprof_err.txt` and
+  `opt18_gtprof_err.txt`):
+  - GSWorker: ~32-37% ntdll waits (`ZwWaitForAlertByThreadId`,
+    `ZwWaitForMultipleObjects`, `RtlSleepConditionVariableSRW`), ~17% Vulkan
+    driver (`nvoglv64`), ~7% win32u submit calls; remaining time mostly swizzle
+    row reads (`gsReadRowCT32/P8/P4`), `GsTextureCache::uploadIndices`, texture
+    expand/palette/hash, target `markDrawn`/`invalidate`, and flush command
+    recording. `TOL_TRACE_SDLGPU` flush timing shows `draw` and `prep` dominate
+    big flushes; texture-upload bursts can make one flush ~5-10 ms.
+  - GameThread: ~35% ntdll waits, `PS2Runtime::dispatchGuestBranch` ~18%,
+    `ps2TraceGuestWrite` ~7%, `EeScheduler::checkpointDue` ~6.6%,
+    `PS2Memory::advanceEeTimers` ~5.2%, `lookupFunction` ~2.3%.
+- Optimizations attempted in the working tree (all build green, no runtime
+  errors):
+  - Texture invalidation reverse page index (`m_texelByPage`/`m_clutByPage`)
+    and `markDrawn` cached page geometry + early skip when all written alias
+    pages are already marked for upload. `markAliasVisits`/`markCells` dropped
+    from ~300M/~390M to ~15M/~20M per stats interval.
+  - DATE snapshot dirty tracking changed to per-64x32 cell bitset; deferred
+    view prepare allowed with pending CPU patches; `applyCpuPatches` uploads
+    queued directly into a mapped transfer-buffer arena recorded in the flush
+    command buffer (removed most standalone patch submits); staging goes through
+    cached memory before the mapped buffer.
+  - Fast GS swizzle row readers in `src/gfx/gs/gs_vram.cpp`
+    (`gsReadRowCT32` with paired 8-byte copies, `gsReadRowP8`,
+    `gsReadRowP4` with a precomputed 32 KiB PSMT4 table); backend row reads
+    switched to them. `uploadIndices` fills its `PendingUpload` buffer directly.
+    PSMT4 table equivalence against the old `readP4Row` formulas was checked.
+  - GameThread runtime: gated `dispatchGuestBranch` diagnostics behind one
+    `g_dispatchTrace` flag and collapsed the duplicate function-table lookup;
+    gated `EeScheduler::checkpointDue` diagnostics behind one
+    `g_eeCheckpointDiag` flag and moved `sFiberPreempt` to the slow path.
+    (`ps2_runtime.h` was deliberately not edited: changing it recompiles all
+    53k generated runner TUs; `ps2TraceGuestWrite` remains in the header and
+    still accounts for ~7% GameThread samples.)
+  - `direct indexed-from-target` sampling was temporarily re-wired for a test
+    and reverted: Session 229 removed it for green block/vertical-bar
+    corruption; deferred `expandIndexed8` remains.
+- Result: these changes cut local timers (`patch` ~15% -> ~7-8% wall,
+  `texupd` ~8% -> ~7%, mark path nearly eliminated), but storm fps did **not**
+  improve measurably (still median ~6.8 fps). Both GameThread and GSWorker show
+  ~35% waits in pinned profiles, so the remaining problem is likely the
+  serialized frame critical path: GSWorker flush/driver work (~3.2k render
+  passes/frame with ~1.4k DATE copies + ~0.7k deferred expansions/frame),
+  GPU/present sync waits, and the GameThread<->GSWorker handoff, not any one
+  isolated CPU helper. Next work needs pass-count reduction (DATE snapshot and
+  deferred indexed expansion breaks) and/or measurement of the per-frame
+  critical path/sync handoff rather than more micro-optimization of helper
+  loops.
+- Working-tree state: uncommitted; temporary diagnostics are still present and
+  must be removed before finishing: `PassProfileCounters`/`g_passProfile`
+  flush-timing accumulators and verbose `passbrk:` fields in
+  `src/gfx/backends/sdlgpu/sdlgpu_backend.cpp` (plus `TOL_TRACE_SDLGPU` flush
+  sub-timer prints), and patch/surface/mark counters in
+  `sdlgpu_targets.h/.cpp` and the `passbrk:` printer. Pending final verification
+  after cleanup: rebuild and re-check the intro/storm visual references
+  (`logs/s229/fix3_shots`, `logs/s229/fix5_shots`) once performance work is
+  finished.
+
+## Session 231 (2026-12-30) - Storm pass-count reduction: DATE/deferred-expand merging + diagnostic cleanup
+
+- Root cause of the ~3.2k render passes/frame and ~1.4k DATE snapshot copies/frame
+  in the storm: the storm's destination-alpha-test (DATE) particles are tiny
+  3-vertex deferred indexed-from-target triangles (T8 texture page 14336 aliasing
+  a live CT32 target). Two merge blockers forced one batch + one DATE copy per
+  particle:
+  1. `sameStateAs` rejected DATE merging whenever the union `written` bounding box
+     intersected (scattered particles' union covers the screen almost at once), and
+     even exact pixel overlap is legal when the pipeline does not write the alpha
+     channel (DATE only reads destination alpha).
+  2. `computeT8Hazard` only accepted 2-vertex FST sprites; the storm particles are
+     triangles, so deferred-expand batches never merged even though their
+     destination pages were disjoint from the sampled T8 texture page.
+- Fixes (clean, decoupled):
+  - New `src/gfx/backends/sdlgpu/gs_pixel_mask.h`: bit-exact row-major pixel
+    coverage mask for a surface (unit-tested standalone with a scratch harness).
+  - `Impl::dateMergeSafe` + `dateMask`: DATE batches merge when the draw leaves the
+    alpha channel unwritten (`pipeline.colorWriteMask & A == 0`) or its exact
+    written pixels are disjoint from the batch mask; mask reset/marked at every
+    batch push/merge in both fast and slow submit paths and in `clearBatches`.
+  - `computeT8Hazard`: returns a valid empty hazard when the draw's destination
+    pages do not intersect the sampled deferred texture's pages, so deferred
+    indexed-from-target draws can share one expansion pass and batch regardless of
+    primitive type; intersections still fall back to the exact sprite block hazard.
+- Measured in the heavy storm phase (10 presented frames, baseline -> after):
+  passes 32315 -> 20455, batches/draws 83037 -> 37188, pipeline binds 42128 ->
+  30288, DATE copies 13845 -> 2025, fps ~6.6-7.0 -> ~7.2-8.1 (lighter storm phase
+  11.9-12.2 fps). Visual check: storm deck frame from a 150 s run matches the
+  session 230 reference layout (`logs/s229/fix5_shots/frame_014460.png`) with no
+  visual artifacts (`<temp>/long_shots/frame_005160.png`).
+- Removed all temporary profiling/diagnostic instrumentation (session 230
+  addendum list plus this session's probes): `PassProfileCounters`/`g_passProfile`
+  and `passbrk`/`TOL_PROF_PASSES` in `sdlgpu_backend.cpp`, flush sub-timer prints,
+  `sdlgpu_profile.h` timers (`prof::` removed from backend/targets/textures and the
+  header deleted), patch/surface/mark counters in `sdlgpu_targets.*`, unused
+  `applyCpuPatches(..., site, ...)` parameter, and the temporary DATE/EXPAND/IMPORT
+  traces. Build green (`ninja -C build/tol2 -j 12 tol`).
+- Next bottlenecks (unchanged by this fix): deferred indexed expansions in the
+  storm (~674 render passes/frame, palette/tile feedback) and alias page
+  import/patch churn (~224 prepare breaks/frame, ~3.5k imports/frame; 268M pixels
+  of VRAM->GPU CPU patches/frame from overlapping 640x448 views) plus ~307 forced
+  flushes/frame. These need the Abyss-style page-ownership/GPU GS memory approach
+  (one target per page, views inside larger targets, GPU VRAM copy in place of
+  per-surface CPU patches) or an own Vulkan backend for exact DATE/AFAIL/feedback
+  without snapshots.
+
+---
+
+## Session 232 (2026-12-31) - native CRI audio (music and voices), adapted from Tales of the Abyss
+
+- Ported ToA's `src/cri_audio` design to ToL's PS2RNA Ver 1.26 / SJ 6.23 layout (decompiled from
+  SLUS_212.01): voice table `16 x 0x64` at `0x003b0550`; ring SJ offsets and GetChunk `0x001b52f8`;
+  volume table at `0x003ad160`; overrides for `ExecServer 0x001b43e0`, `GetNumData 0x001b41c0`,
+  `GetNumRoom 0x001b4158`, `SetTransSw 0x001b3f30`.
+- New `src/cri_audio/`: `cri_mixer.{h,cpp}` (driver pan/balance scale, rate converter, mix pass),
+  `cri_engine.{h,cpp}` (host FIFOs, ring take, per-voice mixer, WAV dump), `cri_audio.{h,cpp}`
+  (`TOL_CRI_AUDIO`, opt-in default off; `TOL_CRI_AUDIO_DUMP`), `cri_audio_selftest.cpp`.
+  `TOL_MOVIE_AUDIO` (opt-in default off) enables `movie_audio.{h,cpp}`. `application.cpp` calls
+  `tol::cri_audio::install`; with both variables unset the installer returns before touching PS2RNA,
+  the game's Sound Kit registration, or the audio mix callback.
+- `tol_audio.exe` is a separate `EXCLUDE_FROM_ALL` target (`src/runtime/CMakeLists.txt`) linking the
+  same corpus/runtime sources but its own exe/PDB/MAP, so audio work builds/runs without touching
+  `tol.exe`.
+- HD audio: ported ToA's 32-tap Kaiser sinc upsampler (`adx_hd_upsampler.h`) for sub-48 kHz voices
+  with `cri::mixWide` (saturation after slot scale). `TOL_CRI_RESAMPLE` defaults to `sinc`;
+  `off`/`linear` keeps the driver's midpoint/linear converter. Output/input counts match the driver
+  converter for 24 kHz and 22.05 kHz; 48 kHz voices are unaffected.
+- Engine logs one line when the first voice starts playing and one when the first non-zero mix is
+  produced, so an in-game run can confirm the path without a dump.
+- The pure CRI mix is added (saturated) into `ps2_native_iop`'s 48 kHz raylib stream through
+  `ps2_native_iop_set_host_mix` (registered from `cri_audio.cpp`); `application.cpp` calls
+  `tol::cri_audio::install(runtime)` after `tol::installOverrides`. `src/runtime/CMakeLists.txt`
+  adds the three `.cpp` files to `tol`.
+- PS2RNA 1.26 `SetOutBalance` writes the pan array (`+0x44`) and `+0x60`; its DTX builder (`0x1b3150`)
+  sends volume/channels/rate/play/clear/pan and no separate balance, so the mixer uses balance 0.
+- Verified without running the game: `cri_audio_selftest.exe` PASS (48 kHz mono, 24 kHz midpoint,
+  stereo hard pan, transfer switch/clear, mixer saturation, upsampler count/wide-mix checks, 24 kHz
+  constant through the sinc); syntax-only clang-cl checks of `cri_audio.cpp`, `application.cpp`,
+  `ps2_native_iop.cpp` pass. No rendering files touched.
+- `TOL_KORG_BRIDGE=1` (opt-in, default off) enables the IOP→EE SIF RPC bridge: game `sceSifRegisterRpc`
+  wrapper (0x00118900) records the Sound Kit server (sid 0x90000302, handler 0x2188c0, buffer 0x4ab000),
+  LLE `sifBindRpc`/`sifCallRpc` queue IOP→EE calls to `PS2IopHostAdapter::callGuestRpc` (scheduler
+  invocation), and `NativeIop::call` services them. IOP/SPU2 interrupt hooks (`m_intrOwner` priority,
+  `serviceInterrupts` on `CpuResumeIntr`) are gated behind the same variable. Verified on `tol_audio`
+  with 0 timeouts over 25 s (KORG fn 0x0/0x0A/0x3C/0x36 complete).
+- Next: verify in-game music/SE with `TOL_KORG_BRIDGE=1` (in-game audio reaches title/attract after
+  longer natural run); SPU2 core 0 routing remains deferred; IxAudio thread vs KORG SPU2 ownership.
+  Details: `docs/audio-cri-native.md`.
+- Movie audio (2026-12-31 addendum): added `src/cri_audio/movie_audio.{h,cpp}` - Sofdec SFD demuxer
+  (audio stream 0xC0) + CRI ADX decoder reading `MOVIE.AFS` member 0 on a background thread, mixed into
+  the host audio stream while `tol::state::hostMovieActive`. `movie_audio_selftest` PASS: 5,113,872
+  frames at 48 kHz stereo (106.5 s), first second non-silent (peak 12123). Fast host-movie run raw dump:
+  0 -> 342,999 non-zero samples (peak 28,588). No rendering code touched.
+- KORG investigation: the short-circuited KORG RPC functions 0x0/0x11/0x3C are not dead stubs - fn 0
+  calls `sceSifBindRpc` on the IOP to EE-side server `0x90000302` and loops until bound; the game's own
+  libsif registers that server in thread `FUN_00218908` via `FUN_00118900` with handler `0x2188c0`
+  (table at `0x3CA6B0`). LLE `sifBindRpc` checks only the runtime's `g_rpc_servers` (so it sees no EE
+  server) and LLE `sifCallRpc` returns -1; removing the short-circuits therefore times out every KORG
+  call. Reverted the short-circuit removal; real fix needs an IOP→EE SIF RPC bridge (deliver bind/call
+  to the game's libsif / run its server) before KORGIVAG can drive SPU2 music/SE.
+
+---
+
+## Session 233 (2026-12-31) - storm/rendering performance work in progress
+
+- **How to reproduce the real storm gameplay scene now:** idle on the title screen into the attract-mode
+  demo (do NOT set `TOL_PAD_SCRIPT`). The attract demo plays the full ship-deck storm gameplay with heavy
+  draws (~32-37k draws/10f, ~18-20k passes/10f, 13.9k bound-live/10f, transfers ~800-1600/10f). In the current
+  fast build `logs/s229/storm_pad_long.txt` presses START/CROSS from title at guest tick 2306 into the NEW GAME
+  menu and never reaches the storm scene; old slow runs stayed in the demo long enough to appear storm-heavy.
+  Use `C:\Users\Valencio Hoffman\AppData\Local\Temp\opencode\capture_attract.py` (no pad script; capture via
+  `TOL_GFX_NATIVE_CAPTURE_SERIES=1`, parse `[native-capture] <path>` lines and wait ~60-70 s for storm gameplay).
+- **Title screen / menu / movie phases captured and verified visually** (`logs/s235.storm1.png` title,
+  `logs/s235.title.png` NEW GAME menu; note those labels were mislabeled by trigger delay: 8-12k-draw 45-52fps
+  phase is title screen, >=25k-draw burst is title animation, 3-7k 60fps phase is the NEW GAME menu). Title
+  animation bursts reach ~15.8k transfers/10f, ~4.4k forced flushes/10f, 10-21 fps, dominated by texAcquire
+  (20-35 ms/frame) and patchHostWrite; storm scene is still waiting for composed-present verification.
+- **Implemented since Session 231/232 (uncommitted, build green):**
+  - Shared-page target ownership is lazy per-page sync (`syncSurfacePages`, `needsPageSync`, page-owner
+    cache `m_pageLatestOwner`/`pageOwner`, `releaseOwnedPages`, GPU page copies) and `Finish` sync is
+    asynchronous (`GSThreadedBackend::Sync(Finish)` enqueues Op::Flush) so worker/guest overlap.
+  - Native present fix: pass display `fbw` to `findColorSurface`, and before native present refresh/sync
+    display pages (`refresh` + `syncSurfacePages(... recordCopies=true)`) in `acquirePresentation`;
+    `preparePresent` is now ~0.17 ms/frame in storm. Native storm captures currently show black/Senel
+    dialogue frames (stale or actual transition frame); compare against composed present.
+  - `submitFastRun`: fused sprite quad vertex fill, merged sample coverage per run (`runSampleRegion`),
+    direct CT32 `blockTable32` pending block bits when `fastPageMark`.
+  - `tryDeferredIndex8`: `m_lastDeferredEntry` fast path skipping `unordered_map` lookup.
+  - `update()` indexed GPU palette path: skip `buildPalette`/hash/palette upload on texel-only updates
+    (only when `!paletteValid || clutUploadPending`).
+  - `WriteRunCT32` (used by `gs_transfer.cpp` host uploads and `writeResolved`) rewritten with precomputed
+    CT32 row tables and paired 8-byte writes; semantics verified against `WriteRun32<C32>` for row wrap.
+  - Exported-index raw GPU expansion (`gs_index8.frag` T4/raw mode, `m_index8RawPipeline`,
+    `PendingIndexExpansion`) and texture dirty-page row splitting from prior session retained.
+  - `kMaxBatchesPerSubmit` raised 512 -> 4096 (note: storm has ~55 forced flushes/frame each <512 batches,
+    so this currently has little effect).
+- **Measured (attract-mode storm gameplay, WITH `TOL_PROF2` profiler overhead, ~56 ms/frame = 17.4-17.7 fps):**
+  - `[gfx]`: transfers ~756-858/10f, forced flushes ~279-306/10f, draws ~33.4k/10f, passes ~18.4k/10f,
+    resolves 18-22/10f (tiny), bound-live 12.5k/10f, partial-updates 324-364/10f.
+  - Worker: `proc` 371-423 ms/10f (~42 ms/frame, down from 49.4), `idle` 136-150 ms/10f (~15 ms/frame),
+    `produceWait` ~11 ms/frame, `observeWait` 0. Guest is not pace-waiting during storm.
+  - Per-frame prof (ms): bulkRun 7.57; submitTotal 8.15 (texAcquire 2.86, tryDeferred 1.75, tailMerge 1.09,
+    fastPath 0.35); flushOutside 17.85 (passBegin 3.39, pipeline 1.29, sampler 0.72, drawSubmit 2.15,
+    loopExpand 1.54, loopDate 0.70, prepCopies 3.30 of which syncRecord 2.23, chunkSetup 1.83, chunkVerts 1.27,
+    submitCmd 1.12, chunkUploads 0.55, waitIdle 0.13); uploadImage 4.52 (patchHostWrite/chunkCopies 2.15,
+    transfer->upload 1.12, canPatch ~0.6); beginTransfer flushTex 11.2 = same forced flushDraws counted in
+    flushOutside; flushTexPal 0.06 (partial resolves mostly gone); preparePresent 0.17; displayPresent 5.59
+    (was ~1; fence wait/backlog). `beginTransfer`/`flushTex` double-count flushOutside.
+  - Clean fps WITHOUT `TOL_PROF2` has not been measured yet; expect a few ms/frame better.
+- **Temporary instrumentation still in the tree (must be removed before delivery):**
+  - `sdlgpu_backend.cpp`: `ProfIdx`/`profNanos`/`ProfTimer`/`profEnabled`/`StageGuard`/`profFlushCounts`,
+    `dbg*` counters/vectors (`dbgFail*`, `dbgClasses`, `dbgDirectTarget`, `dbgDeferredExpand`, fast/class/batch
+    stats, `passByBase`, order fields), `TOL_TRACE_ODD`, `TOL_TRACE_10752`, `TOL_TRACE_PATCHX`,
+    `TOL_PROF_TEX`, `TOL_BULKPROF`, `TOL_PROF2` prints; `gBulk*Ticks` rdtsc timers in `submitFastRun`.
+  - `sdlgpu_targets.cpp/.h`: `gSync*` counters, `dumpSyncStatsAndReset`, `gCopyPairs`/`TOL_TRACE_COPYPAIRS`,
+    `debugDumpSurfaces`, `pageOwner`/owner cache stats.
+  - `sdlgpu_textures.cpp`: `TexProf`/`reportProf` inside `update()`, debug traces, `TOL_NO_RAW_INDEX` toggle.
+  - `thirdparty/.../gs_threaded_backend.cpp` + `gs_frontend.cpp`: worker/guest timing atomics
+    (`g_tolGsWorkerIdleNanos`, `g_tolGsWorkerProcNanos`, `g_tolGsProduceWaitNanos`, `g_tolGsObserveWaitNanos`,
+    `g_tolGuestKickTicks`, `g_tolGsSubmitCallTicks`) — now gated behind `TOL_PROF_GUEST` env, still present.
+- **Next steps (resume here):**
+  1. Inspect the stopped diagnostic run: `C:\Users\Valencio Hoffman\AppData\Local\Temp\opencode\cap11_err.txt`
+     (NO_NATIVE_PRESENT=1 + `TOL_STATS_CLASSES=1 TOL_PROF_TEX=1 TOL_TRACE_PATCHX=1 TOL_TRACE_COPYPAIRS=1`) and
+     any `logs/s237.*` captures. Verify composed-present storm frame matches
+     `logs/s229/fix5_shots/frame_014460.png` / `logs/s229/burst/burst_0.png`; determine whether native-present
+     black frames are stale display pages (fix sync/refresh) or actual scene state.
+  2. Measure clean storm fps with no profiler env (no pad script, wait ~70 s). Capture multiple storm frames
+     via series trigger and check visuals (rain, deck, portrait dialogue, UI); check title/menu/field too.
+  3. Biggest remaining costs to attack (need ~17 ms/frame cut to reach 30 fps):
+     - Eliminate 15 ms/frame worker idle: `GSThreadedBackend::run()` does a 1 ms `work.wait_for` coalescing
+       wait whenever pending has <64 commands and `urgent` is false; storm has ~55 forced flushes/frame and
+       many small command batches. Consider lowering/removing the 1 ms wait for bursty submits or making
+       `Flush`/`Sync`/`Prepare` urgent and reducing wakeup gaps; investigate producer/worker contention and
+       displayPresent fence wait (~5.6 ms/frame; GPU backlog from 18k passes/10f).
+     - Flush per-draw overhead (~18 ms/frame): 2000 render passes/frame (`passBegin` 3.4), pipeline binds 1.3,
+       sampler 0.7, drawSubmit 2.15, submitCmd 1.12 for ~55 SDL submits/frame (33 µs each), loopExpand 1.55
+       (447 expansion passes/frame), loopDate 0.7 (164 date copy passes/frame), syncRecord 2.23 (823 page
+       copy calls/frame, ~525 syncs/frame), chunkVerts 1.27 (55 vertex uploads/frame).
+     - Bulk run ~7.6 ms/frame: append/sprite path, `primitiveBounds`, `notePending` block-bit loop, per-prim
+       `samplesFitSurface` still called (coverage merge only reduced gsMarkPages), guard checks; consider
+       fast bounds for sprite runs and hoisting state-derived values.
+     - Submit ~8.2 ms/frame: texAcquire 2.86 (measure via TOL_PROF_TEX which textures/updates dominate),
+       tryDeferred 1.75, tailMerge 1.09.
+     - Upload ~4.5 ms/frame: patchHostWrite 2.15, transfer->upload 1.12 (many tiny uploads; 1583/frame in
+       title burst, ~80/frame storm); optimize `patchHostWrite`/`invalidate` and per-transfer overhead.
+  4. After stable 30+ fps on storm (heavy attract gameplay), verify storm/title/menu/field visuals, remove all
+     temporary instrumentation above (keep clean env toggles only if useful), rebuild, final run, update
+     `PS2_PROJECT_STATE.md` + `console/STATE.md`.
+- **Session close:** emulator, capture scripts and Ghidra were closed and the machine shut down at the user's
+  request on 2026-12-31. Temp harness files remain in
+  `C:\Users\Valencio Hoffman\AppData\Local\Temp\opencode\` (`capture_attract.py`, `capture_multi.py`,
+  `capture.py`, `cap10_err.txt`, `cap11_err.txt`).
+
+### Session 233 continuation (2026-12-31, after reboot)
+
+- **Storm reproduction now works reliably with the pulsed pad script** `newgame_pad` created in
+  `<temp>\combo_pulse_pad.txt`: `500,1000,...20000: START+CROSS 200` (held 200 ticks every 500 ticks).
+  With `TOL_GS_QUEUE_MB=4` this reached the ship-deck storm gameplay (cap36/cap39/cap43) and captured
+  `logs/s269.storm1..5` / `s270.*`. Earlier single-tick pad scripts were skipped because the guest VSync tick
+  jumps by ~1000-1500 ticks during title load; `start_cross_pulse_pad.txt`/`newgame_pad6/7` were unreliable.
+  Queue16 (default) with combo pulses sometimes reaches storm (cap40) and sometimes ends in the known
+  intermittent Outcome B black loading screen (mainIters frozen; cap34/cap42), which pre-dates queue changes.
+- **Visual verification:** native captures at storm now show the actual sequence: black + dialogue box
+  `Senel / Take...this!` (storm1/2), white diagonal wipe transition (storm3), then ship deck + dialogue
+  `Senel / Shirley! Stay inside!` (`logs/s269.storm4`), matching the dark storm scene layout of
+  `logs/s229/fix5_shots/frame_014460.png`. Native present is not stale; earlier black/grey images were
+  transition frames, not corruption.
+- **Performance after continuation edits (clean runs, no profiler env):**
+  - Queue4 (`TOL_GS_QUEUE_MB=4`, combo pulses, clean build): storm-only average **~18.4 fps** at avg
+    ~32.6k draws/10f (heavy 33-38k draws: 15.9-18.8 fps, backend 73-82%).
+  - Default queue16 (combo pulses, `TOL_SMALL_GPU_PALETTE=1`): storm-only average **~22.7 fps** at avg
+    ~29.1k draws/10f (heavy 33-38k: 19.4-22.2 fps, backend 86-96%; 26-29k: 22-26 fps). Still short of 30 fps.
+  - `TOL_SMALL_GPU_PALETTE=1` routes small indexed textures through GPU palette path: title resolves dropped
+    4200 -> 42/10f but title heavy animation slowed 10.5 -> 8 fps; storm effect mixed/unproven; default stays
+    off (env toggle exists).
+- **Current storm worker cost model (still ~44 ms/frame heavy, ~20% idle with queue4, less with queue16):**
+  earlier breakdown remains: flush ~19 ms (passBegin 3.5, pipeline 1.3, sampler .7, drawSubmit 2.2,
+  loopExpand 1.6, loopDate .7, prepCopies 3.3 incl syncRecord 2.2, chunkSetup 1.8, chunkVerts 1.3,
+  submitCmd 1.1, uploads .5), bulkRun ~8 ms, submit ~8.5 ms, uploadImage ~4.9 ms, misc ~2 ms.
+  Guest pure work is ~33 ms/frame in storm, so both threads must be cut to reach 30 fps.
+- **Copy/pass-break diagnostics during storm** (`cap44_err.txt`, `TOL_STATS_CLASSES=1` + `TOL_TRACE_COPYPAIRS=1`,
+  per 10-frame interval at ~22.5k draws): passes ~12.35k (target breaks 4100, expand 2240, date 1007,
+  snapshot 10, remaining ~4.8k are sync-induced pass breaks) for 22.5k draws. Copy stats:
+  total ~4110 copy calls / 4980 pages per 10f (~411 copy calls/frame), 450 distinct surface pairs. Top pairs:
+  `336->336` 720p/405c (the two overlapping views at base 336: 256x448 fbw4 and 512x512 fbw8),
+  `0->508` 560p/110c, `336->364` 150p/80c, `364->336` 80p/45c, `372->336` 80p/80c, `364->372` 70p/70c,
+  then ~450 tail pairs ~10p/10c each (small tile views sharing pages with the big 336 atlas).
+  Each sync batch ends the render pass, records a copy pass, and starts a new render pass: ~480 extra
+  render passes/frame + ~411 SDL copy calls/frame. This ping-pong is the main structural cost; eliminating
+  it needs page-mapped direct sampling from the owner surface (generalize the indexed-target page mapping
+  in `gs_draw.frag` to normal target sampling when a batch's sampled pages are owned by one surface), shared
+  per-page texture storage, or an own Vulkan backend.
+- **Source changes built green this continuation:**
+  - `application.cpp`: default GS worker queue 4 -> 16 MiB (`TOL_GS_QUEUE_MB` override) for producer/worker overlap.
+  - `gs_threaded_backend.cpp`: aligned staging/coalescing thresholds (`kStageCommands=16`, 200 us coalesce wait,
+    250 us idle wait, cameFromIdle immediate process); removed unconditional worker idle/proc/produce/observe
+    chrono+atomic timing updates (atomics still defined for old report print, print now zeros).
+  - `sdlgpu_backend.cpp`: `ProfTimer` made no-op; removed per-primitive rdtsc `TOL_BULKPROF` timers from
+    `submitFastRun`; removed `passByBase` scan per render pass; `sameStateAs` compares color/pipeline/texture
+    before large deferred/uniform fields; conservative per-run tap rectangle replaces per-primitive
+    `samplesFitSurface` in `submitFastRun` (over-approx safe); direct CT32 block formula in `notePending`;
+    `TOL_SMALL_GPU_PALETTE` env toggle in `gpuPaletteEligible`.
+  - `sdlgpu_targets.cpp`: `syncNow()` zeroed (removed 3-5 `steady_clock::now()` calls per page sync); direct
+    CT32 block formula in `patchHostWrite::patchRect`.
+  - `sdlgpu_textures.cpp/.h`: 64-slot direct-mapped key->Entry cache for `acquire` and `tryDeferredIndex8`
+    (cleared on reset); skip `buildPalette`/hash on texel-only updates; `TOL_PROF_TEX` env check hoisted static.
+- **Temporary instrumentation still present (must be removed before final delivery):** `ProfTimer` no-op +
+  `ProfIdx`/`profNanos`/`kProf*`/prints/reportStats blocks; `dbg*` counters/vectors/DBG prints; `TOL_TRACE_ODD`,
+  `TOL_TRACE_10752`, `TOL_TRACE_PATCHX`, `TOL_STATS_CLASSES`, `TOL_PROF2` print code; `gSync*` counters,
+  `gCopyPairs`/`TOL_TRACE_COPYPAIRS`, `debugDumpSurfaces`; `TexProf`/`reportProf` in `update()`; worker/guest
+  timing atomics (`g_tolGs*`) and `TOL_PROF_GUEST` probes; `TOL_SMALL_GPU_PALETTE` toggle if not kept.
+  Build is green (`ninja` no work to do).
+- **Next steps:** (1) get reliable queue16 storm measurement without `TOL_SMALL_GPU_PALETTE` and quantify
+  Outcome B frequency by queue size; (2) implement copy-free page-mapped sampling or at least reduce sync
+  pass breaks (~480/frame) and expand/date breaks; (3) target worker 44 -> <=31 ms/frame and guest <=32 ms
+  (bulkRun, submit paths, patchHostWrite, pass/expand costs); (4) remove all remaining temp instrumentation,
+  re-verify title/menu/dialogue/storm deck/cutscene visuals, and update `PS2_PROJECT_STATE.md` +
+  `console/STATE.md`. Temp harness files remain in `<temp>` (`capture_attract.py`, `combo_pulse_pad.txt`,
+  `cap29..44_err.txt`, `logs/s269..s270`).
+
+---
+
+## Session 234 (2026-12-31) - rendering correctness restored (deck / portraits / dialogue / title)
+
+- **Root causes fixed (build green, verified in-game):**
+  1. **Lazy shared-page ownership dropped target content.** `m_lazyPagesAvailable` defaulted to on in
+     session 233, so alias views skipped the legacy import/upload path while the new sync did not cover all
+     consumers. Storm deck geometry vanished and the title/dialogue layers were stale. Lazy ownership is now
+     opt-in via `TOL_LAZY_PAGES`; the verified whole-view import/upload path is the default.
+  2. **Direct indexed-from-target sampling was re-enabled in session 233.** It is the corruption path removed
+     in session 229 (block/vertical-bar and alpha/palette corruption). The backend now always emits the
+     deferred expand-indexed8 batch path for target-sourced T8 textures; no direct target sampling.
+  3. **`tryDeferredIndex8` fell back to any CT32 view covering the texture pages** even when it owned none of
+     their content and lazy sync was off. That uninitialized view was sampled as the effect texture (the
+     persistent white triangle on the deck). The fallback is now allowed only when the lazy-page path is
+     enabled and the view is lazy-sync capable; otherwise the CPU/local-memory expansion is used.
+  4. **PSMT8/PSMT4 row readers used a zero page stride for TBW=1** (`(1*64)/128 == 0`), making 1024x1024
+     TBW=1 T8 textures repeat rows 64 lines apart; the GPU index8 shader and `GSPSMT8/4::addrPSMT*` clamp the
+     stride to 1. `gsReadRowP8` / `gsReadRowP4` now use `max(..., 1)`.
+- **Verification:** `logs/s342_final2.*.bmp` (title water, New Game menu, storm deck with lamp/deck details,
+  Senel and Shirley portraits, dialogue box and text) matches the emulator reference screenshots.
+  Build command: `ninja -C build/tol2 -j 12 tol` (green). Diagnostic toggles added during this session were
+  removed; temp harness `cap_timed.py` remains in `<temp>`.
+- **Follow-up:** update `console/STATE.md` if needed; lazy page ownership (`TOL_LAZY_PAGES=1`) still needs the
+  per-page sync coverage fix before it can be made default; known intermittent black-loading (Outcome B)
+  is unchanged.
+
+---
+
+## Session 235 (2027-01-01) - persistent storm-deck oval fixed; lazy shared-page ownership restored
+
+- **Root cause (uncommitted regression, not in git history):** session 234 made lazy shared-page ownership
+  opt-in (`TOL_LAZY_PAGES`) and defaulted to the legacy whole-view import path. Overlapping 64x32 `fbw=10`
+  tile views (pages 283/284) then imported stale page versions back into the main `base224 fbw8` view every
+  frame, producing the pale blue oval on the storm deck rug. The legacy path itself is the oval source, not
+  z-order or sampler state.
+- **Textures fix:** `tryDeferredIndex8` added in the performance work cached `m_lastDeferredEntry` separately
+  from `m_lastDeferredKey`; when a new key was resolved but returned `Ineligible`, the stale entry pointer
+  could be reused for the next key, sampling the wrong deferred target texture and causing the large missing
+  chunks in lazy mode. Removed the inconsistent `m_lastDeferredEntry` cache, restored the original
+  `found == end` cache-full guard, kept the key-slot cache, and restored the `samplingView` fallback for
+  lazy mode. In `GsTargetCache::reset`, restored `m_lazyPagesAvailable = true` (shared per-page ownership is
+  the default again; legacy import remains the fallback for non-capable views).
+- **Cleanup:** removed the temporary oval diagnostics/toggles from `sdlgpu_backend.cpp` / `sdlgpu_targets.cpp`
+  (`pointDump`/`TOL_POINT_DUMP`, `traceTileDraw`/`TOL_TRACE_TILE`, `TOL_IMPORT_TRACE`, oval ring/detector/
+  sync dumps, `TOL_SKIP_OVAL_CLASS`, capture oval dumps, `gOval*`/`gSync*`/`gCopyPairs`).
+- **Verification:** `logs/s425_g7_a1.*.bmp` (title water, New Game menu, storm deck, Senel/Shirley
+  portraits, dialogue; 17 shots) shows no oval and no missing chunks; `build/tol2/src/runtime/tol.exe`
+  rebuilt clean (`ninja -C build/tol2 -j 12 tol`) and launches. Git HEAD remains `fba483f` (Dec 25); fix is
+  in the working tree. Intermittent Outcome B black-loading restart remains unrelated.
+
+

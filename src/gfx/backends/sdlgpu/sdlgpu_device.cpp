@@ -17,6 +17,7 @@
 #include "gs_reinterpret.vert.msl.h"
 #endif
 #include "runtime/gs/ps2_gs_psmct32.h"
+#include "runtime/gs/ps2_gs_psmt4.h"
 #include "runtime/gs/ps2_gs_psmt8.h"
 
 #include <algorithm>
@@ -223,7 +224,7 @@ bool SdlGpuDevice::create(std::string &error) {
     fragmentInfo.entrypoint = "main";
     fragmentInfo.format = SDL_GPU_SHADERFORMAT_SPIRV;
     fragmentInfo.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    fragmentInfo.num_samplers = 2u;
+    fragmentInfo.num_samplers = 4u;
     fragmentInfo.num_uniform_buffers = 1u;
 #ifdef TOL_GFX_HAS_MSL
     if (metal) {
@@ -236,7 +237,7 @@ bool SdlGpuDevice::create(std::string &error) {
             fragmentInfo.code = reinterpret_cast<const uint8_t *>(kGsDrawFetchSpirvMsl);
             fragmentInfo.code_size = sizeof(kGsDrawFetchSpirvMsl);
             m_framebufferFetch = true;
-            fragmentInfo.num_samplers = 1u;
+            fragmentInfo.num_samplers = 3u;
         }
 #endif
     }
@@ -652,6 +653,32 @@ bool SdlGpuDevice::createIndex8(std::string &error) {
     info.target_info.color_target_descriptions = &colorTarget;
     info.target_info.num_color_targets = 1u;
     m_index8Pipeline = SDL_CreateGPUGraphicsPipeline(m_device, &info);
+    // Raw index output into an R8 image needs an R8_UNORM colour target. Not
+    // every backend allows that; when creation fails the caller keeps the CPU
+    // index path for target-owned pages.
+    SDL_GPUColorTargetDescription rawTarget{};
+    rawTarget.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+    SDL_GPUGraphicsPipelineCreateInfo rawInfo = info;
+    rawInfo.target_info.color_target_descriptions = &rawTarget;
+    m_index8RawPipeline = SDL_CreateGPUGraphicsPipeline(m_device, &rawInfo);
+    if (m_index8RawPipeline != nullptr) {
+        SDL_GPUTextureCreateInfo probe{};
+        probe.type = SDL_GPU_TEXTURETYPE_2D;
+        probe.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+        probe.width = 64u;
+        probe.height = 64u;
+        probe.layer_count_or_depth = 1u;
+        probe.num_levels = 1u;
+        probe.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        probe.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        SDL_GPUTexture *probeTexture = SDL_CreateGPUTexture(m_device, &probe);
+        if (probeTexture == nullptr) {
+            SDL_ReleaseGPUGraphicsPipeline(m_device, m_index8RawPipeline);
+            m_index8RawPipeline = nullptr;
+        } else {
+            SDL_ReleaseGPUTexture(m_device, probeTexture);
+        }
+    }
     SDL_ReleaseGPUShader(m_device, fragment);
     SDL_ReleaseGPUShader(m_device, vertex);
     // Failing part-way leaves nothing behind, so the next texture tries again.
@@ -674,11 +701,11 @@ bool SdlGpuDevice::createIndex8(std::string &error) {
     texture.height = 1u;
     m_index8Palette = SDL_CreateGPUTexture(m_device, &texture);
     texture.width = 128u;
-    texture.height = 64u;
+    texture.height = 192u;
     m_index8Placement = SDL_CreateGPUTexture(m_device, &texture);
     SDL_GPUTransferBufferCreateInfo buffer{};
     buffer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    buffer.size = 128u * 64u * 4u;
+    buffer.size = 128u * 192u * 4u;
     m_index8Upload = SDL_CreateGPUTransferBuffer(m_device, &buffer);
     if (!m_index8Palette || !m_index8Placement || !m_index8Upload)
         return fail("SDL_CreateGPU*(index8 resources)");
@@ -702,6 +729,19 @@ bool SdlGpuDevice::createIndex8(std::string &error) {
             out[3] = 0u;
         }
     }
+    // Rows 64..191: PSMT4 placement (128x128 texels per page, nibble order).
+    for (uint32_t y = 0u; y < 128u; ++y) {
+        for (uint32_t x = 0u; x < 128u; ++x) {
+            const uint32_t nibble = GSPSMT4::addrPSMT4(0u, 2u, x, y);
+            const uint32_t byteOffset = nibble >> 1u;
+            const uint16_t pixel = wordPixel[byteOffset >> 2u];
+            uint8_t *out = mapped + ((64u + y) * 128u + x) * 4u;
+            out[0] = static_cast<uint8_t>(pixel & 0xffu);
+            out[1] = static_cast<uint8_t>(pixel >> 8u);
+            out[2] = static_cast<uint8_t>(byteOffset & 3u);
+            out[3] = static_cast<uint8_t>(nibble & 1u);
+        }
+    }
     SDL_UnmapGPUTransferBuffer(m_device, m_index8Upload);
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(m_device);
     if (!commands)
@@ -711,11 +751,11 @@ bool SdlGpuDevice::createIndex8(std::string &error) {
         SDL_CancelGPUCommandBuffer(commands);
         return fail("SDL_BeginGPUCopyPass(index8 placement)");
     }
-    const SDL_GPUTextureTransferInfo from{m_index8Upload, 0u, 128u, 64u};
+    const SDL_GPUTextureTransferInfo from{m_index8Upload, 0u, 128u, 192u};
     SDL_GPUTextureRegion to{};
     to.texture = m_index8Placement;
     to.w = 128u;
-    to.h = 64u;
+    to.h = 192u;
     to.d = 1u;
     SDL_UploadToGPUTexture(copy, &from, &to, false);
     SDL_EndGPUCopyPass(copy);
@@ -727,6 +767,8 @@ bool SdlGpuDevice::createIndex8(std::string &error) {
 void SdlGpuDevice::releaseIndex8() {
     if (m_index8Pipeline)
         SDL_ReleaseGPUGraphicsPipeline(m_device, m_index8Pipeline);
+    if (m_index8RawPipeline)
+        SDL_ReleaseGPUGraphicsPipeline(m_device, m_index8RawPipeline);
     if (m_index8Palette)
         SDL_ReleaseGPUTexture(m_device, m_index8Palette);
     if (m_index8Placement)
@@ -734,14 +776,63 @@ void SdlGpuDevice::releaseIndex8() {
     if (m_index8Upload)
         SDL_ReleaseGPUTransferBuffer(m_device, m_index8Upload);
     m_index8Pipeline = nullptr;
+    m_index8RawPipeline = nullptr;
     m_index8Palette = m_index8Placement = nullptr;
     m_index8Upload = nullptr;
+}
+
+SDL_GPUTexture *SdlGpuDevice::index8Placement(std::string &error) {
+    if (!m_index8Pipeline && !m_index8Placement && !createIndex8(error))
+        return nullptr;
+    return m_index8Placement;
+}
+
+bool SdlGpuDevice::index8RawIndexSupported() {
+    std::string error;
+    if (!m_index8Pipeline && !m_index8Placement && !createIndex8(error))
+        return false;
+    return m_index8RawPipeline != nullptr;
+}
+
+bool SdlGpuDevice::recordExpandIndexedRaw(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target,
+                                          SDL_GPUTexture *destination, uint32_t width,
+                                          uint32_t height, const SDL_Rect &region,
+                                          const std::array<uint32_t, 4> &pages,
+                                          std::string &error) {
+    if (!m_index8RawPipeline && !m_index8Pipeline && !createIndex8(error))
+        return false;
+    if (m_index8RawPipeline == nullptr) {
+        error = "raw index render target is not supported";
+        return false;
+    }
+    const bool whole = region.x == 0 && region.y == 0 && uint32_t(region.w) >= width &&
+                       uint32_t(region.h) >= height;
+    SDL_GPUColorTargetInfo colorTarget{};
+    colorTarget.texture = destination;
+    colorTarget.load_op = whole ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
+    colorTarget.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &colorTarget, 1u, nullptr);
+    if (!pass) {
+        error = std::string("SDL_BeginGPURenderPass(index8 raw): ") + SDL_GetError();
+        return false;
+    }
+    SDL_BindGPUGraphicsPipeline(pass, m_index8RawPipeline);
+    const SDL_GPUViewport viewport{0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f};
+    SDL_SetGPUViewport(pass, &viewport);
+    SDL_SetGPUScissor(pass, &region);
+    const SDL_GPUTextureSamplerBinding bindings[3] = {
+        {target, m_sampler}, {m_index8Palette, m_sampler}, {m_index8Placement, m_sampler}};
+    SDL_BindGPUFragmentSamplers(pass, 0u, bindings, 3u);
+    SDL_PushGPUFragmentUniformData(commands, 0u, pages.data(), sizeof(uint32_t) * pages.size());
+    SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
+    SDL_EndGPURenderPass(pass);
+    return true;
 }
 
 bool SdlGpuDevice::expandIndexed8(SDL_GPUTexture *target, const uint32_t *palette,
                                   SDL_GPUTexture *destination, uint32_t width, uint32_t height,
                                   const SDL_Rect &region, const std::array<uint32_t, 4> &pages,
-                                  std::string &error) {
+                                  std::string &error, SDL_GPUCommandBuffer *external) {
     if (!m_index8Pipeline && !createIndex8(error))
         return false;
 
@@ -754,15 +845,19 @@ bool SdlGpuDevice::expandIndexed8(SDL_GPUTexture *target, const uint32_t *palett
     std::memcpy(mapped, palette, 256u * 4u);
     SDL_UnmapGPUTransferBuffer(m_device, m_index8Upload);
 
-    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(m_device);
-    if (!commands) {
-        error = std::string("SDL_AcquireGPUCommandBuffer(index8): ") + SDL_GetError();
-        return false;
+    SDL_GPUCommandBuffer *commands = external;
+    const bool ownsCommands = commands == nullptr;
+    if (ownsCommands) {
+        commands = SDL_AcquireGPUCommandBuffer(m_device);
+        if (!commands) {
+            error = std::string("SDL_AcquireGPUCommandBuffer(index8): ") + SDL_GetError();
+            return false;
+        }
     }
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
     if (!copy) {
         error = std::string("SDL_BeginGPUCopyPass(index8 palette): ") + SDL_GetError();
-        SDL_CancelGPUCommandBuffer(commands);
+        if (ownsCommands) SDL_CancelGPUCommandBuffer(commands);
         return false;
     }
     const SDL_GPUTextureTransferInfo from{m_index8Upload, 0u, 256u, 1u};
@@ -774,7 +869,26 @@ bool SdlGpuDevice::expandIndexed8(SDL_GPUTexture *target, const uint32_t *palett
     SDL_UploadToGPUTexture(copy, &from, &to, true);
     SDL_EndGPUCopyPass(copy);
 
-    const bool whole = region.x == 0 && region.y == 0 && uint32_t(region.w) >= width && uint32_t(region.h) >= height;
+    if (!recordExpandIndexed8(commands, target, m_index8Palette, destination, width, height,
+                              region, pages, error)) {
+        if (ownsCommands) SDL_CancelGPUCommandBuffer(commands);
+        return false;
+    }
+    if (ownsCommands && !SDL_SubmitGPUCommandBuffer(commands)) {
+        error = std::string("SDL_SubmitGPUCommandBuffer(index8): ") + SDL_GetError();
+        return false;
+    }
+    return true;
+}
+
+bool SdlGpuDevice::recordExpandIndexed8(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target,
+                                        SDL_GPUTexture *palette, SDL_GPUTexture *destination,
+                                        uint32_t width, uint32_t height, const SDL_Rect &region,
+                                        const std::array<uint32_t, 4> &pages, std::string &error) {
+    if (!m_index8Pipeline && !createIndex8(error))
+        return false;
+    const bool whole = region.x == 0 && region.y == 0 && uint32_t(region.w) >= width &&
+                       uint32_t(region.h) >= height;
     SDL_GPUColorTargetInfo colorTarget{};
     colorTarget.texture = destination;
     colorTarget.load_op = whole ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
@@ -782,7 +896,6 @@ bool SdlGpuDevice::expandIndexed8(SDL_GPUTexture *target, const uint32_t *palett
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &colorTarget, 1u, nullptr);
     if (!pass) {
         error = std::string("SDL_BeginGPURenderPass(index8): ") + SDL_GetError();
-        SDL_CancelGPUCommandBuffer(commands);
         return false;
     }
     SDL_BindGPUGraphicsPipeline(pass, m_index8Pipeline);
@@ -790,15 +903,42 @@ bool SdlGpuDevice::expandIndexed8(SDL_GPUTexture *target, const uint32_t *palett
     SDL_SetGPUViewport(pass, &viewport);
     SDL_SetGPUScissor(pass, &region);
     const SDL_GPUTextureSamplerBinding bindings[3] = {
-        {target, m_sampler}, {m_index8Palette, m_sampler}, {m_index8Placement, m_sampler}};
+        {target, m_sampler}, {palette, m_sampler}, {m_index8Placement, m_sampler}};
     SDL_BindGPUFragmentSamplers(pass, 0u, bindings, 3u);
     SDL_PushGPUFragmentUniformData(commands, 0u, pages.data(), sizeof(uint32_t) * pages.size());
     SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
     SDL_EndGPURenderPass(pass);
-    if (!SDL_SubmitGPUCommandBuffer(commands)) {
-        error = std::string("SDL_SubmitGPUCommandBuffer(index8): ") + SDL_GetError();
+    return true;
+}
+
+bool SdlGpuDevice::recordExpandIndexedFromIndices(
+    SDL_GPUCommandBuffer *commands, SDL_GPUTexture *indices, SDL_GPUTexture *palette,
+    SDL_GPUTexture *destination, uint32_t width, uint32_t height, const SDL_Rect &region,
+    std::string &error) {
+    if (!m_index8Pipeline && !createIndex8(error))
+        return false;
+    const bool whole = region.x == 0 && region.y == 0 && uint32_t(region.w) >= width &&
+                       uint32_t(region.h) >= height;
+    SDL_GPUColorTargetInfo colorTarget{};
+    colorTarget.texture = destination;
+    colorTarget.load_op = whole ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
+    colorTarget.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &colorTarget, 1u, nullptr);
+    if (!pass) {
+        error = std::string("SDL_BeginGPURenderPass(index8 indices): ") + SDL_GetError();
         return false;
     }
+    SDL_BindGPUGraphicsPipeline(pass, m_index8Pipeline);
+    const SDL_GPUViewport viewport{0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f};
+    SDL_SetGPUViewport(pass, &viewport);
+    SDL_SetGPUScissor(pass, &region);
+    const SDL_GPUTextureSamplerBinding bindings[3] = {
+        {indices, m_sampler}, {palette, m_sampler}, {m_index8Placement, m_sampler}};
+    SDL_BindGPUFragmentSamplers(pass, 0u, bindings, 3u);
+    const uint32_t params[4] = {0u, 0u, 0u, 0x80000000u};
+    SDL_PushGPUFragmentUniformData(commands, 0u, params, sizeof(params));
+    SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
+    SDL_EndGPURenderPass(pass);
     return true;
 }
 

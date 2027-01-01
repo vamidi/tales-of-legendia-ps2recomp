@@ -5,6 +5,7 @@
 #include "gfx/backends/sdlgpu/sdlgpu_device.h"
 #include "gfx/backends/sdlgpu/sdlgpu_targets.h"
 #include "runtime/gs/ps2_gs_memory.h"
+#include "runtime/gs/ps2_gs_psmct32.h"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,10 @@
 namespace tol::gfx {
 
 namespace {
+bool traceTexUpd() {
+    static const bool on = tol::env::present("TOL_TRACE_TEXUPD");
+    return on;
+}
 
 // Beyond this the cache is cleared wholesale rather than evicting cleverly.
 // A GS scene addresses far fewer distinct textures than this; the cap exists
@@ -206,14 +211,33 @@ GsTextureCache::~GsTextureCache() {
 }
 
 void GsTextureCache::reset() {
+    m_pendingUploads.clear();
     if (m_device.valid()) {
         for (auto &[key, entry] : m_entries) {
             (void)key;
             if (entry.texture)
                 SDL_ReleaseGPUTexture(m_device.handle(), entry.texture);
+            if (entry.indices)
+                SDL_ReleaseGPUTexture(m_device.handle(), entry.indices);
+            if (entry.paletteTexture)
+                SDL_ReleaseGPUTexture(m_device.handle(), entry.paletteTexture);
         }
     }
     m_entries.clear();
+    m_deferredEntries.clear();
+    for (auto &list : m_texelByPage)
+        list.clear();
+    for (auto &list : m_clutByPage)
+        list.clear();
+    for (auto &list : m_deferredTexelByPage)
+        list.clear();
+    for (auto &list : m_deferredClutByPage)
+        list.clear();
+    m_pendingExpansions.clear();
+    m_pendingIndexExpansions.clear();
+    m_lastDeferredValid = false;
+    for (auto &slot : m_keyCache)
+        slot = {};
     m_paletteUploadCount = 0u;
     releaseUploadPool();
 }
@@ -264,13 +288,45 @@ void GsTextureCache::noteImageUpload(const GSTransferCommand &command, const uin
     }
 }
 
+void GsTextureCache::indexEntry(Entry &entry) {
+    entry.texelPages.forEachSet(
+        [&](uint32_t page) { m_texelByPage[page].push_back(&entry); });
+    entry.clutPages.forEachSet(
+        [&](uint32_t page) { m_clutByPage[page].push_back(&entry); });
+}
+
 void GsTextureCache::invalidate(const GsPageSet &pages, InvalidationSource source) {
-    (void)source;
+    if (m_lastDeferredValid && (pages & m_lastDeferredClutPages).any())
+        m_lastDeferredValid = false;
     // Mapping pages to texels belongs at consumption, not at each of the
     // movie's 896 tiny writes. Bitsets merge those writes without a page walk.
     static const bool sTraceInval = tol::env::present("TOL_TRACE_TEXINVAL");
+    if (pages.none())
+        return;
+    if (pages.count() <= 32u) {
+        // Touch only entries whose pages were written.
+        pages.forEachSet([&](uint32_t page) {
+            for (Entry *entry : m_texelByPage[page])
+                entry->dirtyPages.set(page);
+            for (Entry *entry : m_clutByPage[page])
+                entry->clutDirty = true;
+        });
+        if (sTraceInval) {
+            static uint32_t sClutHits = 0u;
+            uint32_t hits = 0u;
+            pages.forEachSet([&](uint32_t page) {
+                hits += static_cast<uint32_t>(m_clutByPage[page].size());
+            });
+            if (hits != 0u) {
+                sClutHits += hits;
+                if (sClutHits <= 120u || (sClutHits % 200u) == 0u)
+                    std::fprintf(stderr, "[texinval] clut hit #%u pages=%u\n", sClutHits,
+                                 static_cast<unsigned>(pages.count()));
+            }
+        }
+        return;
+    }
     for (auto &[key, entry] : m_entries) {
-        (void)key;
         entry.dirtyPages |= entry.texelPages & pages;
         const bool clutHit = (entry.clutPages & pages).any();
         entry.clutDirty = entry.clutDirty || clutHit;
@@ -281,6 +337,39 @@ void GsTextureCache::invalidate(const GsPageSet &pages, InvalidationSource sourc
                              sClutHits, key.tbp0, key.psm, key.cbp,
                              static_cast<unsigned>(pages.count()));
         }
+    }
+}
+
+void GsTextureCache::invalidateDeferredDraw(const GsPageSet &pages) {
+    pages.forEachSet([&](uint32_t page) {
+        for (Entry *entry : m_deferredTexelByPage[page])
+            entry->dirtyPages.set(page);
+        for (Entry *entry : m_deferredClutByPage[page])
+            entry->clutDirty = true;
+    });
+}
+
+void GsTextureCache::invalidateCachedDraw(const GsPageSet &pages) {
+    if (pages.none())
+        return;
+    if (pages.count() <= 32u) {
+        pages.forEachSet([&](uint32_t page) {
+            for (Entry *entry : m_texelByPage[page])
+                if (!entry->deferred)
+                    entry->dirtyPages.set(page);
+            for (Entry *entry : m_clutByPage[page])
+                if (!entry->deferred)
+                    entry->clutDirty = true;
+        });
+        return;
+    }
+    for (auto &[key, entry] : m_entries) {
+        (void)key;
+        if (entry.deferred)
+            continue;
+        entry.dirtyPages |= entry.texelPages & pages;
+        if ((entry.clutPages & pages).any())
+            entry.clutDirty = true;
     }
 }
 
@@ -323,6 +412,182 @@ GsPageSet GsTextureCache::sourcePagesFor(const GSDrawState &state) const {
     return m_lastSourcePages;
 }
 
+GsPageSet GsTextureCache::clutPagesFor(const GSDrawState &state) const {
+    GsPageSet pages;
+    markClutPages(keyFor(state), pages);
+    return pages;
+}
+
+bool GsTextureCache::textureTouchesPages(SDL_GPUTexture *texture, const GsPageSet &pages) const {
+    if (texture == nullptr || pages.none())
+        return false;
+    for (const auto &[key, entry] : m_entries) {
+        (void)key;
+        if (entry.texture == texture)
+            return (entry.pages & pages).any();
+    }
+    return false;
+}
+
+bool GsTextureCache::sourceTouchesPending(const GSDrawState &state, const GsPageSet &pendingPages,
+                                          const uint64_t *pendingBlockBits, bool precise) const {
+    const GsTextureKey key = keyFor(state);
+    GsPageSet texelPages;
+    markTexelPages(key, texelPages);
+    // Texels are read through their own format; keep the page check conservative.
+    if ((texelPages & pendingPages).any())
+        return true;
+    if (!gsIsIndexedPsm(key.psm))
+        return false;
+    GsPageSet clutPages;
+    markClutPages(key, clutPages);
+    if ((clutPages & pendingPages).none())
+        return false;
+    if (!precise || (key.cpsm & 0x3fu) != GS_PSM_CT32)
+        return true;
+    const uint32_t psm = key.psm & 0x3fu;
+    const bool fourBit = psm == GS_PSM_T4 || psm == GS_PSM_T4HL || psm == GS_PSM_T4HH;
+    const uint32_t rows = fourBit ? 1u : 16u;
+    const uint32_t originU = (key.texclut >> 8u) & 0xffu;
+    const uint32_t originV = (key.texclut >> 16u) & 0xffffu;
+    const uint32_t bw = std::max<uint32_t>(key.texclut & 0xffu, 1u);
+    const uint32_t bx0 = originU >> 3u, bx1 = (originU + 15u) >> 3u;
+    const uint32_t by0 = originV >> 3u, by1 = (originV + rows - 1u) >> 3u;
+    for (uint32_t by = by0; by <= by1; ++by) {
+        for (uint32_t bx = bx0; bx <= bx1; ++bx) {
+            const uint32_t block = GSPSMCT32::addrPSMCT32(key.cbp, bw, bx * 8u, by * 8u) >> 8u;
+            if (block < 16384u && (pendingBlockBits[block >> 6u] & (uint64_t{1} << (block & 63u))) != 0u)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool GsTextureCache::gpuPaletteEligible(const GsTextureKey &key) {
+    if (!gsIsIndexedPsm(key.psm))
+        return false;
+    // Small textures (the title's 16x16 palette sprites) are cheaper to remap
+    // on the CPU and batch into the shared upload. The big atlas textures are
+    // the ones whose whole-surface palette rewrite dominates a frame.
+    static const bool sSmallGpuPalette = tol::env::present("TOL_SMALL_GPU_PALETTE");
+    static const bool sNoGpuPalette = tol::env::present("TOL_NO_GPU_PALETTE");
+    return !sNoGpuPalette &&
+           (sSmallGpuPalette ||
+            static_cast<uint64_t>(key.width) * key.height >= 65536u);
+}
+
+bool GsTextureCache::ensurePaletteTexture(Entry &entry, std::string &error) {
+    if (entry.paletteTexture)
+        return true;
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.width = 256u;
+    info.height = 1u;
+    info.layer_count_or_depth = 1u;
+    info.num_levels = 1u;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    entry.paletteTexture = SDL_CreateGPUTexture(m_device.handle(), &info);
+    if (!entry.paletteTexture) {
+        error = std::string("SDL_CreateGPUTexture(indexed palette): ") + SDL_GetError();
+        return false;
+    }
+    return true;
+}
+
+void GsTextureCache::queuePaletteUpload(Entry &entry, const uint32_t *palette) {
+    constexpr size_t kPaletteBytes = 256u * sizeof(uint32_t);
+    PendingUpload pending;
+    pending.texture = entry.paletteTexture;
+    pending.region = {0u, 0u, 256u, 1u};
+    pending.pixels.resize(kPaletteBytes);
+    std::memcpy(pending.pixels.data(), palette, kPaletteBytes);
+    for (PendingUpload &existing : m_pendingUploads) {
+        if (existing.texture == pending.texture && existing.region.x0 == 0u &&
+            existing.region.y0 == 0u && existing.region.x1 == 256u && existing.region.y1 == 1u) {
+            existing.pixels = std::move(pending.pixels);
+            return;
+        }
+    }
+    m_pendingUploads.push_back(std::move(pending));
+}
+
+bool GsTextureCache::uploadIndices(const GsTextureKey &key, Entry &entry, const GsRegion &region,
+                                   std::string &error) {
+    if (!gpuPaletteEligible(key) || region.empty())
+        return true;
+    SDL_GPUDevice *device = m_device.handle();
+    const bool fresh = entry.indices == nullptr;
+    if (fresh) {
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+        info.width = key.width;
+        info.height = key.height;
+        info.layer_count_or_depth = 1u;
+        info.num_levels = 1u;
+        info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        const bool rawSupported = m_device.index8RawIndexSupported();
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        if (rawSupported)
+            info.usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        entry.indices = SDL_CreateGPUTexture(device, &info);
+        entry.indicesRenderable = rawSupported && entry.indices != nullptr;
+        if (!entry.indices && rawSupported) {
+            info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+            entry.indices = SDL_CreateGPUTexture(device, &info);
+            entry.indicesRenderable = false;
+        }
+        if (!entry.indices) {
+            error = std::string("SDL_CreateGPUTexture(texture indices): ") + SDL_GetError();
+            return false;
+        }
+    }
+
+    const uint32_t width = region.width();
+    const uint32_t height = region.height();
+    PendingUpload pending;
+    pending.texture = entry.indices;
+    pending.region = region;
+    pending.pixels.resize(static_cast<size_t>(width) * height);
+    const uint32_t psm = key.psm & 0x3fu;
+    for (uint32_t y = region.y0; y < region.y1; ++y) {
+        uint8_t *row = pending.pixels.data() + static_cast<size_t>(y - region.y0) * width;
+        switch (psm) {
+        case GS_PSM_T8:
+            gsReadRowP8(m_vram.data(), key.tbp0, key.tbw, region.x0, y, width, row);
+            break;
+        case GS_PSM_T8H:
+        case GS_PSM_T4HL:
+        case GS_PSM_T4HH: {
+            m_rawRow.resize(static_cast<size_t>(width) * 4u);
+            auto *words = reinterpret_cast<uint32_t *>(m_rawRow.data());
+            gsReadRowCT32(m_vram.data(), key.tbp0, key.tbw, region.x0, y, width,
+                          reinterpret_cast<uint8_t *>(words));
+            const uint32_t shift = psm == GS_PSM_T4HH ? 28u : 24u;
+            const uint32_t mask = psm == GS_PSM_T8H ? 0xffu : 0x0fu;
+            for (uint32_t x = 0u; x < width; ++x)
+                row[x] = static_cast<uint8_t>((words[x] >> shift) & mask);
+            break;
+        }
+        case GS_PSM_T4:
+            gsReadRowP4(m_vram.data(), key.tbp0, key.tbw, region.x0, y, width, row);
+            break;
+        default:
+            if (fresh) {
+                SDL_ReleaseGPUTexture(device, entry.indices);
+                entry.indices = nullptr;
+            }
+            return true;
+        }
+    }
+    m_pendingUploads.push_back(std::move(pending));
+    const bool whole = region.x0 == 0u && region.y0 == 0u && region.x1 >= key.width && region.y1 >= key.height;
+    entry.indicesValid = !fresh || whole;
+    return true;
+}
+
 GsTextureKey GsTextureCache::keyFor(const GSDrawState &state) {
     const GSTex0Reg &tex0 = state.context.tex0;
 
@@ -345,23 +610,45 @@ GsTextureKey GsTextureCache::keyFor(const GSDrawState &state) {
     return key;
 }
 
-SDL_GPUTexture *GsTextureCache::acquire(const GSDrawState &state, std::string &error) {
+SDL_GPUTexture *GsTextureCache::acquire(const GSDrawState &state, std::string &error,
+                                        DirectIndexedTexture *direct) {
     const GsTextureKey key = keyFor(state);
-
+    if (direct)
+        *direct = {};
     ++m_stats.lookups;
-    if (auto found = m_entries.find(key); found != m_entries.end()) {
+    const size_t slotIndex = GsTextureKeyHash{}(key) & (kKeyCacheSlots - 1u);
+    KeyCacheSlot &slot = m_keyCache[slotIndex];
+    Entry *foundEntry = nullptr;
+    if (slot.entry != nullptr && slot.key == key) {
+        foundEntry = slot.entry;
+    } else if (auto found = m_entries.find(key); found != m_entries.end()) {
+        foundEntry = &found->second;
+        slot.key = key;
+        slot.entry = foundEntry;
+    }
+    if (foundEntry != nullptr) {
         ++m_stats.hits;
-        if (found->second.dirtyPages.any()) {
-            found->second.dirty.merge(regionForPages(key, found->second.dirtyPages));
-            found->second.dirtyPages.reset();
+        Entry &entry = *foundEntry;
+        if (entry.dirtyPages.any()) {
+            entry.pendingTexelPages |= entry.dirtyPages;
+            const GsRegion texels = regionForPages(key, entry.dirtyPages);
+            entry.dirty.merge(texels);
+            entry.texelRegion.merge(texels);
+            entry.dirtyPages.reset();
+            entry.texelDirty = true;
         }
-        if (found->second.clutDirty) {
+        if (entry.clutDirty) {
             if (!resolveSource(key, {}, error)) return nullptr;
-            refreshClut(key, found->second);
+            refreshClut(key, entry);
         }
-        if (!found->second.dirty.empty() && !update(key, found->second, error))
+        if (!entry.dirty.empty() && !update(key, entry, error))
             return nullptr;
-        return found->second.texture;
+        if (direct && gpuPaletteEligible(key) && entry.indices && entry.indicesValid &&
+            entry.paletteTexture && entry.paletteValid) {
+            direct->indices = entry.indices;
+            direct->palette = entry.paletteTexture;
+        }
+        return entry.texture;
     }
 
     if (m_entries.size() >= kMaxEntries) {
@@ -376,8 +663,198 @@ SDL_GPUTexture *GsTextureCache::acquire(const GSDrawState &state, std::string &e
     markTexelPages(key, entry.texelPages);
     markClutPages(key, entry.clutPages);
     SDL_GPUTexture *texture = entry.texture;
-    m_entries.emplace(key, std::move(entry));
+    if (direct && gpuPaletteEligible(key) && entry.indices && entry.indicesValid &&
+        entry.paletteTexture && entry.paletteValid) {
+        direct->indices = entry.indices;
+        direct->palette = entry.paletteTexture;
+    }
+    auto inserted = m_entries.emplace(key, std::move(entry)).first;
+    indexEntry(inserted->second);
+    slot.key = key;
+    slot.entry = &inserted->second;
     return texture;
+}
+
+DeferredIndex8Status GsTextureCache::tryDeferredIndex8(const GSDrawState &state,
+                                                       const GsPageSet &pendingPages,
+                                                       bool allowPaletteUpdate,
+                                                       DeferredIndex8Info &out, std::string &error) {
+    const GsTextureKey key = keyFor(state);
+    if ((key.psm & 0x3fu) != GS_PSM_T8 || (key.tbp0 & 31u) != 0u)
+        return DeferredIndex8Status::Ineligible;
+    auto found = m_entries.find(key);
+    if (found == m_entries.end() && m_entries.size() >= kMaxEntries)
+        return DeferredIndex8Status::Ineligible;
+    Entry *foundEntry = nullptr;
+    {
+        const size_t slotIndex = GsTextureKeyHash{}(key) & (kKeyCacheSlots - 1u);
+        if (m_keyCache[slotIndex].entry != nullptr && m_keyCache[slotIndex].key == key)
+            foundEntry = m_keyCache[slotIndex].entry;
+        else if (found != m_entries.end())
+            foundEntry = &found->second;
+    }
+    GsSurface *target = nullptr;
+    GsPageSet clutPages;
+    bool clutClean = false;
+    const bool cached = foundEntry != nullptr && foundEntry->deferredTargetValid;
+    if (cached) {
+        Entry &entry = *foundEntry;
+        target = entry.deferredTarget;
+        clutPages = entry.deferredClutPages;
+        if (entry.clutDirty)
+            entry.deferredClutClean = !m_targets.ownsAny(clutPages);
+        clutClean = entry.deferredClutClean;
+    } else if (m_lastDeferredValid && key == m_lastDeferredKey) {
+        target = m_lastDeferredTarget;
+        clutPages = m_lastDeferredClutPages;
+        clutClean = m_lastDeferredClutClean;
+    } else {
+        GsPageSet texelPages;
+        markTexelPages(key, texelPages);
+        target = m_targets.nativeOwner(texelPages, true);
+        if (!target)
+            target = m_targets.samplingView(texelPages);
+        if (!target) {
+            m_lastDeferredValid = false;
+            return DeferredIndex8Status::Ineligible;
+        }
+        markClutPages(key, clutPages);
+        m_lastDeferredKey = key;
+        m_lastDeferredTarget = target;
+        m_lastDeferredClutPages = clutPages;
+        m_lastDeferredClutClean = !m_targets.ownsAny(clutPages);
+        clutClean = m_lastDeferredClutClean;
+        m_lastDeferredValid = true;
+    }
+    if (target == nullptr || !clutClean || (clutPages & pendingPages).any())
+        return DeferredIndex8Status::Ineligible;
+    if (foundEntry != nullptr && (!foundEntry->renderable || !foundEntry->texture))
+        return DeferredIndex8Status::Ineligible;
+    if (foundEntry == nullptr) {
+        Entry entry{};
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.width = key.width;
+        info.height = key.height;
+        info.layer_count_or_depth = 1u;
+        info.num_levels = 1u;
+        info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        entry.texture = SDL_CreateGPUTexture(m_device.handle(), &info);
+        if (!entry.texture) {
+            error = std::string("SDL_CreateGPUTexture(indexed from target): ") + SDL_GetError();
+            return DeferredIndex8Status::Ineligible;
+        }
+        entry.renderable = true;
+        markSourcePages(key, entry.pages);
+        markTexelPages(key, entry.texelPages);
+        markClutPages(key, entry.clutPages);
+        foundEntry = &m_entries.emplace(key, std::move(entry)).first->second;
+        indexEntry(*foundEntry);
+    }
+    {
+        const size_t slotIndex = GsTextureKeyHash{}(key) & (kKeyCacheSlots - 1u);
+        m_keyCache[slotIndex].key = key;
+        m_keyCache[slotIndex].entry = foundEntry;
+    }
+    Entry &entry = *foundEntry;
+    if (!entry.deferredTargetValid) {
+        entry.deferredTarget = target;
+        entry.deferredClutPages = clutPages;
+        entry.deferredClutClean = clutClean;
+        entry.deferredTargetValid = true;
+    }
+    if (!entry.deferred) {
+        entry.deferred = true;
+        m_deferredEntries.push_back(&entry);
+        entry.texelPages.forEachSet(
+            [&](uint32_t page) { m_deferredTexelByPage[page].push_back(&entry); });
+        entry.clutPages.forEachSet(
+            [&](uint32_t page) { m_deferredClutByPage[page].push_back(&entry); });
+    }
+    m_lastDeferredKey = key;
+    m_lastDeferredTarget = target;
+    m_lastDeferredClutPages = clutPages;
+    m_lastDeferredClutClean = clutClean;
+    m_lastDeferredValid = true;
+    const bool paletteStale = !entry.paletteValid || entry.clutDirty;
+    entry.clutDirty = false;
+    uint32_t palette[256] = {};
+    uint64_t hash = entry.paletteHash;
+    if (paletteStale) {
+        buildPalette(key);
+        const uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(m_clutRgba.size()), 256u);
+        if (count != 0u)
+            std::memcpy(palette, m_clutRgba.data(), static_cast<size_t>(count) * 4u);
+        hash = hashBytes(kHashSeed, reinterpret_cast<const uint8_t *>(palette), sizeof(palette));
+    }
+    if (!entry.paletteValid || entry.paletteHash != hash) {
+        if (!allowPaletteUpdate) {
+            out.palette = entry.paletteTexture;
+            return DeferredIndex8Status::PaletteFlush;
+        }
+        if (!ensurePaletteTexture(entry, error))
+            return DeferredIndex8Status::Ineligible;
+        queuePaletteUpload(entry, palette);
+        entry.paletteHash = hash;
+        entry.paletteValid = true;
+        entry.needsExpand = true;
+    }
+    out.texture = entry.texture;
+    out.palette = entry.paletteTexture;
+    out.source = target;
+    out.pages = {key.tbp0 >> 5u, std::max<uint32_t>(key.tbw >> 1u, 1u), target->base >> 5u,
+                 target->bufferWidth | (std::max<uint32_t>(target->scale, 1u) << 16u)};
+    out.width = key.width;
+    out.height = key.height;
+    out.key = key;
+    return DeferredIndex8Status::Ready;
+}
+
+bool GsTextureCache::deferredNeedsExpand(const GsTextureKey &key) const {
+    auto found = m_entries.find(key);
+    if (found == m_entries.end())
+        return true;
+    const Entry &entry = found->second;
+    return entry.needsExpand || entry.dirtyPages.any() || !entry.dirty.empty() ||
+           entry.clutDirty;
+}
+
+void GsTextureCache::markDeferredExpanded(const GsTextureKey &key) {
+    auto found = m_entries.find(key);
+    if (found == m_entries.end())
+        return;
+    Entry &entry = found->second;
+    entry.needsExpand = false;
+    entry.dirtyPages.reset();
+    entry.dirty.clear();
+    entry.texelRegion.clear();
+    entry.texelDirty = false;
+    entry.pendingTexelPages.reset();
+    entry.clutDirty = false;
+    entry.clutUploadPending = false;
+}
+
+void GsTextureCache::markDeferredSampled(const GsTextureKey &key) {
+    auto found = m_entries.find(key);
+    if (found == m_entries.end())
+        return;
+    Entry &entry = found->second;
+    // Entries that also own an R8 index cache keep their dirty flags so the
+    // normal update path can patch that cache before a non-deferred draw.
+    if (entry.indices)
+        return;
+    entry.dirtyPages.reset();
+    entry.dirty.clear();
+    entry.texelRegion.clear();
+    entry.texelDirty = false;
+    entry.pendingTexelPages.reset();
+    entry.clutDirty = false;
+    entry.clutUploadPending = false;
+    // The fallback RGBA texture was not expanded; if a self-target draw later
+    // needs it, it must expand first.
+    entry.needsExpand = true;
 }
 
 // Expands one texel rectangle into m_staging as tightly packed RGBA8 rows of
@@ -475,15 +952,16 @@ uint64_t GsTextureCache::expand(const GsTextureKey &key, const GsRegion &region)
         case GS_PSM_CT32:
         case GS_PSM_Z32: {
             // The raw word is the RGBA byte sequence; TEXA does not apply.
-            const auto readRow = psm == GS_PSM_Z32 ? GSMem::ReadRowZ32 : GSMem::ReadRowCT32;
-            readRow(m_vram.data(), key.tbp0, key.tbw, region.x0, y, regionWidth, row);
+            if (psm == GS_PSM_Z32)
+                GSMem::ReadRowZ32(m_vram.data(), key.tbp0, key.tbw, region.x0, y, regionWidth, row);
+            else
+                gsReadRowCT32(m_vram.data(), key.tbp0, key.tbw, region.x0, y, regionWidth, row);
             texelHash = hashBytes(texelHash, row, static_cast<size_t>(regionWidth) * 4u);
             continue;
         }
         case GS_PSM_T8: {
             uint8_t *raw = m_rawRow.data();
-            GSMem::ReadRowP8(m_vram.data(), key.tbp0, key.tbw, region.x0, y,
-                             regionWidth, raw);
+            gsReadRowP8(m_vram.data(), key.tbp0, key.tbw, region.x0, y, regionWidth, raw);
             texelHash = hashBytes(texelHash, raw, regionWidth);
             for (uint32_t x = 0u; x < regionWidth; ++x)
                 std::memcpy(row + static_cast<size_t>(x) * 4u, &m_clutRgba[raw[x]], 4u);
@@ -498,8 +976,8 @@ uint64_t GsTextureCache::expand(const GsTextureKey &key, const GsRegion &region)
             // not needed here.
             uint32_t *words = reinterpret_cast<uint32_t *>(m_rawRow.data());
             uint8_t *raw = m_idxRow.data();
-            GSMem::ReadRowCT32(m_vram.data(), key.tbp0, key.tbw, region.x0, y,
-                               regionWidth, reinterpret_cast<uint8_t *>(words));
+            gsReadRowCT32(m_vram.data(), key.tbp0, key.tbw, region.x0, y, regionWidth,
+                          reinterpret_cast<uint8_t *>(words));
             const uint32_t shift = psm == GS_PSM_T4HH ? 28u : 24u;
             const uint32_t mask = psm == GS_PSM_T8H ? 0xffu : 0x0fu;
             for (uint32_t x = 0u; x < regionWidth; ++x)
@@ -636,58 +1114,193 @@ void GsTextureCache::releaseUploadPool() {
         SDL_ReleaseGPUTransferBuffer(device, slot.buffer);
     }
     m_uploadPool.clear();
+    if (m_uploadBatch)
+        SDL_ReleaseGPUTransferBuffer(device, m_uploadBatch);
+    m_uploadBatch = nullptr;
+    m_uploadBatchCapacity = 0u;
 }
 
 bool GsTextureCache::uploadRegion(SDL_GPUTexture *texture, const GsRegion &region,
                                   std::string &error) {
+    (void)error;
+    if (region.empty() || texture == nullptr)
+        return true;
+    const size_t bytes = static_cast<size_t>(region.width()) * region.height() * 4u;
+    PendingUpload pending;
+    pending.texture = texture;
+    pending.region = region;
+    pending.pixels.assign(m_staging.data(), m_staging.data() + bytes);
+    // Coalesce repeated patches of the same texture region before the flush.
+    for (PendingUpload &existing : m_pendingUploads) {
+        if (existing.texture == texture && existing.region.x0 == region.x0 &&
+            existing.region.y0 == region.y0 && existing.region.x1 == region.x1 &&
+            existing.region.y1 == region.y1) {
+            existing.pixels = std::move(pending.pixels);
+            return true;
+        }
+    }
+    m_pendingUploads.push_back(std::move(pending));
+    return true;
+}
+
+bool GsTextureCache::recordPendingUploads(SDL_GPUCommandBuffer *commands, std::string &error) {
+    if (m_pendingUploads.empty())
+        return true;
+    if (!m_device.valid()) {
+        m_pendingUploads.clear();
+        return true;
+    }
     SDL_GPUDevice *device = m_device.handle();
-    const uint32_t width = region.width();
-    const uint32_t height = region.height();
-    const size_t bytes = static_cast<size_t>(width) * height * 4u;
-
-    SDL_GPUTransferBuffer *upload = takeUploadBuffer(bytes);
-    if (!upload) {
-        error = std::string("SDL_CreateGPUTransferBuffer(texture cache): ") + SDL_GetError();
+    static const auto align256 = [](size_t bytes) { return (bytes + 255u) & ~size_t(255u); };
+    uint64_t totalBytes = 0u;
+    for (const PendingUpload &pending : m_pendingUploads)
+        totalBytes += align256(pending.pixels.size());
+    if (totalBytes == 0u || totalBytes > 0xFFFFFFFFull) {
+        error = "texture pending upload batch is too large";
         return false;
     }
-    void *mapped = SDL_MapGPUTransferBuffer(device, upload, false);
+    if (!m_uploadBatch || m_uploadBatchCapacity < totalBytes) {
+        if (m_uploadBatch)
+            SDL_ReleaseGPUTransferBuffer(device, m_uploadBatch);
+        SDL_GPUTransferBufferCreateInfo transferInfo{};
+        transferInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        transferInfo.size = static_cast<uint32_t>(std::max<size_t>(totalBytes, 256u * 1024u));
+        m_uploadBatch = SDL_CreateGPUTransferBuffer(device, &transferInfo);
+        m_uploadBatchCapacity = m_uploadBatch ? transferInfo.size : 0u;
+        if (!m_uploadBatch) {
+            error = std::string("SDL_CreateGPUTransferBuffer(texture batch): ") + SDL_GetError();
+            return false;
+        }
+    }
+    // Cycled so a batch the GPU has not finished reading keeps its contents.
+    auto *mapped = static_cast<uint8_t *>(SDL_MapGPUTransferBuffer(device, m_uploadBatch, true));
     if (!mapped) {
-        error = std::string("SDL_MapGPUTransferBuffer(texture cache): ") + SDL_GetError();
+        error = std::string("SDL_MapGPUTransferBuffer(texture batch): ") + SDL_GetError();
         return false;
     }
-    std::memcpy(mapped, m_staging.data(), bytes);
-    SDL_UnmapGPUTransferBuffer(device, upload);
-
-    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
-    if (!commands) {
-        error = std::string("SDL_AcquireGPUCommandBuffer(texture cache): ") + SDL_GetError();
-        return false;
+    std::vector<uint32_t> offsets;
+    offsets.reserve(m_pendingUploads.size());
+    uint32_t offset = 0u;
+    for (const PendingUpload &pending : m_pendingUploads) {
+        offsets.push_back(offset);
+        std::memcpy(mapped + offset, pending.pixels.data(), pending.pixels.size());
+        offset += static_cast<uint32_t>(align256(pending.pixels.size()));
     }
+    SDL_UnmapGPUTransferBuffer(device, m_uploadBatch);
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
     if (!copy) {
-        error = std::string("SDL_BeginGPUCopyPass(texture cache): ") + SDL_GetError();
+        error = std::string("SDL_BeginGPUCopyPass(texture batch): ") + SDL_GetError();
+        return false;
+    }
+    for (size_t i = 0u; i < m_pendingUploads.size(); ++i) {
+        const PendingUpload &pending = m_pendingUploads[i];
+        SDL_GPUTextureTransferInfo source{};
+        source.transfer_buffer = m_uploadBatch;
+        source.offset = offsets[i];
+        source.pixels_per_row = pending.region.width();
+        source.rows_per_layer = pending.region.height();
+        SDL_GPUTextureRegion destination{};
+        destination.texture = pending.texture;
+        destination.x = pending.region.x0;
+        destination.y = pending.region.y0;
+        destination.w = pending.region.width();
+        destination.h = pending.region.height();
+        destination.d = 1u;
+        SDL_UploadToGPUTexture(copy, &source, &destination, false);
+    }
+    SDL_EndGPUCopyPass(copy);
+    m_pendingUploads.clear();
+    return true;
+}
+
+bool GsTextureCache::recordPendingExpansions(SDL_GPUCommandBuffer *commands, std::string &error) {
+    if (m_pendingExpansions.empty())
+        return true;
+    std::vector<PendingExpansion> expansions;
+    expansions.swap(m_pendingExpansions);
+    for (const PendingExpansion &expansion : expansions) {
+        if (!m_device.recordExpandIndexedFromIndices(
+                commands, expansion.indices, expansion.palette, expansion.destination,
+                expansion.width, expansion.height, expansion.region, error))
+            return false;
+    }
+    return true;
+}
+
+bool GsTextureCache::recordPendingIndexExpansions(SDL_GPUCommandBuffer *commands,
+                                                  std::string &error) {
+    if (m_pendingIndexExpansions.empty())
+        return true;
+    std::vector<PendingIndexExpansion> expansions;
+    expansions.swap(m_pendingIndexExpansions);
+    for (const PendingIndexExpansion &expansion : expansions) {
+        if (!m_device.recordExpandIndexedRaw(commands, expansion.source, expansion.destination,
+                                             expansion.width, expansion.height,
+                                             expansion.region, expansion.pages, error))
+            return false;
+    }
+    return true;
+}
+
+bool GsTextureCache::flushPendingIndexExpansions(std::string &error) {
+    if (m_pendingIndexExpansions.empty())
+        return true;
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(m_device.handle());
+    if (!commands) {
+        error = std::string("SDL_AcquireGPUCommandBuffer(indexed raw expansion): ") +
+                SDL_GetError();
+        return false;
+    }
+    if (!recordPendingIndexExpansions(commands, error)) {
         SDL_CancelGPUCommandBuffer(commands);
         return false;
     }
-    SDL_GPUTextureTransferInfo source{};
-    source.transfer_buffer = upload;
-    source.pixels_per_row = width;
-    source.rows_per_layer = height;
-    SDL_GPUTextureRegion destination{};
-    destination.texture = texture;
-    destination.x = region.x0;
-    destination.y = region.y0;
-    destination.w = width;
-    destination.h = height;
-    destination.d = 1u;
-    // cycle stays false: a cycled destination would come back with its
-    // untouched texels undefined, which a partial update must not do. The
-    // buffer side is guarded by the pool fence instead.
-    SDL_UploadToGPUTexture(copy, &source, &destination, false);
-    SDL_EndGPUCopyPass(copy);
-    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
-    if (fence != nullptr) {
-        recycleUploadBuffer(upload, fence);
+    if (!SDL_SubmitGPUCommandBuffer(commands)) {
+        error = std::string("SDL_SubmitGPUCommandBuffer(indexed raw expansion): ") +
+                SDL_GetError();
+        return false;
+    }
+    return true;
+}
+
+bool GsTextureCache::flushPendingExpansions(std::string &error) {
+    if (m_pendingExpansions.empty())
+        return true;
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(m_device.handle());
+    if (!commands) {
+        error = std::string("SDL_AcquireGPUCommandBuffer(indexed expansion): ") + SDL_GetError();
+        return false;
+    }
+    if (!recordPendingExpansions(commands, error)) {
+        SDL_CancelGPUCommandBuffer(commands);
+        return false;
+    }
+    if (!SDL_SubmitGPUCommandBuffer(commands)) {
+        error = std::string("SDL_SubmitGPUCommandBuffer(indexed expansion): ") + SDL_GetError();
+        return false;
+    }
+    return true;
+}
+
+bool GsTextureCache::flushPendingUploads(std::string &error) {
+    if (m_pendingUploads.empty())
+        return true;
+    if (!m_device.valid()) {
+        m_pendingUploads.clear();
+        return true;
+    }
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(m_device.handle());
+    if (!commands) {
+        error = std::string("SDL_AcquireGPUCommandBuffer(texture batch): ") + SDL_GetError();
+        return false;
+    }
+    if (!recordPendingUploads(commands, error)) {
+        SDL_CancelGPUCommandBuffer(commands);
+        return false;
+    }
+    if (!SDL_SubmitGPUCommandBuffer(commands)) {
+        error = std::string("SDL_SubmitGPUCommandBuffer(texture batch): ") + SDL_GetError();
+        return false;
     }
     return true;
 }
@@ -785,8 +1398,13 @@ bool GsTextureCache::expandFromTarget(const GsTextureKey &key, Entry &entry, GsR
     // The palette is still read on the CPU; only the texels come from the target.
     GsPageSet clutPages;
     markClutReads(key, clutPages);
-    if (!m_targets.resolve(clutPages, error) || !m_targets.refresh(*target, error))
+    if (!m_targets.resolve(clutPages, error))
         return false;
+    {
+        SDL_GPUCommandBuffer *cmds = m_externalCommands ? m_externalCommands() : nullptr;
+        if (!m_targets.refresh(*target, error, cmds))
+            return false;
+    }
     buildPalette(key);
 
     if (!entry.renderable) {
@@ -816,7 +1434,7 @@ bool GsTextureCache::expandFromTarget(const GsTextureKey &key, Entry &entry, GsR
                                         target->base >> 5u,
                                         target->bufferWidth | (std::max(target->scale, 1u) << 16u)};
     if (!m_device.expandIndexed8(target->texture, m_clutRgba.data(), entry.texture, key.width,
-                                 key.height, rect, pages, error))
+                                 key.height, rect, pages, error, m_externalCommands ? m_externalCommands() : nullptr))
         return false;
     ++m_stats.expandedFromTargets;
     handled = true;
@@ -854,31 +1472,305 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
     const GsRegion region = entry.dirty;
     if (region.empty() || !entry.texture)
         return true;
-
-    bool expanded = false;
-    if (!expandFromTarget(key, entry, region, expanded, error))
-        return false;
-    if (expanded) {
-        entry.identity.texels = 0u;
+    struct TexProf {
+        uint32_t tbp0 = 0, psm = 0, w = 0, h = 0;
+        uint64_t calls = 0, texels = 0, resolveNs = 0, uploadIdxNs = 0, palNs = 0,
+                 expandNs = 0, uploadNs = 0, fromTarget = 0, directIdx = 0;
+    };
+    static TexProf sProf[32];
+    static uint32_t sProfCount = 0u;
+    static uint64_t sProfCalls = 0u;
+    static uint32_t sProfFresh = 0u;
+    TexProf *prof = nullptr;
+    static const bool sProfTex = tol::env::present("TOL_PROF_TEX");
+    if (sProfTex) {
+        for (uint32_t i = 0u; i < sProfCount; ++i)
+            if (sProf[i].tbp0 == key.tbp0 && sProf[i].w == key.width && sProf[i].h == key.height) {
+                prof = &sProf[i];
+                break;
+            }
+        if (prof == nullptr && sProfCount < 32u) {
+            prof = &sProf[sProfCount++];
+            prof->tbp0 = key.tbp0;
+            prof->psm = key.psm;
+            prof->w = key.width;
+            prof->h = key.height;
+        }
+        if (prof) {
+            ++sProfCalls;
+            ++prof->calls;
+            prof->texels += uint64_t(region.width()) * region.height();
+        }
+    }
+    auto nsNow = [] { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count()); };
+    auto reportProf = [&]() {
+        if (!prof || sProfCalls < 200u || (sProfCalls % 200u) != 0u)
+            return;
+        static auto sLastProf = std::chrono::steady_clock::now();
+        const auto nowProf = std::chrono::steady_clock::now();
+        const double dtProf = std::chrono::duration<double>(nowProf - sLastProf).count();
+        sLastProf = nowProf;
+        std::fprintf(stderr, "[texprof] dt=%.2fs total=%u", dtProf, sProfCount);
+        for (uint32_t i = 0u; i < sProfCount; ++i) {
+            const TexProf &p = sProf[i];
+            if (p.calls == 0u)
+                continue;
+            std::fprintf(stderr,
+                         "\n  tbp0=%u psm=%u %ux%u calls=%llu Ktexels=%llu resolve=%.1fms "
+                         "uploadIdx=%.1fms pal=%.1fms expand=%.1fms upload=%.1fms",
+                         p.tbp0, p.psm, p.w, p.h, static_cast<unsigned long long>(p.calls),
+                         static_cast<unsigned long long>(p.texels / 1024u),
+                         p.resolveNs / 1e6, p.uploadIdxNs / 1e6, p.palNs / 1e6,
+                         p.expandNs / 1e6, p.uploadNs / 1e6);
+            sProf[i].calls = 0u;
+            sProf[i].texels = 0u;
+            sProf[i].resolveNs = 0u;
+            sProf[i].uploadIdxNs = 0u;
+            sProf[i].palNs = 0u;
+            sProf[i].expandNs = 0u;
+            sProf[i].uploadNs = 0u;
+            sProf[i].directIdx = 0u;
+        }
+        std::fprintf(stderr, "\n");
+        sProfCalls = 0u;
+    };
+    if (traceTexUpd() && watch::frameNumber() >= 2040u && watch::frameNumber() <= 2042u)
+    {
+        static uint32_t sUpdateLogs = 0u;
+        ++sUpdateLogs;
+        std::fprintf(stderr,
+                     "[texupdate] f=%u #%u tbp0=%u tbw=%u psm=%u cbp=%u %ux%u region=[%u,%u..%u,%u]\n",
+                     watch::frameNumber(), sUpdateLogs, key.tbp0, key.tbw, key.psm, key.cbp, key.width,
+                     key.height, region.x0, region.y0, region.x1, region.y1);
+    }
+    if (gpuPaletteEligible(key) && entry.indicesValid && entry.indices) {
+        // Keep the cached index image current from local memory, then let the
+        // GPU remap indices to RGBA. A changed CLUT recolours the whole
+        // texture; a texel-only change just re-expands that region.
+        const bool paletteChanged = entry.clutUploadPending;
+        GsRegion changed = paletteChanged ? GsRegion{0u, 0u, key.width, key.height}
+                                          : entry.texelRegion;
+        if (changed.empty())
+            changed = region;
+        const bool hasTexelDirty = entry.pendingTexelPages.any() || !entry.texelRegion.empty();
+        if (hasTexelDirty) {
+            // Split the invalidated pages into tight page-row runs instead of
+            // re-uploading the bounding box of scattered pages.
+            std::vector<GsRegion> rects;
+            GsPageSet resolvePages;
+            const GsPageExtent extent = gsPageExtent(key.psm);
+            const uint32_t pixelsPerRow = std::max<uint32_t>(key.tbw, 1u) * 64u;
+            const uint32_t pagesPerRow =
+                extent.valid() ? std::max<uint32_t>(pixelsPerRow / extent.width, 1u) : 0u;
+            const uint32_t pageRows =
+                extent.valid() ? (key.height + extent.height - 1u) / extent.height : 0u;
+            const bool canSplit = (key.tbp0 & 31u) == 0u && entry.pendingTexelPages.any() &&
+                                  extent.valid() && pagesPerRow != 0u &&
+                                  pagesPerRow * pageRows <= kGsPageCount;
+            if (canSplit) {
+                const uint32_t basePage = (key.tbp0 >> 5u) % kGsPageCount;
+                std::vector<uint32_t> relPages;
+                entry.pendingTexelPages.forEachSet([&](uint32_t page) {
+                    const uint32_t rel = (page + kGsPageCount - basePage) % kGsPageCount;
+                    if (rel < pagesPerRow * pageRows)
+                        relPages.push_back(rel);
+                });
+                std::sort(relPages.begin(), relPages.end());
+                const bool rawPsm = (key.psm & 0x3fu) == GS_PSM_T8 ||
+                                    (key.psm & 0x3fu) == GS_PSM_T4;
+                static const bool sRawDisabled = tol::env::present("TOL_NO_RAW_INDEX");
+                const bool gpuExpand = entry.indicesRenderable && entry.indices != nullptr &&
+                                       rawPsm && !sRawDisabled;
+                std::vector<uint32_t> cpuPagesRel;
+                if (gpuExpand) {
+                    size_t i = 0u;
+                    while (i < relPages.size()) {
+                        const uint32_t rel = relPages[i];
+                        const uint32_t page = (basePage + rel) % kGsPageCount;
+                        GsSurface *owner = m_targets.pageOwner(page);
+                        if (owner == nullptr || owner->texture == nullptr || owner->undefined ||
+                            !owner->cpuPatches.empty()) {
+                            cpuPagesRel.push_back(rel);
+                            ++i;
+                            continue;
+                        }
+                        const uint32_t row = rel / pagesPerRow;
+                        const uint32_t col = rel % pagesPerRow;
+                        size_t run = 1u;
+                        while (i + run < relPages.size() && relPages[i + run] == rel + run &&
+                               relPages[i + run] / pagesPerRow == row) {
+                            const uint32_t nextPage =
+                                (basePage + relPages[i + run]) % kGsPageCount;
+                            GsSurface *nextOwner = m_targets.pageOwner(nextPage);
+                            if (nextOwner != owner || nextOwner->undefined ||
+                                !nextOwner->cpuPatches.empty())
+                                break;
+                            ++run;
+                        }
+                        PendingIndexExpansion expansion{};
+                        expansion.source = owner->texture;
+                        expansion.destination = entry.indices;
+                        expansion.width = key.width;
+                        expansion.height = key.height;
+                        const uint32_t x0 = col * extent.width;
+                        const uint32_t x1 = std::min<uint32_t>(
+                            (col + static_cast<uint32_t>(run)) * extent.width, key.width);
+                        const uint32_t y0 = row * extent.height;
+                        const uint32_t y1 =
+                            std::min<uint32_t>((row + 1u) * extent.height, key.height);
+                        expansion.region = {static_cast<int>(x0), static_cast<int>(y0),
+                                            static_cast<int>(x1 - x0),
+                                            static_cast<int>(y1 - y0)};
+                        const uint32_t ownerScale =
+                            std::min<uint32_t>(std::max(owner->scale, 1u), 0x1FFFu);
+                        const uint32_t ownerFbw =
+                            std::min<uint32_t>(std::max(owner->bufferWidth, 1u), 0x1FFFu);
+                        expansion.pages = {
+                            key.tbp0 >> 5u, pagesPerRow, owner->base >> 5u,
+                            ownerFbw | (ownerScale << 16u) | 0x40000000u |
+                                (key.psm == GS_PSM_T4 ? 0x20000000u : 0u)};
+                        m_pendingIndexExpansions.push_back(expansion);
+                        i += run;
+                    }
+                } else {
+                    cpuPagesRel = relPages;
+                }
+                for (size_t i = 0u; i < cpuPagesRel.size();) {
+                    const uint32_t rel = cpuPagesRel[i];
+                    const uint32_t row = rel / pagesPerRow;
+                    const uint32_t col = rel % pagesPerRow;
+                    size_t run = 1u;
+                    while (i + run < cpuPagesRel.size() &&
+                           cpuPagesRel[i + run] == rel + run &&
+                           cpuPagesRel[i + run] / pagesPerRow == row)
+                        ++run;
+                    const uint32_t x0 = col * extent.width;
+                    const uint32_t x1 = std::min<uint32_t>(
+                        (col + static_cast<uint32_t>(run)) * extent.width, key.width);
+                    const uint32_t y0 = row * extent.height;
+                    const uint32_t y1 = std::min<uint32_t>((row + 1u) * extent.height, key.height);
+                    if (x0 < x1 && y0 < y1)
+                        rects.push_back({x0, y0, x1, y1});
+                    i += run;
+                }
+                for (uint32_t rel : cpuPagesRel)
+                    resolvePages.set((basePage + rel) % kGsPageCount);
+                markClutReads(key, resolvePages);
+            } else {
+                rects.push_back(entry.texelRegion);
+            }
+            const uint64_t t0 = prof ? nsNow() : 0u;
+            if (canSplit) {
+                if (resolvePages.any() && m_targets.ownsAny(resolvePages) &&
+                    !m_targets.resolve(resolvePages, error))
+                    return false;
+            } else if (!resolveSource(key, entry.texelRegion, error)) {
+                return false;
+            }
+            if (prof) prof->resolveNs += nsNow() - t0;
+            const uint64_t t1 = prof ? nsNow() : 0u;
+            uint64_t uploadedPixels = 0u;
+            for (const GsRegion &rect : rects) {
+                if (rect.empty())
+                    continue;
+                if (!uploadIndices(key, entry, rect, error))
+                    return false;
+                uploadedPixels += static_cast<uint64_t>(rect.width()) * rect.height();
+            }
+            if (prof) {
+                prof->uploadIdxNs += nsNow() - t1;
+                if (prof->texels >= uploadedPixels)
+                    prof->texels -= uploadedPixels;
+                prof->texels += uploadedPixels;
+            }
+        }
+        if (!entry.paletteValid || entry.clutUploadPending) {
+            const uint64_t tPal = prof ? nsNow() : 0u;
+            buildPalette(key);
+            std::array<uint32_t, 256> palette{};
+            std::copy_n(m_clutRgba.begin(), std::min<size_t>(m_clutRgba.size(), palette.size()),
+                        palette.begin());
+            const uint64_t paletteHash = hashBytes(
+                kHashSeed, reinterpret_cast<const uint8_t *>(palette.data()), sizeof(palette));
+            if (!entry.paletteValid || entry.paletteHash != paletteHash) {
+                if (!ensurePaletteTexture(entry, error))
+                    return false;
+                queuePaletteUpload(entry, palette.data());
+                entry.paletteHash = paletteHash;
+                entry.paletteValid = true;
+                entry.needsExpand = true;
+            }
+            if (prof) prof->palNs += nsNow() - tPal;
+        }
+        // Ordinary indexed draws sample the R8 index image + palette directly
+        // in the draw shader. Only a deferred entry that expands itself into
+        // entry.texture at flush time still needs an expansion pass.
+        if (entry.deferred) {
+            PendingExpansion expansion;
+            expansion.indices = entry.indices;
+            expansion.palette = entry.paletteTexture;
+            expansion.destination = entry.texture;
+            expansion.width = key.width;
+            expansion.height = key.height;
+            expansion.region = {static_cast<int>(changed.x0), static_cast<int>(changed.y0),
+                                static_cast<int>(changed.width()), static_cast<int>(changed.height())};
+            m_pendingExpansions.push_back(expansion);
+            m_stats.texelsUpdated += static_cast<uint64_t>(changed.width()) * changed.height();
+        }
         entry.clutUploadPending = false;
+        entry.texelDirty = false;
+        entry.texelRegion.clear();
+        entry.pendingTexelPages.reset();
+        entry.identity.texels = 0u;
         entry.dirty.clear();
         ++m_stats.partialUpdates;
-        m_stats.texelsUpdated += static_cast<uint64_t>(region.width()) * region.height();
+        reportProf();
         return true;
     }
 
-    if (!resolveSource(key, region, error)) {
-        return false;
+    bool expanded = false;
+    {
+        const uint64_t t0 = prof ? nsNow() : 0u;
+        if (!expandFromTarget(key, entry, region, expanded, error))
+            return false;
+        if (prof && expanded) {
+            prof->expandNs += nsNow() - t0;
+            ++prof->fromTarget;
+        }
+    }
+    if (expanded) {
+        entry.identity.texels = 0u;
+        entry.clutUploadPending = false;
+        entry.texelDirty = false;
+        entry.texelRegion.clear();
+        entry.pendingTexelPages.reset();
+        entry.dirty.clear();
+        ++m_stats.partialUpdates;
+        m_stats.texelsUpdated += static_cast<uint64_t>(region.width()) * region.height();
+        reportProf();
+        return true;
+    }
+
+    {
+        const uint64_t t0 = prof ? nsNow() : 0u;
+        if (!resolveSource(key, region, error)) {
+            return false;
+        }
+        if (prof) prof->resolveNs += nsNow() - t0;
     }
 
     const bool wholeTexture = region.x0 == 0u && region.y0 == 0u &&
                               region.x1 >= key.width && region.y1 >= key.height;
+    const uint64_t tExpand = prof ? nsNow() : 0u;
     const uint64_t texelHash = expand(key, region);
+    if (prof) prof->expandNs += nsNow() - tExpand;
     // TOL_TRACE_TEXUPD=1: the cache updates existing textures in place, so a single build-time dump
     // (TOL_GFX_DUMP_TEXTURES) only shows the first contents of a page. This reports whenever an update
     // makes a texture hold MORE visible texels than any earlier state - which is how the logo-card art
     // arriving into a reused VRAM page becomes visible in the log.
-    if (tol::env::present("TOL_TRACE_TEXUPD"))
+    if (traceTexUpd())
     {
         struct SeenState { uint32_t key; uint64_t best; };
         static SeenState sSeen[64] = {};
@@ -952,8 +1844,16 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
     const bool unchanged = wholeTexture && !entry.clutUploadPending &&
                            texelHash == entry.identity.texels;
     if (!unchanged) {
+        const uint64_t t0 = prof ? nsNow() : 0u;
         if (!uploadRegion(entry.texture, region, error))
             return false;
+        if (prof) prof->uploadNs += nsNow() - t0;
+    }
+    if (!unchanged && gpuPaletteEligible(key) && (entry.texelDirty || !entry.indicesValid)) {
+        const uint64_t t0 = prof ? nsNow() : 0u;
+        if (!uploadIndices(key, entry, region, error))
+            return false;
+        if (prof) prof->uploadIdxNs += nsNow() - t0;
     }
 
     // The stored hash described the whole texture before this patch. A whole-
@@ -967,9 +1867,13 @@ bool GsTextureCache::update(const GsTextureKey &key, Entry &entry, std::string &
     } else {
         entry.identity.texels = 0u;
     }
+    entry.texelDirty = false;
+    entry.texelRegion.clear();
+    entry.pendingTexelPages.reset();
     entry.dirty.clear();
     ++m_stats.partialUpdates;
     m_stats.texelsUpdated += static_cast<uint64_t>(region.width()) * region.height();
+    reportProf();
     return true;
 }
 
@@ -1031,12 +1935,15 @@ bool GsTextureCache::build(const GsTextureKey &key, Entry &entry, std::string &e
     info.layer_count_or_depth = 1u;
     info.num_levels = 1u;
     info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    const bool gpuPalette = gpuPaletteEligible(key);
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                 (gpuPalette ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0u);
     entry.texture = SDL_CreateGPUTexture(device, &info);
     if (!entry.texture) {
         error = std::string("SDL_CreateGPUTexture(texture cache): ") + SDL_GetError();
         return false;
     }
+    entry.renderable = gpuPalette;
 
     SDL_GPUTransferBuffer *upload = takeUploadBuffer(m_staging.size());
     if (!upload) {
@@ -1084,6 +1991,33 @@ bool GsTextureCache::build(const GsTextureKey &key, Entry &entry, std::string &e
     SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
     if (fence != nullptr) {
         recycleUploadBuffer(upload, fence);
+    }
+
+    if (gpuPalette) {
+        if (!uploadIndices(key, entry, {0u, 0u, width, height}, error)) {
+            SDL_ReleaseGPUTexture(device, entry.texture);
+            entry.texture = nullptr;
+            if (entry.indices) {
+                SDL_ReleaseGPUTexture(device, entry.indices);
+                entry.indices = nullptr;
+            }
+            return false;
+        }
+        buildPalette(key);
+        std::array<uint32_t, 256> palette{};
+        std::copy_n(m_clutRgba.begin(), std::min<size_t>(m_clutRgba.size(), palette.size()),
+                    palette.begin());
+        if (!ensurePaletteTexture(entry, error)) {
+            SDL_ReleaseGPUTexture(device, entry.texture);
+            entry.texture = nullptr;
+            SDL_ReleaseGPUTexture(device, entry.indices);
+            entry.indices = nullptr;
+            return false;
+        }
+        queuePaletteUpload(entry, palette.data());
+        entry.paletteHash = hashBytes(
+            kHashSeed, reinterpret_cast<const uint8_t *>(palette.data()), sizeof(palette));
+        entry.paletteValid = true;
     }
 
     ++m_stats.builds;

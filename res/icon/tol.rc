@@ -1,0 +1,8 @@
+// Windows resource script for TOLRecomp.
+//
+// The lowest numeric icon id in an executable is the one Explorer, the task bar
+// and Alt-Tab pick up, so the application icon is deliberately id 1.
+
+#define TOL_ICON 1
+
+TOL_ICON ICON "tol.ico"

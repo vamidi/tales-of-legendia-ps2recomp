@@ -13,9 +13,13 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+
+extern "C" void ps2_iop_register_guest_rpc(uint32_t sid, uint32_t function, uint32_t buffer, uint32_t gp);
+extern "C" bool ps2_iop_has_guest_rpc(uint32_t sid);
 
 namespace tol::features::sifRpcFileServer
 {
@@ -36,6 +40,10 @@ namespace tol::features::sifRpcFileServer
     // that cannot arrive.
     constexpr uint32_t kGuestSifBindRpc = 0x00118448u;
     constexpr uint32_t kGuestSifCallRpc = 0x00118628u;
+    // The game's own sceSifRegisterRpc (libsif), used by its Sound Kit server (sid 0x90000302).
+    // The runtime keeps the IOP->EE bridge registry in sync with it.
+    constexpr uint32_t kGuestSifRegisterRpc = 0x00118900u;
+    PS2Runtime::RecompiledFunction gGuestSifRegisterRpcOriginal = nullptr;
     // RPC sid of the IOP's loadfile service, which is what the game's module loader talks to.
     constexpr uint32_t kLoadFileSid = 0x80000006u;
     // The game's loadfile client requests: 0xFF initialises, anything else names a module to load.
@@ -645,6 +653,20 @@ namespace tol::features::sifRpcFileServer
         return enabled;
     }
 
+    bool korgBridgeEnabled()
+    {
+        static const bool enabled = [] {
+            const char *value = std::getenv("TOL_KORG_BRIDGE");
+            if (value == nullptr || *value == '\0')
+                return false;
+            const std::string text(value);
+            return text == "1" || text == "native" || text == "on" || text == "true";
+        }();
+        return enabled;
+    }
+
+    void waitForGuestRpcRegistration(PS2Runtime *runtime, uint32_t sid);
+
     void tolSifBindRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (traceRpcEnabled())
@@ -934,6 +956,10 @@ namespace tol::features::sifRpcFileServer
         // and the cdvdman imports behind it are the LLE kernel's image-backed handlers. Do not intercept it:
         // a native reply here bypasses the real read path.
 
+        if (korgBridgeEnabled() && sid == 0x90000300u)
+        {
+            waitForGuestRpcRegistration(runtime, 0x90000302u);
+        }
         ps2_syscalls::SifCallRpc(rdram, ctx, runtime);
     }
 
@@ -999,6 +1025,82 @@ namespace tol::features::sifRpcFileServer
             runtime->Store32(rdram, ctx, 0x00385234u, 0u);
     }
 
+    // KORG (sid 0x90000300) binds the game's own Sound Kit server (sid 0x90000302) inside its
+    // function 0 handler. That server is registered by the Sound Kit EE thread (0x00218908), which is
+    // lower priority than the main thread and has not run yet when the first KORG call arrives. The
+    // main thread is about to block in the native IOP call, so wait on the scheduler here until the
+    // Sound Kit thread has registered; otherwise KORG's bind loop waits forever.
+    struct GuestRpcWaiter
+    {
+        uint32_t sid = 0u;
+        int sema = 0;
+    };
+    std::vector<GuestRpcWaiter> gGuestRpcWaiters;
+
+    void waitForGuestRpcRegistration(PS2Runtime *runtime, uint32_t sid)
+    {
+        if (ps2_iop_has_guest_rpc(sid))
+        {
+            return;
+        }
+        EeScheduler &scheduler = runtime->eeScheduler();
+        if (!scheduler.isExecutingGuest())
+        {
+            return;
+        }
+        const int sema = scheduler.createSemaphore(0, 1, 0u, 0u);
+        if (sema <= 0)
+        {
+            return;
+        }
+        gGuestRpcWaiters.push_back(GuestRpcWaiter{sid, sema});
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!ps2_iop_has_guest_rpc(sid) && std::chrono::steady_clock::now() < deadline)
+        {
+            scheduler.waitSemaphore(sema);
+        }
+        std::erase_if(gGuestRpcWaiters,
+                      [sema](const GuestRpcWaiter &waiter) { return waiter.sema == sema; });
+        scheduler.deleteSemaphore(sema, true);
+        if (traceRpcEnabled())
+        {
+            std::fprintf(stderr, "[rpc] waited for guest server sid=0x%08X -> %s\n", sid,
+                         ps2_iop_has_guest_rpc(sid) ? "registered" : "TIMEOUT");
+        }
+    }
+
+    void tolGameSifRegisterRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t sid = GPR_U32(ctx, 5);
+        const uint32_t function = GPR_U32(ctx, 6);
+        const uint32_t buffer = GPR_U32(ctx, 7);
+        const uint32_t gp = GPR_U32(ctx, 28);
+        ps2_iop_register_guest_rpc(sid, function, buffer, gp);
+        if (traceRpcEnabled())
+        {
+            static uint32_t sLogs = 0u;
+            if (sLogs < 32u)
+            {
+                ++sLogs;
+                std::fprintf(stderr,
+                             "[rpc] game register server sd=0x%08X sid=0x%08X handler=0x%08X buffer=0x%08X "
+                             "gp=0x%08X\n",
+                             GPR_U32(ctx, 4), sid, function, buffer, gp);
+            }
+        }
+        if (gGuestSifRegisterRpcOriginal != nullptr)
+        {
+            gGuestSifRegisterRpcOriginal(rdram, ctx, runtime);
+        }
+        for (const GuestRpcWaiter &waiter : gGuestRpcWaiters)
+        {
+            if (waiter.sid == sid)
+            {
+                runtime->eeScheduler().signalSemaphore(waiter.sema, true);
+            }
+        }
+    }
+
     void installSifRpcOverrides(PS2Runtime &runtime)
     {
         struct Override
@@ -1019,6 +1121,20 @@ namespace tol::features::sifRpcFileServer
                 continue;
             }
             runtime.replaceFunction(entry.pc, entry.replacement);
+        }
+        if (korgBridgeEnabled() && gGuestSifRegisterRpcOriginal == nullptr)
+        {
+            PS2Runtime::RecompiledFunction original = runtime.lookupFunction(kGuestSifRegisterRpc);
+            if (original != nullptr)
+            {
+                gGuestSifRegisterRpcOriginal = original;
+                runtime.replaceFunction(kGuestSifRegisterRpc, &tolGameSifRegisterRpc);
+            }
+            else
+            {
+                std::fprintf(stderr, "[rpc] sceSifRegisterRpc (0x%08X) is not in the function table\n",
+                             kGuestSifRegisterRpc);
+            }
         }
         std::fprintf(stderr, "[rpc] native SIF bind/call installed (0x%08X, 0x%08X)\n", kGuestSifBindRpc,
                      kGuestSifCallRpc);

@@ -74,6 +74,7 @@ struct GsFragmentUniforms {
     float region[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float misc[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     uint32_t blend[4] = {};
+    uint32_t indexed[4] = {};
 };
 
 struct GsDisplayUniforms {
@@ -98,6 +99,11 @@ inline constexpr uint32_t kFragFlagNativeGrid = 1u << 6u;
 // bound to sampler 1; DATM selects which destination alpha bit passes.
 inline constexpr uint32_t kFragFlagDate = 1u << 7u;
 inline constexpr uint32_t kFragFlagDateMode = 1u << 8u;
+// Sample an 8-bit index texture and look each texel up in the bound palette.
+inline constexpr uint32_t kFragFlagIndexed = 1u << 9u;
+// Index bytes are inside the bound CT32 target texture instead of an R8 image;
+// indexed[0..3] map pages through the placement texture.
+inline constexpr uint32_t kFragFlagIndexedTarget = 1u << 10u;
 inline constexpr uint32_t kFragTargetScaleShift = 24u;
 
 struct GsPipelineKey {
@@ -136,6 +142,14 @@ public:
 
     // Depth format chosen at creation from what the device actually supports.
     SDL_GPUTextureFormat depthFormat() const { return m_depthFormat; }
+    // Placement map used by direct indexed-from-target sampling. Ensures the
+    // index8 resources exist on first use.
+    SDL_GPUTexture *index8Placement(std::string &error);
+bool index8RawIndexSupported();
+bool recordExpandIndexedRaw(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target,
+                            SDL_GPUTexture *destination, uint32_t width, uint32_t height,
+                            const SDL_Rect &region, const std::array<uint32_t, 4> &pages,
+                            std::string &error);
 
     // Pipelines are created on demand and live for the device's lifetime;
     // the set of distinct GS states a game uses is small and bounded.
@@ -153,7 +167,26 @@ public:
     // per row, then the target's; the target must cover every page read.
     bool expandIndexed8(SDL_GPUTexture *target, const uint32_t *palette, SDL_GPUTexture *destination,
                         uint32_t width, uint32_t height, const SDL_Rect &region,
-                        const std::array<uint32_t, 4> &pages, std::string &error);
+                        const std::array<uint32_t, 4> &pages, std::string &error,
+                        SDL_GPUCommandBuffer *external = nullptr);
+
+    // Records the same indexed expansion into an already-acquired command
+    // buffer, binding a palette texture the caller keeps current. Lets a draw
+    // flush interleave expansion and draw passes in primitive order without a
+    // command-buffer submit per expansion.
+    bool recordExpandIndexed8(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *target,
+                              SDL_GPUTexture *palette, SDL_GPUTexture *destination, uint32_t width,
+                              uint32_t height, const SDL_Rect &region,
+                              const std::array<uint32_t, 4> &pages, std::string &error);
+
+    // Records an indexed texture expansion whose indices are cached in an R8
+    // image into an already-acquired command buffer, using a palette texture
+    // the caller keeps current. Used when only the CLUT changed.
+    bool recordExpandIndexedFromIndices(SDL_GPUCommandBuffer *commands,
+                                        SDL_GPUTexture *indices, SDL_GPUTexture *palette,
+                                        SDL_GPUTexture *destination, uint32_t width,
+                                        uint32_t height, const SDL_Rect &region,
+                                        std::string &error);
 
     // A GS local-to-local transfer between CT32 targets at the same scale.
     // `mapping` holds four codes per pixel of `box` in the destination (see
@@ -192,6 +225,7 @@ private:
     SDL_GPUGraphicsPipeline *m_localCopyPipeline = nullptr;
     SDL_GPUGraphicsPipeline *m_displayPipeline = nullptr;
     SDL_GPUGraphicsPipeline *m_index8Pipeline = nullptr;
+    SDL_GPUGraphicsPipeline *m_index8RawPipeline = nullptr;
     SDL_GPUTexture *m_index8Palette = nullptr;
     SDL_GPUTexture *m_index8Placement = nullptr;
     SDL_GPUTransferBuffer *m_index8Upload = nullptr;
