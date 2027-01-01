@@ -18760,3 +18760,54 @@ inja -C build/tol2 -j 12 tol). Fast scripted run with movie x4
   in the working tree. Intermittent Outcome B black-loading restart remains unrelated.
 
 
+
+
+---
+
+## Session 236 (2027-01-01) - title color, storm upper sea, title pacing verification
+
+- **Title color (fixed, engine-level):** `cvt.w.s` was emitting the wrong blue/alpha byte. The
+  guest multiplies colour components by `0x437FE666` (255.9) and converts with `cvt.w.s`; the old
+  `FPU_CVT_W_S` macro used `nearbyintf` (round-to-nearest), so 255.9 rounded to 256 and carried
+  into alpha (`raw RGBAQ 0x1B00884D`). Replaced it in `thirdparty/PS2Recomp/ps2xRuntime/include/ps2_runtime_macros.h`
+  with `ps2FpuConvertToWord`: truncates toward zero and saturates out-of-range/NaN to
+  `INT32_MIN/MAX`, matching PS2/PCSX2. Title overlay now emits `0x1AFF884D` = (77,136,255,26),
+  matching PCSX2; title captures are blue, not teal/green.
+- **Storm upper background (fixed):** the sea mesh VU1 microprogram (`MSCAL pc=0x2088`, XGKICK at
+  `0x2F48`) was being cut off by the hard-coded **65536-cycle** VU1 call budget. It emits one
+  608-byte GIF packet (one 14336 + one 14848 PSMT4 strip) every ~1.1k VU cycles, so 65536 cycles
+  only produced ~36-43 of ~440 packets and stopped mid-routine (`pc1` mid 0x2138..0x30A8, no E-bit).
+  Raised the per-call bound in `thirdparty/PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp` to a
+  named `Vu1CallBudget::kMaxCycles = 1000000u` (both MSCAL and MSCNT); the storm call now completes
+  in ~0.52M cycles and emits ~440-444 packets. The deck's upper background is now continuous
+  dark-blue sea with wave texture (no black holes / rectangular tile gaps); matches the PCSX2 storm
+  layout apart from wave-phase/lighting differences.
+- **Title pacing (not the movie-speed env var; still under observation):** measured during title
+  with `TOL_PACING_RATIO=1`/`TOL_VBLANK_PACING_TRACE=1`: VBlank is 59-60/s and the EE advances
+  ~4.915M cycles per VBlank (correct NTSC rate). Title water motion over 0.5 s matches the PCSX2
+  title reference, and cadence is identical at `TOL_HOST_MOVIE_SPEED=4` and `=1` (only the FFmpeg
+  host movie/audio workers read that variable, so it does not speed the guest or title logic).
+  The user still reports the title screen pacing very fast; likely cause is the heavy title
+  presentation (~10 fps backend) advancing the 60 Hz guest by multiple frames per displayed one.
+  No title timing hack was added.
+- **Title logo/copyright clipping:** not reproduced. Native title captures (512x448) show the
+  complete logo, PRESS START and copyright centered; presenter `sdlGpuDisplayRect` fits the full
+  source centered with no crop. (User's local aspect setting may differ; default is 16:9 Wide.)
+- **New Game menu unchanged:** final `logs/s551_final.title.bmp` vs pre-change
+  `logs/s522_storm.title.bmp` mean abs diff 0.01 (max 7). Unverified `ClutLayout` experiment in
+  `sdlgpu_textures.cpp` was reverted; no renderer source changes remain.
+- **Cleanup / diff:** all temporary probes/toggles removed from `sdlgpu_backend.cpp`,
+  `sdlgpu_textures.cpp`, and the PS2Recomp runtime (`ps2_memory`, `ps2_gif_arbiter`, `gs_frontend`,
+  `ps2_vu1_core`, `ps2_runtime` colwatch). Final uncommitted changes are only
+  `ps2_runtime_macros.h` (FPU `cvt.w.s`) and `ps2_runtime.cpp` (`Vu1CallBudget`). No scene
+  detection/global rendering state was added; title/movie features remain their classes.
+- **Verification:** incremental build `ninja -C build/tol2 -j 12 tol` green; `logs/s551_final`
+  (attempt2 succeeded, title / New Game / black transition / storm deck / dialogue) with combo
+  pulses; captures checked for title blue, menu identity, storm continuous upper sea.
+- **Remaining risks:** the new VU1 budget is synchronous and 1M cycles (~7 ms at 147 MHz); a
+  hypothetical microprogram that needs more or busy-waits on EE/VIF would still be cut off (no such
+  case observed in boot/title/menu/storm). Title presentation remains renderer-heavy (~10 fps
+  backend in the title burst while guest time runs correctly at 60 Hz); improving title render fps
+  / title pacing is a separate renderer-performance task. The storm sea still has some minor
+  artifacts (user noted, deferred); its brightness also varies with the wave-phase vertex alpha,
+  making the captured moment darker than the bright PCSX2 snapshot, though it is continuous now.
